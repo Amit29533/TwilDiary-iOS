@@ -17,6 +17,8 @@ import UIKit
     var accessory: AnyView? = nil
     /// The tabs, in your order (Settings → Customise; Glance can be left out).
     var tabs: [AppTab] = AppTab.allCases
+    /// Where JellySpace opens from (the star on Home), when that's on screen.
+    var star: @MainActor () -> CGPoint? = { nil }
     let page: @MainActor (AppTab) -> AnyView
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection, canPage: canPage, onReselect: onReselect) }
@@ -29,14 +31,11 @@ import UIKit
         controller.tabBarMinimizeBehavior = arguments.contains("--ui-testing") && !arguments.contains("--ui-tabbar-minimize") ? .never : .onScrollDown
         let coordinator = context.coordinator
         coordinator.tabs = tabs
-        controller.viewControllers = tabs.map { coordinator.host(for: $0, page: page) }
+        controller.viewControllers = tabs.map { coordinator.host(for: $0, key: pageKey, page: page) }
         coordinator.controller = controller
-        coordinator.renderedPageKey = pageKey
         // iOS shrinks the bar on scroll down but only brings it back at the end of a page;
         // this brings it back as soon as you scroll up.
         if controller.tabBarMinimizeBehavior == .onScrollDown { coordinator.scrollUp.attach(to: controller) }
-        // Where each touch starts, for a title's card to grow out of its poster (CardTransition).
-        controller.view.addGestureRecognizer(CardTouchSpy(target: nil, action: nil))
         controller.delegate = coordinator
         // No content swipe between tabs: a sideways swipe belongs to the page (All, Movies, Shows, Anime).
         controller.selectedIndex = tabs.firstIndex(of: selection) ?? 0
@@ -52,23 +51,32 @@ import UIKit
         controller.view.backgroundColor = ThemeStore.current.followsSystemAppearance ? .systemBackground : .black
         coordinator.showSync(syncing, in: controller, accent: accent)
         coordinator.showAccessory(accessory, in: controller, animated: true)
-        // Your tab order changed (Settings → Customise): the same pages, kept alive, in the new order.
+        // Your tab order changed (Settings → Customise), or JellySpace opened or closed (its own tabs):
+        // the same pages, kept alive, in the new order.
         if coordinator.tabs != tabs {
+            let entering = tabs.first?.inJellySpace == true, leaving = coordinator.tabs.first?.inJellySpace == true
             coordinator.tabs = tabs
-            controller.setViewControllers(tabs.map { coordinator.host(for: $0, page: page) }, animated: false)
-            if !tabs.contains(selection), let first = tabs.first { Task { @MainActor in coordinator.selection.wrappedValue = first } }
-            controller.selectedIndex = tabs.firstIndex(of: selection) ?? 0
+            let change = {
+                controller.setViewControllers(tabs.map { coordinator.host(for: $0, key: pageKey, page: page) }, animated: false)
+                if !tabs.contains(selection), let first = tabs.first { Task { @MainActor in coordinator.selection.wrappedValue = first } }
+                controller.selectedIndex = tabs.firstIndex(of: selection) ?? 0
+            }
+            if entering != leaving {
+                // Out of the star, and back into it when Home is where you return.
+                coordinator.cross(controller, entering: entering, star: entering || selection == .home ? star() : nil, change: change)
+            } else { change() }
         }
         // Reassigning a root re-diffs that whole tab. Doing all five on every root update
-        // (opening Surprise me, any state the root body read) rebuilt every screen.
-        if coordinator.renderedPageKey != pageKey {
-            coordinator.renderedPageKey = pageKey
-            for (index, host) in (controller.viewControllers ?? []).enumerated() {
-                if coordinator.tabs.indices.contains(index) { (host as? UIHostingController<AnyView>)?.rootView = page(coordinator.tabs[index]) }
-            }
+        // (opening Surprise me, any state the root body read) rebuilt every screen. The tabs off the
+        // bar (the diary's, while JellySpace is open) are drawn again as they come back.
+        for tab in tabs { coordinator.refresh(tab, key: pageKey, page: page) }
+        guard coordinator.interaction == nil, let index = tabs.firstIndex(of: selection), controller.selectedIndex != index else { return }
+        // Asked for while the last change is still fading: it follows as soon as that ends (it was
+        // dropped, and the app then believed it was on a tab it wasn't showing).
+        if let running = controller.transitionCoordinator {
+            running.animate(alongsideTransition: nil) { [weak coordinator] _ in MainActor.assumeIsolated { coordinator?.catchUp() } }
+            return
         }
-        guard coordinator.interaction == nil, controller.transitionCoordinator == nil,
-              let index = tabs.firstIndex(of: selection), controller.selectedIndex != index else { return }
         // Only a jump asked for from inside a page lands here (Home's Up next or Stats, Profile's
         // Watchlist, a stat opening Library, Search): a tap on the bar has already switched. A short
         // cross-fade instead of a cut (owner's request); none with Reduce Motion or off screen.
@@ -90,14 +98,75 @@ import UIKit
         /// The tabs on the bar, in order, and each tab's page (kept when the order changes).
         var tabs: [AppTab] = AppTab.allCases
         private var hosts: [AppTab: UIHostingController<AnyView>] = [:]
-        func host(for tab: AppTab, page: @MainActor (AppTab) -> AnyView) -> UIHostingController<AnyView> {
-            if let host = hosts[tab] { return host }
+        /// The `pageKey` each tab's page was last drawn for.
+        private var rendered: [AppTab: String] = [:]
+        func host(for tab: AppTab, key: String, page: @MainActor (AppTab) -> AnyView) -> UIHostingController<AnyView> {
+            if let host = hosts[tab] { refresh(tab, key: key, page: page); return host }
             let host = UIHostingController(rootView: page(tab))
             host.view.backgroundColor = .clear
-            host.tabBarItem = UITabBarItem(title: tab.label, image: UIImage(systemName: tab.systemIcon), selectedImage: UIImage(systemName: tab.systemIcon))
+            host.tabBarItem = UITabBarItem(title: tab.label, image: tab.icon, selectedImage: tab.icon)
             host.tabBarItem.accessibilityIdentifier = "tab-" + tab.rawValue
-            hosts[tab] = host
+            hosts[tab] = host; rendered[tab] = key
             return host
+        }
+        func refresh(_ tab: AppTab, key: String, page: @MainActor (AppTab) -> AnyView) {
+            guard let host = hosts[tab], rendered[tab] != key else { return }
+            rendered[tab] = key
+            host.rootView = page(tab)
+        }
+
+        // MARK: Into JellySpace and out
+
+        private weak var leftBehind: UIView?
+        /// The tabs change under a picture of the old ones. Going in, a hole opens in that picture from
+        /// the star until the new page is all there is; coming back, the picture closes into the star. A
+        /// plain fade with Reduce Motion, or when the star isn't on screen.
+        func cross(_ controller: UITabBarController, entering: Bool, star: CGPoint?, change: () -> Void) {
+            leftBehind?.removeFromSuperview()
+            guard let view = controller.view, view.window != nil, let old = view.snapshotView(afterScreenUpdates: false) else { change(); return }
+            change()
+            // The new page drawn before the picture over it opens, not a frame later.
+            view.layoutIfNeeded()
+            old.frame = view.bounds
+            old.isUserInteractionEnabled = false
+            view.addSubview(old)
+            leftBehind = old
+            let point = star.map { view.convert($0, from: nil) }
+            guard !UIAccessibility.isReduceMotionEnabled, let point, view.bounds.contains(point) else {
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
+                return
+            }
+            let bounds = view.bounds
+            let corners = [CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY),
+                           CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY)]
+            let far = (corners.map { hypot($0.x - point.x, $0.y - point.y) }.max() ?? bounds.height) + 8
+            func circle(_ radius: CGFloat) -> CGPath {
+                let path = UIBezierPath(arcCenter: point, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: true)
+                // Going in, everything but the circle stays (even-odd); coming back, only the circle does.
+                if entering { path.append(UIBezierPath(rect: bounds)) }
+                return path.cgPath
+            }
+            let mask = CAShapeLayer()
+            mask.frame = bounds
+            mask.fillRule = entering ? .evenOdd : .nonZero
+            mask.path = circle(entering ? far : 1)
+            old.layer.mask = mask
+            let duration = entering ? 0.5 : 0.42
+            let grow = CABasicAnimation(keyPath: "path")
+            grow.fromValue = circle(entering ? 20 : far)
+            grow.toValue = circle(entering ? far : 1)
+            grow.duration = duration
+            grow.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
+            mask.add(grow, forKey: "open")
+            Task { @MainActor [weak old] in
+                try? await Task.sleep(for: .seconds(duration))
+                old?.removeFromSuperview()
+            }
+        }
+        /// Shows the chosen tab if a change was asked for during another one.
+        func catchUp() {
+            guard let controller, let index = tabs.firstIndex(of: selection.wrappedValue), controller.selectedIndex != index else { return }
+            controller.selectedIndex = index
         }
         // MARK: Now watching (Native)
 
@@ -131,7 +200,8 @@ import UIKit
         /// On: the ring turns (once a second). Off: it stays a moment at least, so a quick sync
         /// doesn't flicker, then the plain icon comes back.
         func showSync(_ on: Bool, in controller: UITabBarController, accent: UIColor) {
-            guard let index = tabs.firstIndex(of: .more), let host = controller.viewControllers?[index] else { return }
+            // Profile's own page, also while JellySpace's tabs are on the bar.
+            guard let host = hosts[.more] else { return }
             if on {
                 spinStop?.cancel(); spinStop = nil
                 guard spinLink == nil || spinAccent != accent else { return }
@@ -203,7 +273,6 @@ import UIKit
         var onReselect: @MainActor (AppTab) -> Void
         weak var controller: UITabBarController?
         let scrollUp = TabBarScrollUpRestorer()
-        var renderedPageKey: String?
         var interaction: UIPercentDrivenInteractiveTransition?
         private var origin = 0
         private var target = 0
@@ -308,6 +377,13 @@ import UIKit
             }
         }
         func tabBarController(_ tabBarController: UITabBarController, interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning) -> (any UIViewControllerInteractiveTransitioning)? { interaction }
+        /// JellySpace's Diary isn't a page: tapping it goes back to the diary.
+        func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
+            guard let index = tabBarController.viewControllers?.firstIndex(of: viewController), tabs.indices.contains(index),
+                  tabs[index] == .jellyDiary else { return true }
+            onReselect(.jellyDiary)
+            return false
+        }
         func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
             guard interaction == nil, tabs.indices.contains(tabBarController.selectedIndex) else { return }
             let tab = tabs[tabBarController.selectedIndex]

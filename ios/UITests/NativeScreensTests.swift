@@ -9,9 +9,11 @@ import UIKit
         for _ in 0..<10 { if row.isHittable { break }; app.swipeDown() }
         XCTAssertTrue(row.isHittable); row.tap()
         XCTAssertTrue(app.navigationBars["Statistics"].waitForExistence(timeout: 5))
+        app.selectStatisticsOverview()
     }
-    private func launch(ratingsUnavailable: Bool = false, titleMetadata: Bool = false, empty: Bool = false, upcoming: Bool = false, slowMetadata: Bool = false, communityUnavailable: Bool = false, longEpisodes: Bool = false, automaticCarousel: Bool = false, animeNavigation: Bool = false, favouritesGallery: Bool = false, profileRepairs: Bool = false) -> XCUIApplication {
+    private func launch(ratingsUnavailable: Bool = false, titleMetadata: Bool = false, empty: Bool = false, upcoming: Bool = false, slowMetadata: Bool = false, communityUnavailable: Bool = false, longEpisodes: Bool = false, automaticCarousel: Bool = false, animeNavigation: Bool = false, favouritesGallery: Bool = false, profileRepairs: Bool = false, manyTitles: Bool = false) -> XCUIApplication {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing"]
+        if manyTitles { app.launchArguments.append("--ui-many-titles") }
         if ratingsUnavailable { app.launchArguments.append("--ui-ratings-unavailable") }
         if titleMetadata { app.launchArguments.append("--ui-title-metadata") }
         if empty { app.launchArguments.append("--ui-empty") }
@@ -29,6 +31,103 @@ import UIKit
         if !home.waitForExistence(timeout: 15) { print("Native tab launch hierarchy: " + String(app.debugDescription.prefix(18000))) }
         XCTAssertTrue(home.exists); return app
     }
+    func testJellyfinManualMatchPrioritizesExactTitleAndCanUndoLocally() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-manual-match"]
+        app.launch()
+        app.tabBars.buttons["Profile"].waitAndTap()
+        let files = app.buttons["settings-files"]
+        for _ in 0..<8 where !files.isHittable { app.swipeUp() }
+        files.waitAndTap()
+        app.buttons["jellyfin-sync"].waitAndTap()
+        app.buttons["jellyfin-browse"].waitAndTap()
+        let item = app.buttons["jellyfin-item-j-unmatched"]
+        item.waitAndTap()
+        let candidate = app.buttons["jellyfin-candidate-night"]
+        XCTAssertTrue(candidate.waitForExistence(timeout: 6))
+        XCTAssertLessThan(candidate.frame.minY, app.buttons["jellyfin-candidate-again"].frame.minY)
+        capture("Checking the matched title")
+        candidate.tap()
+        let undo = app.buttons["undo-action"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["jellyfin-library-summary"].label.contains("3 in diary"))
+        capture("Matched with undo")
+        undo.tap()
+        XCTAssertTrue(app.staticTexts["jellyfin-library-summary"].label.contains("2 in diary"))
+    }
+
+    func testDiaryStatusOpensSyncCentreAndReturnsToProfile() {
+        let app = launch()
+        app.tabBars.buttons["Profile"].tap()
+        let status = app.buttons["diary-sync-status"]
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        capture("Profile sync status shortcut")
+        status.tap()
+        XCTAssertTrue(app.navigationBars["Sync Centre"].waitForExistence(timeout: 5))
+        capture("Diary status opens Sync Centre")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["settings-refresh-diary"].waitForExistence(timeout: 5))
+    }
+
+    func testPauseAndResumeContinueWatching() {
+        let app = launch(automaticCarousel: true)
+        let control = app.switches["customise-home-rotation"].firstMatch
+        func changeRotation(from expected: String) {
+            app.tabBars.buttons["Profile"].tap()
+            let search = app.textFields["settings-search"]
+            search.waitAndTap()
+            search.typeText("carousel")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Auto-rotate carousel'")).firstMatch.waitAndTap()
+            XCTAssertTrue(control.waitForExistence(timeout: 5))
+            XCTAssertEqual(control.value as? String, expected)
+            control.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            XCTAssertEqual(control.value as? String, expected == "1" ? "0" : "1")
+            capture("Home rotation setting")
+        }
+        changeRotation(from: "1")
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--ui-automatic-carousel" }
+        app.launchArguments.append("--ui-keep-home-layouts")
+        app.launch()
+        app.tabBars.buttons["Home"].waitAndTap()
+        let logo = app.buttons["random-pick-logo"]
+        XCTAssertTrue(logo.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(logo.frame.midX, app.frame.width - 55)
+        XCTAssertLessThan(app.staticTexts["TwilDiary"].firstMatch.frame.minX, 24)
+        XCTAssertFalse(app.buttons["continue-rotation"].exists)
+        let carousel = app.descendants(matching: .any)["continue-carousel"].firstMatch
+        XCTAssertTrue(carousel.waitForExistence(timeout: 5))
+        let original = carousel.value as? String ?? ""
+        XCTAssertFalse(original.isEmpty)
+        capture("Paused Home carousel")
+        Thread.sleep(forTimeInterval: 5.5)
+        XCTAssertEqual(carousel.value as? String, original)
+        changeRotation(from: "0")
+        app.tabBars.buttons["Home"].tap()
+        expectation(for: NSPredicate(format: "value != nil AND value != %@ AND value != ''", original), evaluatedWith: carousel)
+        waitForExpectations(timeout: 14)
+    }
+
+    func testDelayedRatingsKeepSavedTitleActionsInPlace() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-profile-repairs", "--ui-delayed-critics"]
+        app.launch()
+        app.tabBars.buttons["Library"].waitAndTap()
+        app.buttons["title-frieren"].waitAndTap()
+        let pending = app.descendants(matching: .any)["title-ratings-loading"].firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout: 5))
+        let action = app.buttons["title-personal-rating"]
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        let y = action.frame.minY
+        capture("Waiting for ratings")
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 9))
+        let ratings = app.descendants(matching: .any)["title-rating-boxes"].firstMatch
+        XCTAssertTrue(ratings.waitForExistence(timeout: 4))
+        XCTAssertEqual(action.frame.minY, y, accuracy: 2)
+        XCTAssertLessThanOrEqual(ratings.frame.maxX, app.frame.width)
+        capture("Loaded ratings")
+    }
+
     func testContinueCarouselSwipesAndRestoresAcrossTabsWithoutOverflowMenu() {
         let app = launch()
         app.tabBars.buttons["Home"].tap()
@@ -80,7 +179,7 @@ import UIKit
         capture("Title detail")
         assertEpisodePieces(track, app: app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.buttons["title-quiet-orbit"].tap()
+        openUnmatchedMovie(app)
         XCTAssertTrue(app.progressIndicators["movie-progress"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.otherElements["episode-progress"].exists)
         capture("Movie detail")
@@ -92,11 +191,13 @@ import UIKit
     }
     func testCommunityInformationSheetUsesOverallStatsAndReturnsToTheTitle() {
         let app = launch(titleMetadata: true); app.tabBars.buttons["Library"].tap(); app.buttons["title-again"].waitAndTap()
-        // Sentiments opens from the ··· menu; saved titles have no ⓘ button.
+        // Community opens from the ··· menu; saved titles have no ⓘ button.
         let more = app.buttons["title-more"]
         XCTAssertTrue(more.waitForExistence(timeout: 5)); more.tap()
         app.buttons["title-information"].tap()
-        XCTAssertTrue(app.staticTexts["Sentiments"].waitForExistence(timeout: 5))
+        let heading = app.staticTexts["community-information-heading"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertEqual(heading.label, "Community")
         XCTAssertTrue(app.staticTexts["What people are saying"].exists)
         let positive = app.descendants(matching: .any)["community-positive-0"]
         let negative = app.descendants(matching: .any)["community-negative-0"]
@@ -104,6 +205,10 @@ import UIKit
         if !positive.exists || !negative.exists { print("Community fixture hierarchy: " + String(app.debugDescription.prefix(22000))) }
         XCTAssertTrue(positive.exists); XCTAssertEqual(positive.label, "Positive: Engaging pacing and mysteries")
         XCTAssertTrue(negative.exists); XCTAssertEqual(negative.label, "Negative: Repetitive storyline")
+        let credit = app.staticTexts["community-credit"].firstMatch
+        XCTAssertTrue(credit.waitForExistence(timeout: 4))
+        XCTAssertTrue(credit.isHittable)
+        XCTAssertLessThan(credit.frame.maxY, app.frame.maxY - 20)
         XCTAssertFalse(app.buttons["title-personal-rating"].isHittable)
         capture("Trakt community information fixture")
         // The sheet uses a fixed heading instead of a navigation bar, so its title
@@ -116,11 +221,21 @@ import UIKit
         wait(for: [dismissed], timeout: 5)
         XCTAssertTrue(more.waitForExistence(timeout: 5)); XCTAssertTrue(more.isHittable)
         XCTAssertEqual(app.sliders["episode-progress"].value as? String, "8 of 16 episodes watched")
-        app.navigationBars.buttons.element(boundBy: 0).tap(); app.buttons["title-quiet-orbit"].tap()
+        app.buttons["title-cover-back"].tap()
+        openUnmatchedMovie(app)
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
         app.buttons["title-more"].tap(); app.buttons["title-information"].tap()
         XCTAssertTrue(app.staticTexts["Match this title to TMDB to see its community information."].waitForExistence(timeout: 5))
         XCTAssertFalse(app.descendants(matching: .any)["community-positive-0"].exists)
         capture("Community information unmatched title")
+    }
+    private func openUnmatchedMovie(_ app: XCUIApplication) {
+        let unmatched = app.buttons["title-quiet-orbit"]
+        XCTAssertTrue(unmatched.waitForExistence(timeout: 5))
+        // Clear the floating tab bar before tapping the second row.
+        if unmatched.frame.maxY > app.tabBars.firstMatch.frame.minY { app.swipeUp() }
+        XCTAssertTrue(unmatched.isHittable)
+        unmatched.tap()
     }
     func testCommunityUnavailableOffersRetryWithoutInventingCountsOrSentiments() {
         let app = launch(titleMetadata: true, communityUnavailable: true); app.tabBars.buttons["Library"].tap(); app.buttons["title-again"].waitAndTap()
@@ -145,11 +260,30 @@ import UIKit
         openStatistics(app)
         XCTAssertTrue(app.staticTexts["Log a movie or episode to start your stats."].waitForExistence(timeout: 5)); capture("Empty Stats")
         XCTAssertFalse(app.staticTexts["0 watches dated"].exists, "No dates bar before the first watch")
-        let week = app.buttons["7D"]
+        let week = app.buttons["Week"]
         for _ in 0..<4 where !week.isHittable { app.swipeUp() }
         XCTAssertTrue(week.isHittable)
     }
 
+    func testUpNextPostersAlignAcrossDifferentTitleLengths() {
+        let app = launch(manyTitles: true)
+        app.tabBars.buttons["Home"].tap()
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home-planned-'"))
+        let first = cards.element(boundBy: 0), second = cards.element(boundBy: 1)
+        for _ in 0..<8 {
+            if first.isHittable && first.frame.maxY < app.tabBars.firstMatch.frame.minY { break }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.46)),
+                        withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        XCTAssertTrue(first.isHittable && second.isHittable)
+        XCTAssertGreaterThan(first.frame.width, 95)
+        XCTAssertLessThan(first.frame.width, app.frame.width * 0.4)
+        XCTAssertGreaterThan(first.frame.height, first.frame.width * 1.5)
+        XCTAssertEqual(first.frame.minY, second.frame.minY, accuracy: 1)
+        XCTAssertEqual(first.frame.maxY, second.frame.maxY, accuracy: 1)
+        capture("Home Up next mixed lengths")
+    }
     func testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts() {
         executionTimeAllowance = 180
         let app = launch(upcoming: true, favouritesGallery: true)
@@ -169,10 +303,9 @@ import UIKit
         }
         let planned = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home-planned-'")).firstMatch
         reveal(planned)
-        XCTAssertGreaterThan(planned.frame.width, 95)
-        XCTAssertLessThan(planned.frame.width, app.frame.width * 0.4)
-        XCTAssertGreaterThan(planned.frame.height, planned.frame.width * 1.5)
-        capture("Home Up next normal portrait posters")
+        XCTAssertEqual(planned.frame.width, app.frame.width - 32, accuracy: 2)
+        XCTAssertTrue(planned.label.contains("View details"))
+        capture("Home Up next single title")
         planned.tap()
         XCTAssertTrue(app.buttons["title-personal-rating"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -180,6 +313,14 @@ import UIKit
         reveal(favourite)
         XCTAssertGreaterThan(favourite.frame.height, favourite.frame.width * 1.5)
         let nextFavourite = app.buttons["favourite-cast:77"]
+        // An edge card scales to 94% during the shelf transition. Bring both
+        // portraits fully inside the shelf before comparing their frames.
+        if nextFavourite.frame.maxX > app.frame.maxX - 16 {
+            let start = favourite.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -132, dy: 0)),
+                        withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(favourite.isHittable && nextFavourite.isHittable)
         XCTAssertEqual(nextFavourite.frame.width, favourite.frame.width, accuracy: 1)
         XCTAssertEqual(nextFavourite.frame.minY, favourite.frame.minY, accuracy: 1)
         capture("Home favourite portraits preserve provider navigation")
@@ -203,8 +344,7 @@ import UIKit
         capture("Home upcoming compact landscape list rows")
         reveal(upcomingLayout, down: true); upcomingLayout.tap()
         XCTAssertEqual(upcomingLayout.value as? String, "Cards")
-        XCTAssertLessThan(upcoming.frame.width, app.frame.width * 0.8)
-        XCTAssertEqual(upcoming.frame.width, 236, accuracy: 2, "Home design: 236 pt landscape episode cards")
+        XCTAssertEqual(upcoming.frame.width, 236, accuracy: 2, "A single episode keeps the same landscape card as the shelf")
         let cardHeight = upcoming.frame.height
         XCTAssertGreaterThan(cardHeight, 170)
         XCTAssertLessThan(cardHeight, 220, "Landscape artwork (133 pt) and a content-sized footer, without a forced empty panel")
@@ -213,6 +353,8 @@ import UIKit
         let season = app.buttons["title-season"]
         XCTAssertTrue(season.waitForExistence(timeout: 10))
         XCTAssertEqual(season.value as? String, "Season 2")
+        // The upcoming route opens the hero with the right season selected below it.
+        for _ in 0..<8 where !season.isHittable { app.swipeUp() }
         XCTAssertTrue(season.isHittable)
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
@@ -273,7 +415,7 @@ import UIKit
         retained.tap()
         XCTAssertTrue(app.buttons["title-personal-rating"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        reveal(historyLayout, down: true); historyLayout.tap()
+        reveal(historyLayout, down: true); app.buttons["home-history-layout-list"].tap()
         XCTAssertEqual(historyLayout.value as? String, "List")
         app.tabBars.buttons["Profile"].tap(); app.tabBars.buttons["Home"].tap()
         reveal(historyLayout)
@@ -338,50 +480,25 @@ import UIKit
         XCTAssertTrue(app.staticTexts["by preview1"].waitForExistence(timeout: 5))
         capture("Canvas list titles")
     }
-    func testRandomPickKeepsPlannedScopeAndLogoRerollsWithoutRepeating() throws {
-        try XCTSkipIf(true, "Home's Pick for me button is not in the owner's Home design; skipped until the owner decides where it goes")
-        let app = launch(); app.tabBars.buttons["Home"].tap()
-        let planned = app.buttons["home-pick-planned"]
-        func revealPlanned() {
-            // A partially visible row can be AX-hittable while its lower part
-            // sits beneath the floating navigation bar. Reveal the whole action.
-            for _ in 0..<8 {
-                if planned.isHittable && planned.frame.minY > 120 && planned.frame.maxY < app.tabBars.buttons["Home"].frame.minY - 8 { break }
-                guard planned.exists else { app.swipeUp(); continue }
-                // A full-screen flick overshoots this nearby row and bounces
-                // between above/below the viewport. Stop a short, real scroll
-                // before release so momentum cannot move the target away.
-                let navigationTop = app.tabBars.buttons["Home"].frame.minY
-                let down = planned.frame.minY < 120
-                let distance = min(CGFloat(150), max(CGFloat(45), down ? 144 - planned.frame.minY : planned.frame.maxY - navigationTop + 32))
-                let startY = down ? CGFloat(160) : navigationTop - 40
-                let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 8, dy: startY))
-                let end = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.width - 8, dy: startY + (down ? distance : -distance)))
-                start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
-            }
-            XCTAssertTrue(planned.isHittable)
-            XCTAssertLessThan(planned.frame.maxY, app.tabBars.buttons["Home"].frame.minY - 8)
-        }
-        revealPlanned(); planned.tap()
-        let name = app.staticTexts["random-picked-name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 5)); XCTAssertEqual(name.label, "A Quiet Orbit")
-        let dialog = app.descendants(matching: .any)["random-pick-dialog"]
-        XCTAssertTrue(dialog.exists, app.debugDescription); XCTAssertLessThan(dialog.frame.height, app.frame.height * 0.75)
-        XCTAssertGreaterThan(dialog.frame.minY, 70)
-        XCTAssertFalse(app.buttons["random-pick-again"].isEnabled, "The planned fixture has only one eligible title")
-        capture("Home planned random pick")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
-        XCTAssertTrue(app.buttons["random-pick-open"].exists, "A background tap must keep Surprise open")
-        dialog.swipeUp()
-        XCTAssertFalse(app.buttons["Close random pick"].exists)
-        revealPlanned(); planned.tap(); XCTAssertTrue(name.waitForExistence(timeout: 5))
-        app.descendants(matching: .any)["random-pick-dialog"].swipeDown()
-        XCTAssertFalse(app.buttons["Close random pick"].exists)
+    func testRandomPickLogoDismissesRerollsAndOpensTitle() {
+        let app = launch()
+        app.tabBars.buttons["Home"].tap()
         let logo = app.buttons["random-pick-logo"]
-        wait(for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: dialog)], timeout: 5)
-        // The header scrolls with the page now (true full screen): back to the top for the logo.
-        for _ in 0..<8 where !logo.isHittable { app.swipeDown() }
-        wait(for: [expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: logo)], timeout: 5)
+        let name = app.staticTexts["random-picked-name"]
+        let dialog = app.descendants(matching: .any)["random-pick-dialog"]
+        // Surprise now starts from the Home logo with the full collection.
+        for up in [true, false] {
+            XCTAssertTrue(logo.waitForExistence(timeout: 5))
+            logo.press(forDuration: 0.8)
+            XCTAssertTrue(name.waitForExistence(timeout: 5))
+            XCTAssertTrue(dialog.exists)
+            XCTAssertLessThan(dialog.frame.height, app.frame.height * 0.75)
+            XCTAssertGreaterThan(dialog.frame.minY, 70)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+            XCTAssertTrue(app.buttons["random-pick-open"].exists, "A background tap must keep Surprise open")
+            if up { dialog.swipeUp() } else { dialog.swipeDown() }
+            XCTAssertTrue(dialog.waitForNonExistence(timeout: 5))
+        }
         logo.press(forDuration: 0.8)
         XCTAssertTrue(name.waitForExistence(timeout: 5)); let previous = name.label
         let again = app.buttons["random-pick-again"]
@@ -438,7 +555,7 @@ import UIKit
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertEqual(layout.value as? String, "Grid")
         XCTAssertEqual(app.buttons[identity].label, label)
-        layout.tap()
+        app.buttons["history-layout-list"].tap()
         XCTAssertEqual(layout.value as? String, "List")
         XCTAssertGreaterThan(app.buttons[identity].frame.width, app.frame.width * 0.8)
         capture("History grid to list preserves individual watch and return route")
@@ -510,20 +627,35 @@ import UIKit
         let romance = app.buttons["filter-genre-Romance"]
         XCTAssertTrue(romance.waitForExistence(timeout: 5)); romance.tap()
         let toshiba = app.buttons["E: Toshiba (4TB)"]
-        for _ in 0..<5 { if toshiba.isHittable { break }; scrollSheet(app) }
-        toshiba.tap()
-        XCTAssertTrue(app.buttons["filter-show"].label.hasPrefix("Show 1 title")); capture("Library filter sheet")
-        // Pulled up by its top, the whole board shows (it used to stay at half height and only scroll).
-        // Build #32: a drag on the chips scrolls them instead, so this pulls the Filters bar.
+        // The scroll view extends behind the pinned action. XCTest sometimes
+        // reports a chip as hittable there even though a finger cannot reach it.
+        let show = app.buttons["filter-show"]
         let board = app.navigationBars["Filters"]
         XCTAssertTrue(board.waitForExistence(timeout: 5))
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        capture("Library filter sheet")
+        func driveIsVisible() -> Bool {
+            guard toshiba.exists, toshiba.isHittable else { return false }
+            let frame = toshiba.frame
+            return frame.minY >= board.frame.maxY && frame.maxY <= show.frame.minY
+        }
+        for _ in 0..<5 {
+            if driveIsVisible() { break }
+            scrollSheet(app)
+        }
+        XCTAssertTrue(driveIsVisible(), "Drive must be fully visible above the results button")
+        toshiba.tap()
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Show 1 title"), object: show)
+        wait(for: [updated], timeout: 5)
+        // Pulled up by its top, the whole board shows (it used to stay at half height and only scroll).
+        // Build #32: a drag on the chips scrolls them instead, so this pulls the Filters bar.
         board.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.06)))
         for _ in 0..<10 where board.frame.minY >= app.frame.height * 0.2 { Thread.sleep(forTimeInterval: 0.2) }
         XCTAssertLessThan(board.frame.minY, app.frame.height * 0.2, "The filter sheet pulls up to full height"); capture("Library filter sheet full height")
         app.buttons["filter-show"].tap()
         XCTAssertTrue(app.buttons["title-night"].waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["title-again"].exists); XCTAssertFalse(app.buttons["title-frieren"].exists)
-        XCTAssertEqual(app.buttons["library-filters"].value as? String, "2 active"); capture("Library composed filters")
+        XCTAssertEqual(app.buttons["library-filters"].value as? String, "3 active"); capture("Library composed filters")
         tapStatusChip(app, "dropped")
         XCTAssertTrue(app.staticTexts["No titles match"].waitForExistence(timeout: 5)); capture("Library filters match nothing")
         app.buttons["Clear filters"].tap()
@@ -635,13 +767,18 @@ import UIKit
         XCTAssertTrue(app.staticTexts["Highest rated shows"].exists); capture("Explore")
         let more = app.buttons["explore-more-rated-shows"]
         if !more.isHittable { app.swipeUp() }
-        XCTAssertTrue(more.isHittable); more.tap()
+        // One swipe brings it up; on a busy Mac the page moves a moment after the swipe is sent.
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: more)
+        XCTAssertEqual(XCTWaiter().wait(for: [shown], timeout: 5), .completed); more.tap()
         let heading = app.staticTexts["explore-browse-title"]
         XCTAssertTrue(heading.waitForExistence(timeout: 5))
         XCTAssertEqual(heading.label, "Highest rated shows")
         capture("Explore rated shows")
         let minimum = app.buttons["explore-minimum"]
         XCTAssertTrue(minimum.waitForExistence(timeout: 5))
+        // The drawn title, by its identifier: iOS labels every bar with its page's name, drawn or not.
+        let barTitle = app.navigationBars.staticTexts["bar-scrolled-title"].firstMatch
+        XCTAssertFalse(barTitle.exists, "The bar must not repeat a heading that is still in view")
         // The pills scroll sideways (order first); bring Rating into view.
         if minimum.frame.maxX > app.frame.width - 8 { app.buttons["explore-sort"].swipeLeft() }
         minimum.tap(); app.buttons["9+"].tap()
@@ -655,24 +792,35 @@ import UIKit
         XCTAssertTrue(lastResult.isHittable, "The second page must publish its final unique result")
         capture("Explore second page")
         // Scrolled past the heading, the bar names the list instead of "Explore".
-        XCTAssertTrue(app.navigationBars.staticTexts["Highest rated shows"].exists || app.navigationBars.staticTexts["Highest rated"].exists)
+        XCTAssertTrue(barTitle.exists); XCTAssertEqual(barTitle.label, "Highest rated shows")
         for _ in 0..<12 { if app.buttons["explore-minimum"].isHittable { break }; app.swipeDown() }
+        app.swipeDown()
+        XCTAssertTrue(barTitle.waitForNonExistence(timeout: 3), "Back at the top the heading is on the page again")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["explore-daily-pick"].waitForExistence(timeout: 5))
     }
-    func testHomeStatsUsesTodayAndKeepsTheOriginalRangeBar() {
+    func testHomeStatsUsesWeekAndKeepsTheOriginalRangeBar() {
         let app = launch(); openStatistics(app)
-        XCTAssertTrue(app.buttons["30D"].waitForExistence(timeout: 5))
-        app.buttons["1Y"].tap()
-        XCTAssertTrue(app.buttons["1Y"].isSelected)
+        XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 5))
+        let range = app.descendants(matching: .any)["stats-range"]
+        let year = range.buttons["Year"]
+        XCTAssertTrue(year.waitForExistence(timeout: 5))
+        year.tap()
+        XCTAssertTrue(year.isSelected)
+        XCTAssertTrue(app.buttons["stats-year"].exists)
         capture("Stats year")
-        assertRangeHighlight(app.buttons["1Y"], app: app)
+        assertRangeHighlight(year, beside: range.buttons["All"], app: app)
+        let library = app.descendants(matching: .any)["stats-tab-library"]
+        if !library.isHittable { app.swipeDown() }
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        library.tap()
         app.tabBars.buttons["Home"].tap()
         app.buttons["home-stats"].tap()
-        XCTAssertTrue(app.staticTexts["Today"].exists || app.buttons.containing(NSPredicate(format: "label CONTAINS 'Today'")).firstMatch.exists)
-        XCTAssertTrue(app.buttons["7D"].exists)
+        XCTAssertTrue(app.buttons["Week"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Week"].isSelected)
+        XCTAssertFalse(app.buttons["Today"].isSelected)
         XCTAssertTrue(app.buttons["90D"].exists)
-        XCTAssertFalse(app.buttons["1Y"].isSelected)
+        XCTAssertFalse(year.isSelected)
         capture("Stats from Home")
     }
     func testCloudflareUsageShowsTodayAndDailyChartsFromSettings() {
@@ -705,7 +853,9 @@ import UIKit
         capture("APIs")
         app.buttons["api-replace-TMDB_ACCESS_TOKEN"].tap()
         let field = app.secureTextFields["api-key-field"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5)); field.typeText("eyJhbGciOiJIUzI1NiJ9.new-token-ZZ91")
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("previewkeyZZ91")
         capture("APIs replace key")
         app.buttons["api-key-save"].tap()
         XCTAssertTrue(app.staticTexts["••••ZZ91"].waitForExistence(timeout: 5))
@@ -713,6 +863,12 @@ import UIKit
         let jellyfin = app.buttons["jellyfin-setup"]
         for _ in 0..<6 { if jellyfin.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(jellyfin.isHittable); capture("APIs Jellyfin and server")
+        // Not connected yet: the setup looks for servers on the Wi-Fi.
+        jellyfin.tap()
+        XCTAssertTrue(app.textFields["jellyfin-address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["No servers found on your Wi-Fi"].waitForExistence(timeout: 8)); capture("Jellyfin setup")
+        app.navigationBars["Jellyfin"].buttons["Cancel"].tap()
+        XCTAssertTrue(app.textFields["jellyfin-address"].waitForNonExistence(timeout: 5))
         // APIs sits under Connections: go back to the Profile page.
         let files = app.buttons["settings-files"]
         for _ in 0..<3 where !files.exists { app.navigationBars.buttons.element(boundBy: 0).tap(); Thread.sleep(forTimeInterval: 1) }
@@ -749,6 +905,12 @@ import UIKit
         XCTAssertFalse(app.buttons["title-quiet-orbit"].exists, "Titles not on Jellyfin leave the Jellyfin chip")
         XCTAssertEqual(app.buttons["library-status-jellyfin"].value as? String, "5 titles", "2 in the diary and 3 only on Jellyfin")
         XCTAssertLessThan(app.buttons["library-status-jellyfin"].frame.maxX, app.buttons["library-status-queue"].frame.minX, "Jellyfin sits before Queue")
+        app.buttons["library-filters"].tap()
+        let confirm = app.buttons["filter-show"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertEqual(confirm.label, "Show 5 titles")
+        capture("Jellyfin inclusive filter count")
+        confirm.tap()
         let extras = app.descendants(matching: .any)["library-jellyfin-extras"]
         for _ in 0..<4 { if extras.exists && extras.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(extras.exists, "Jellyfin titles not in the diary get their own section")
@@ -779,9 +941,14 @@ import UIKit
         heart.tap()
         XCTAssertEqual(heart.label, "Remove from favourites")
         // Detail pages hide the tab bar: back to the Library list first.
-        let library = app.tabBars.buttons["Home"]
-        for _ in 0..<3 where !library.exists { app.navigationBars.buttons.element(boundBy: 0).tap() }
-        XCTAssertTrue(library.waitForExistence(timeout: 5)); library.tap()
+        // The tab controller can remain in the accessibility tree underneath
+        // a full-screen cover. Leave the character and its title before switching.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let back = app.buttons["title-cover-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        app.tabBars.buttons["Home"].tap()
         let all = app.buttons["home-favourites"]
         for _ in 0..<12 { if all.exists && all.isHittable { break }; app.swipeUp() }
         XCTAssertTrue(all.isHittable, "Home shows recent favourites"); capture("Home favourites")
@@ -836,8 +1003,9 @@ import UIKit
         XCTAssertLessThan(first.frame.width, app.frame.width * 0.4)
         XCTAssertGreaterThan(second.frame.minX, first.frame.maxX)
         XCTAssertEqual(first.frame.midY, second.frame.midY, accuracy: 2)
-        // Grid · list is a two-button switch beside Hearted.
+        // List and grid stay in place below the ranking shelf.
         let gridButton = app.buttons["Show favourites as grid"], listButton = app.buttons["Show favourites as list"]
+        let layoutY = gridButton.frame.minY
         let castFavourite = app.buttons["favourite-cast:525"]
         XCTAssertTrue(castFavourite.isHittable, "Hearted portraits are visible above the bottom navigation")
         XCTAssertTrue(gridButton.isSelected); capture("Favourites Cast keeps original header with horizontal ranks and Hearted grid")
@@ -863,6 +1031,7 @@ import UIKit
         app.buttons["favourites-tab-character"].tap()
         XCTAssertTrue(app.buttons["top-character-1"].waitForExistence(timeout: 5))
         XCTAssertTrue(gridButton.isSelected, "Characters keep an independent layout preference")
+        XCTAssertEqual(gridButton.frame.minY, layoutY, accuracy: 2)
         capture("Favourites Characters gallery without source caption")
         app.buttons["top-character-more"].tap()
         XCTAssertTrue(app.buttons["ranking-top-character-2"].waitForExistence(timeout: 5))
@@ -874,6 +1043,7 @@ import UIKit
         XCTAssertTrue(app.buttons["top-voice-actor-1001"].waitForExistence(timeout: 5))
         XCTAssertTrue(gridButton.isSelected)
         XCTAssertTrue(app.buttons["favourite-voice:11"].isHittable)
+        XCTAssertEqual(gridButton.frame.minY, layoutY, accuracy: 2)
         capture("Favourites Voice actors gallery without source caption")
         app.buttons["top-voice-actor-more"].tap()
         app.buttons["ranking-top-voice-actor-1001"].tap()
@@ -888,13 +1058,19 @@ import UIKit
     private func revealProfileControl(_ item: XCUIElement, in app: XCUIApplication) {
         // As in the profile-format matrix, correct both overshoot directions.
         // One-way full-screen swipes can pass a short character shelf entirely.
+        var previousY: CGFloat?
         for _ in 0..<30 {
             let top = app.navigationBars.firstMatch.frame.maxY + 8
             let bottom = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame.minY - 8 : app.frame.maxY - 20
-            let known = item.exists && item.frame.height > 0
-            if known && item.isHittable && item.frame.minY >= top && item.frame.maxY <= bottom { return }
-            let downward = known && item.frame.minY < top
-            let outside = known ? (downward ? top - item.frame.minY : item.frame.maxY - bottom) : 160
+            let frame = item.exists ? item.frame : .zero
+            let known = frame.height > 0
+            // A card at the scroll limit can extend under the tab bar. XCTest
+            // can tap its visible part even when the centre is outside the inset.
+            let stopped = previousY.map { abs($0 - frame.midY) < 1 } ?? false
+            if known && (stopped || (frame.midY >= top && frame.midY <= bottom)) && item.isHittable { return }
+            previousY = known ? frame.midY : nil
+            let downward = known && frame.midY < top
+            let outside = known ? (downward ? top - frame.minY : frame.maxY - bottom) : 160
             let distance = min(160, max(48, outside + 12))
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: downward ? 0.32 : 0.72))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: downward ? distance : -distance)),
@@ -928,7 +1104,6 @@ import UIKit
         // One merged page: no TMDB / AniList logo in the header; TMDB's shelves join the page.
         XCTAssertFalse(app.buttons["person-tmdb"].exists)
         let credits = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'person-more-'")).firstMatch
-        XCTAssertTrue(credits.waitForExistence(timeout: 10), "The TMDB side is matched in place")
         let birthday = app.descendants(matching: .any)["voice-actor-birthday"]
         XCTAssertTrue(birthday.exists)
         XCTAssertLessThan(app.staticTexts["Voice actor"].firstMatch.frame.maxY, birthday.frame.minY, "Facts sit below the role")
@@ -942,7 +1117,9 @@ import UIKit
         XCTAssertEqual(voiceHeart.frame.midY, heartY, accuracy: 2, "Favourite stays in the native toolbar while scrolling")
         capture("Voice actor pinned favourite after scrolling")
         XCTAssertFalse(app.buttons["voice-actor-tmdb"].exists, "No separate TMDB profile page any more")
+        // Credits are in a lazy shelf and may not exist until it scrolls into view.
         revealProfileControl(credits, in: app)
+        XCTAssertTrue(credits.waitForExistence(timeout: 10), "The TMDB side is matched in place")
         credits.tap()
         XCTAssertTrue(app.staticTexts["person-filmography-heading"].waitForExistence(timeout: 10), "TMDB credits open natively")
         XCTAssertEqual(app.state, .runningForeground)
@@ -985,9 +1162,9 @@ import UIKit
     }
     func testStatsCalendarRangesEmptyBucketsAndUndatedHistory() {
         let app = launch(); openStatistics(app)
-        XCTAssertTrue(app.buttons["30D"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["30D"].isSelected, "Fresh Stats starts with Today, as on the web")
-        app.buttons["30D"].tap(); XCTAssertTrue(app.buttons["30D"].isSelected)
+        XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Month"].isSelected, "Fresh Stats starts with Today, as on the web")
+        app.buttons["Month"].tap(); XCTAssertTrue(app.buttons["Month"].isSelected)
         let firstDay = app.buttons["stats-bucket-0"]
         if !firstDay.isHittable { app.swipeUp() }
         XCTAssertTrue(firstDay.waitForExistence(timeout: 5)); firstDay.tap()
@@ -995,10 +1172,10 @@ import UIKit
         XCTAssertTrue(app.staticTexts["No watches logged in this period."].exists)
         capture("Stats empty day")
         app.buttons["Close"].tap(); app.swipeDown()
-        // One range control now: Today · 7D · 30D · 90D · 1Y · All.
-        app.buttons["7D"].tap()
-        XCTAssertTrue(app.buttons["7D"].isSelected)
-        XCTAssertFalse(app.buttons["30D"].isSelected)
+        // One range control now: Today · Week · Month · 90D · Year · All.
+        app.buttons["Week"].tap()
+        XCTAssertTrue(app.buttons["Week"].isSelected)
+        XCTAssertFalse(app.buttons["Month"].isSelected)
         capture("Stats week")
         let review = app.buttons["Review dates"]
         if !review.isHittable { app.swipeDown() }
@@ -1031,12 +1208,12 @@ import UIKit
             for _ in 0..<14 { if element.exists && element.isHittable { return }; if down { app.swipeDown() } else { app.swipeUp() } }
             XCTAssertTrue(element.isHittable, element.identifier)
         }
-        func assertDetailTabsHidden() { XCTAssertEqual(app.tabBars.count, 1, "The tab bar stays on profile and detail pages") }
+        func assertDetailTabsHidden() { XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "The title cover owns nested navigation") }
         app.tabBars.buttons["Library"].tap(); app.buttons["title-frieren"].tap()
         let rating = app.buttons["title-personal-rating"]
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         // Title redesign: your rating sits in the rating circles (community scores in the logo boxes),
-        // reachable and inside the page margins (scrolled clear of the tab bar, which title pages keep).
+        // reachable and inside the full-screen title cover’s page margins.
         reveal(rating)
         XCTAssertGreaterThanOrEqual(rating.frame.minX, 12); XCTAssertLessThanOrEqual(rating.frame.maxX, app.frame.width - 12)
         capture("Saved title ratings strip and personal rating")
@@ -1102,18 +1279,25 @@ import UIKit
         capture("Person credit shelves and pinned favourite"); more.tap()
         let count = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "· 16 titles")).firstMatch
         XCTAssertTrue(count.waitForExistence(timeout: 5), "The count is in the heading's line"); capture("Person show filmography")
-        let layout = app.buttons["catalog-layout"]
-        XCTAssertTrue(layout.exists); layout.tap(); XCTAssertEqual(layout.value as? String, "List")
+        let layout = app.buttons["catalog-layout"], list = app.buttons["catalog-layout-list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        list.tap()
+        XCTAssertTrue(list.isSelected)
+        XCTAssertFalse(layout.isSelected)
+        XCTAssertEqual(list.value as? String, "List")
         let firstCredit = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'catalog-tv:' OR identifier BEGINSWITH 'catalog-movie:'")).firstMatch
         XCTAssertTrue(firstCredit.exists); XCTAssertGreaterThan(firstCredit.frame.width, app.frame.width * 0.8)
         capture("Person filmography list"); layout.tap()
+        XCTAssertTrue(layout.isSelected)
+        XCTAssertFalse(list.isSelected)
+        XCTAssertEqual(layout.value as? String, "Grid")
         XCTAssertEqual(app.buttons.matching(identifier: "catalog-layout").count, 1)
         XCTAssertFalse(app.buttons["person-filters"].exists); XCTAssertFalse(app.buttons["person-reset"].exists)
         XCTAssertFalse(app.textFields["Search filmography"].exists)
         let heading = app.staticTexts["person-filmography-heading"]
         XCTAssertTrue(heading.exists); XCTAssertGreaterThan(layout.frame.minX, heading.frame.minX)
         XCTAssertLessThan(abs(layout.frame.midY - heading.frame.midY), 8)
-        XCTAssertEqual(count.label, "16 titles")
+        XCTAssertEqual(count.label, "Reference Actor · 16 titles")
         capture("Person layout control replaces filters beside heading")
         XCTAssertFalse(app.buttons["person-filmography-done"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -1128,7 +1312,10 @@ import UIKit
         app.buttons["Cancel"].tap()
         wait(for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: editor)], timeout: 5)
         app.buttons["title-more"].tap(); app.buttons["title-menu-files"].tap()
-        let empty = app.staticTexts["No mapped files yet. A Jellyfin sync in Files & drives adds matching locations here."]
+        // This title has no TMDB ID. It cannot be checked against Jellyfin.
+        let empty = app.staticTexts["No mapped files"]
+        XCTAssertTrue(app.navigationBars["File locations"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["No Jellyfin match"].exists)
         XCTAssertTrue(empty.waitForExistence(timeout: 5)); XCTAssertTrue(empty.isHittable)
         app.buttons["title-all-files"].tap()
         XCTAssertTrue(app.navigationBars.buttons.element(boundBy: 0).waitForExistence(timeout: 5)); app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -1198,27 +1385,36 @@ import UIKit
         guard pieces.count == 16 else { XCTFail("Expected 16 separate episode pieces; rendered \(pieces.count)"); return }
         for index in pieces.indices {
             let center = (pieces[index].start + pieces[index].end) / 2
-            let piece = [Int(bytes[center * 4]), Int(bytes[center * 4 + 2])]
+            let red = Int(bytes[center * 4]), blue = Int(bytes[center * 4 + 2])
             if index > 0 { XCTAssertGreaterThan(pieces[index].start - pieces[index - 1].end, 2, "Every adjacent pair must have a visible gap") }
             if index < 8 {
-                XCTAssertGreaterThan(piece[0], 120, "Each watched episode must have its own filled piece")
-                XCTAssertGreaterThan(piece[1], 180)
+                // Native uses system blue, with very little red in a full segment.
+                XCTAssertGreaterThan(blue, 180, "Each watched episode must have its own filled piece")
+                XCTAssertGreaterThan(blue - red, 100, "Watched segments must use the Native accent")
             } else {
-                XCTAssertLessThan(piece[0], 120, "Unwatched episodes must not appear filled")
-                if index == 8 { XCTAssertGreaterThan(piece[1], 70, "Up next must have a softer accent tint") }
+                XCTAssertLessThan(blue, 180, "Unwatched episodes must not appear filled")
+                if index == 8 {
+                    XCTAssertGreaterThan(blue, 70, "Up next must have a softer accent tint")
+                    XCTAssertGreaterThan(blue - red, 30)
+                }
             }
         }
     }
     /// Explore hides its bar, which used to switch off the edge swipe: from the left edge, even
     /// over a row that scrolls sideways, it goes back Home.
-    /// Canvas has no back button (its tabs sit there), yet the edge swipe still goes back Home.
-    func testCanvasHasNoBackButtonAndTheEdgeSwipeGoesBack() {
+    /// Keep both return paths available beside the Canvas tabs.
+    func testCanvasBackButtonAndEdgeSwipeReturnHome() {
         let app = launch(); app.tabBars.buttons["Home"].tap()
         let canvas = app.buttons["canvas-shortcut"]
         for _ in 0..<4 { if canvas.isHittable { break }; app.swipeUp() }
         canvas.tap()
         XCTAssertTrue(app.buttons["canvas-tab-shows"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars.buttons["Back"].exists)
+        let back = app.navigationBars["Canvas"].buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+        canvas.tap()
+        XCTAssertTrue(app.buttons["canvas-tab-shows"].waitForExistence(timeout: 5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.6))
             .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.6)))
         XCTAssertTrue(canvas.waitForExistence(timeout: 5), "back on Home")
@@ -1239,7 +1435,12 @@ import UIKit
         for _ in 0..<4 { if explore.isHittable { break }; app.swipeUp() }
         let daily = app.buttons["explore-more-popular-movies"]
         explore.tap(); XCTAssertTrue(daily.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars.buttons.firstMatch.exists)
+        let back = app.navigationBars["Explore"].buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(explore.waitForExistence(timeout: 5))
+        explore.tap()
+        XCTAssertTrue(daily.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["explore-search-lab"].exists)
         daily.tap()
         // Search Lab lives on the Search page now, not on Explore's pages.
@@ -1260,6 +1461,22 @@ import UIKit
         capture("Native Explore returned Home")
     }
     /// Tapping Search again (a double tap from anywhere) puts the cursor in the search field.
+    func testSearchScrollDismissesKeyboardAndRetapRevealsTheField() {
+        let app = launch()
+        let search = app.tabBars.buttons["Search"]
+        search.tap()
+        let field = app.textFields["Search library and online"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(field.isHittable)
+    }
+
     func testTappingSearchAgainFocusesTheSearchField() {
         let app = launch(); app.tabBars.buttons["Home"].tap()
         let tab = app.tabBars.buttons["Search"]
@@ -1280,11 +1497,15 @@ import UIKit
         let app = launch(); app.tabBars.buttons["Home"].tap(); app.tabBars.buttons["Search"].tap()
         let field = app.textFields["Search library and online"]
         XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Frieren")
+        let result = app.buttons["search-library-frieren"]
         for _ in 0..<2 {
-            app.buttons["search-library-frieren"].tap()
+            // The search field can become visible before the closing animation releases taps.
+            wait(for: [expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: result)], timeout: 5)
+            result.tap()
             XCTAssertTrue(app.buttons["title-personal-rating"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.keyboards.firstMatch.exists)
-            XCTAssertTrue(app.tabBars.buttons["Home"].exists, "The tab bar stays on title pages")
+            XCTAssertTrue(app.buttons["title-cover-back"].exists)
+            XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "The title covers the search tab")
             // The plain synopsis is below the poster and has no horizontal
             // control. A long content stroke here avoids depending on velocity
             // to finish a shorter pan across the hero's artwork hit region.
@@ -1302,7 +1523,7 @@ import UIKit
         // A short edge gesture cancels the interactive pop; the old search keyboard stays dismissed.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.3)), withVelocity: .slow, thenHoldForDuration: 0.7)
         XCTAssertTrue(app.buttons["catalog-add"].exists); XCTAssertFalse(app.keyboards.firstMatch.exists)
-        // The preview has the same single ••• button as a saved title; Sentiments is in its menu.
+        // The preview has the same single ••• button as a saved title; Community is in its menu.
         let more = app.buttons["catalog-more"]
         XCTAssertTrue(more.isHittable)
         for _ in 0..<4 { app.swipeUp() }
@@ -1419,7 +1640,7 @@ import UIKit
         XCTAssertTrue(rendered)
         return bytes.map(Int.init)
     }
-    private func assertRangeHighlight(_ button: XCUIElement, app: XCUIApplication) {
+    private func assertRangeHighlight(_ button: XCUIElement, beside unselected: XCUIElement, app: XCUIApplication) {
         // The range bar sits under the chart; lift it clear of the floating tab bar before sampling.
         let bar = app.tabBars.firstMatch
         for _ in 0..<4 where bar.exists && button.frame.maxY > bar.frame.minY - 12 {
@@ -1430,11 +1651,25 @@ import UIKit
         Thread.sleep(forTimeInterval: 0.8)
         guard let source = XCUIScreen.main.screenshot().image.cgImage else { XCTFail("Missing screenshot"); return }
         let scale = CGFloat(source.width) / app.frame.width
-        // Sample the clear left side of the segment, away from label glyphs and borders.
-        let point = CGPoint(x: button.frame.minX + button.frame.width * 0.15, y: button.frame.midY)
-        let bytes = sample(source, at: point, scale: scale)
-        XCTAssertGreaterThan(bytes[0], 120, "The selected range must visibly use the accent fill")
-        XCTAssertGreaterThan(bytes[2], 180, "A selected accessibility trait alone is insufficient")
+        // Compare the selected capsule against an unselected segment in the same theme.
+        XCTAssertFalse(unselected.isSelected)
+        func fill(_ segment: XCUIElement) -> [Int] {
+            sample(source, at: CGPoint(x: segment.frame.minX + 8, y: segment.frame.midY), scale: scale)
+        }
+        let selected = fill(button), plain = fill(unselected)
+        let difference = (0..<3).map { abs(selected[$0] - plain[$0]) }.max() ?? 0
+        XCTAssertGreaterThan(difference, 12, "The selected range should have a visible fill")
+    }
+}
+
+extension XCUIApplication {
+    /// Statistics remembers its last tab across launches. Start overview checks
+    /// from the same state even after the Home shortcut test selects Library.
+    func selectStatisticsOverview() {
+        let overview = descendants(matching: .any)["stats-tab-overview"]
+        XCTAssertTrue(overview.waitForExistence(timeout: 5))
+        if !overview.isSelected { overview.tap() }
+        XCTAssertTrue(descendants(matching: .any)["stats-range"].waitForExistence(timeout: 5))
     }
 }
 

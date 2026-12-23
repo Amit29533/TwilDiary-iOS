@@ -73,7 +73,7 @@ struct VoiceActorRoleCard: View {
                         // The anime's score on the picture's corner, as posters show it (it follows
                         // Posters → Ratings and Design Lab's rating badge).
                         artwork.posterAspect()
-                            .overlay(alignment: Studio.badgeCorner(.bottomLeading)) {
+                            .overlay(alignment: Studio.badgeCorner(.topLeading)) {
                                 if let score = role.rating, score > 0 {
                                     PosterScoreBadge(score: score)
                                         .accessibilityIdentifier("voice-actor-anime-rating-\(role.animeID)-\(role.character.id)")
@@ -226,7 +226,7 @@ struct AniListSettingsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 SettingsServiceHeader(logo: .anilist, title: "AniList",
                                       subtitle: account.username.map { "@" + $0 } ?? (user.isEmpty ? "" : "@" + user),
-                                      badge: account.signedIn ? ("Connected", .good) : ("Not signed in", .missing)) {
+                                      badge: account.signedIn ? ("Connected", .good) : nil) {
                     EmptyView()
                 }
                 AniListSyncSection()
@@ -319,6 +319,12 @@ struct MostWatchedCast: View {
                     RankedRow(id: 700 + index, name: "Reference \(kind == .voice ? "Voice Actor" : "Cast Member") \(index)",
                               detail: "An intentionally long character role in a reference title", image: nil,
                               number: 8 - index, count: "\(8 - index) \(kind == .voice ? "anime" : "titles")", extra: "\(70 - index) plays")
+                }
+            }
+            if kind == .voice {
+                // Match the same staff identities as the sample favourites.
+                for row in rows {
+                    aniList[row.id] = AniListPreview.topVoiceActors.first { $0.person.name == row.name }?.person
                 }
             }
             return

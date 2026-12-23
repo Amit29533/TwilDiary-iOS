@@ -29,6 +29,7 @@ struct AiringCalendarView: View {
     @State private var syncingDates = false
     @State private var confirmMarkAll = false
     @State private var marking = false
+    @State private var markResult: String?
     @Namespace private var underline
 
     private var range: Int { tab == .catchup ? catchupDays : upcomingDays }
@@ -59,11 +60,17 @@ struct AiringCalendarView: View {
         let aired = computed?.aired ?? Self.empty
         let upcomingItems = narrowed(upcoming.items), airedItems = narrowed(aired.items)
         let genreNames = Set((upcoming.items + aired.items).flatMap(\.title.genres)).sorted()
-        EdgeToEdgeScroll(frosted: true) {
+        EdgeToEdgeScroll(opaqueHeader: true) {
             VStack(alignment: .leading, spacing: 16) {
                 tabs
                 if tab == .everything { UniversalCalendarSection() }
-                else if computed == nil { DiaryLoadingPlaceholder(label: "Loading the calendar", layout: .list(rows: 4)) }
+                else if computed == nil {
+                    if tab == .upcoming {
+                        monthCard([]).redacted(reason: .placeholder).allowsHitTesting(false).accessibilityHidden(true)
+                        filters.redacted(reason: .placeholder).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    DiaryLoadingPlaceholder(label: "Loading the calendar", layout: .list(rows: 4))
+                }
                 else { switch tab {
                 case .upcoming:
                     monthCard(upcomingItems)
@@ -86,6 +93,9 @@ struct AiringCalendarView: View {
                 if tab != .everything { ToolbarItem(placement: .topBarTrailing) { optionsMenu(upcoming: upcoming, aired: aired) } }
             }
             .sheet(isPresented: $showGenres) { CalendarGenreSheet(names: genreNames, chosen: $genres) }
+            .alert("Catch-up progress", isPresented: Binding(get: { markResult != nil }, set: { if !$0 { markResult = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(markResult ?? "") }
             .onChange(of: tab) { _, _ in selectedDate = nil }
             // Everything has its own list: your shows' schedules wait until you're back on their tabs.
             .task(id: scheduleKey) { if tab != .everything { await computeSchedules() } }
@@ -194,14 +204,14 @@ struct AiringCalendarView: View {
         }.padding(16).cardSurface(22)
             .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
     }
-    private func dayCell(_ day: Date, today: Date, count: Int) -> some View {
+    @ViewBuilder private func dayCell(_ day: Date, today: Date, count: Int) -> some View {
         let isToday = day == today, past = day < today
         let selected = selectedDate == day
-        return Button { withAnimation(.snappy) { selectedDate = selected ? nil : day } } label: {
+        let cell = Group {
             VStack(spacing: 2) {
                 Text(day, format: .dateTime.day()).font(.app(size: 16, weight: count > 0 || isToday ? .bold : .medium)).monospacedDigit()
                     .foregroundStyle(isToday ? ThemeStore.current.accentInk : count > 0 ? HomeStyle.primary : HomeStyle.secondary.opacity(past ? 0.45 : 1))
-                if isToday { Text("NOW").font(.app(size: 8, weight: .heavy)).foregroundStyle(ThemeStore.current.accentInk) }
+                if isToday { Text("NOW").font(.app(size: 10, weight: .heavy)).foregroundStyle(ThemeStore.current.accentInk) }
                 else { Circle().fill(count > 0 ? HomeStyle.chipText : .clear).frame(width: 4, height: 4) }
             }.frame(maxWidth: .infinity).frame(height: 44)
                 .background {
@@ -211,9 +221,16 @@ struct AiringCalendarView: View {
                 }
                 .overlay { if selected { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.accent, lineWidth: 1.5) } }
                 .contentShape(RoundedRectangle(cornerRadius: 12))
-        }.buttonStyle(.plain).disabled(count == 0 && !selected)
-            .accessibilityLabel(day.formatted(date: .abbreviated, time: .omitted) + ", " + count.counted("episode", "episodes"))
-            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+        let description = (isToday ? "Today, " : "") + day.formatted(date: .abbreviated, time: .omitted) + ", " + count.counted("episode", "episodes")
+        if count == 0 && !selected {
+            cell.accessibilityElement(children: .ignore).accessibilityLabel(description)
+        } else {
+            Button { withAnimation(.snappy) { selectedDate = selected ? nil : day } } label: { cell }
+                .buttonStyle(.plain)
+                    .accessibilityLabel(description)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+        }
     }
 
     @ViewBuilder private func upcomingList(_ items: [UpcomingSchedule.Item]) -> some View {
@@ -264,7 +281,11 @@ struct AiringCalendarView: View {
             }.buttonStyle(.plain).accessibilityIdentifier("calendar-row-" + item.id)
             if item.daysAway <= 0 {
                 // The same tap feel as a tick anywhere else (it had none here).
-                Button { Haptics.play(.success); Task { await store.recordViewing(item.title, episode: item.episode, watchedAt: store.now) } } label: {
+                Button {
+                    Task {
+                        if await store.recordViewing(item.title, episode: item.episode, watchedAt: store.now) { Haptics.play(.success) }
+                    }
+                } label: {
                     DiaryIcon(name: "check", size: 18).foregroundStyle(theme.accent).frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).disabled(store.writesBlocked).accessibilityLabel("Mark watched")
             }
@@ -272,7 +293,7 @@ struct AiringCalendarView: View {
     }
     private func scoreBadge(_ score: Double) -> some View {
         HStack(spacing: 3) { Image(systemName: "star.fill").font(.app(size: 9)); Text(score.formatted(.number.precision(.fractionLength(1)))) }
-            .font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.chipText)
+            .font(.app(size: 14, weight: .bold)).foregroundStyle(HomeStyle.chipText)
             .padding(.horizontal, 8).frame(height: 22).background(HomeStyle.chip, in: Capsule())
     }
     private func badge(_ text: String, strong: Bool = false) -> some View { CalendarStyle.badge(text, strong: strong) }
@@ -377,7 +398,11 @@ struct AiringCalendarView: View {
                 HStack(spacing: 8) {
                     Text("\(progress.watched) of \(progress.aired) watched").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1).monospacedDigit()
                     Spacer(minLength: 4)
-                    Button { Haptics.play(.success); Task { await store.recordViewing(group.title, episode: first.episode, watchedAt: store.now) } } label: {
+                    Button {
+                        Task {
+                            if await store.recordViewing(group.title, episode: first.episode, watchedAt: store.now) { Haptics.play(.success) }
+                        }
+                    } label: {
                         Text("Watch E\(first.episode.number)").font(.app(size: 14, weight: .bold)).foregroundStyle(WatchStyle.ink).lineLimit(1)
                             .padding(.horizontal, 14).frame(height: 34)
                             .background(WatchStyle.fill, in: Capsule())
@@ -399,12 +424,26 @@ struct AiringCalendarView: View {
     private func markAll(_ items: [UpcomingSchedule.Item]) {
         guard !marking else { return }
         marking = true
-        Haptics.play(.success)
+        let session = store.sessionRevision, tracker = store.diaryService
         Task {
+            defer { marking = false }
+            var saved = 0, failures: [String] = []
             for item in items.sorted(by: { ($0.title.id, $0.episode.season, $0.episode.number) < ($1.title.id, $1.episode.season, $1.episode.number) }) {
-                await store.recordViewing(item.title, episode: item.episode, watchedAt: store.now)
+                guard session == store.sessionRevision, tracker == store.diaryService, !Task.isCancelled else { break }
+                if await store.recordViewing(item.title, episode: item.episode, watchedAt: store.now) {
+                    saved += 1
+                } else {
+                    failures.append("\(item.title.name) S\(item.episode.season) E\(item.episode.number)")
+                }
             }
-            marking = false
+            guard session == store.sessionRevision else { return }
+            let remaining = items.count - saved
+            if remaining == 0 { Haptics.play(.success) }
+            else {
+                let examples = failures.prefix(5).joined(separator: ", ")
+                markResult = "Saved \(saved) of \(items.count). Check the remaining \(remaining) in Catch-up before retrying."
+                    + (examples.isEmpty ? "" : "\n\n" + examples)
+            }
         }
     }
 
@@ -471,7 +510,7 @@ struct AiringCalendarView: View {
         }.font(.app(size: 20, weight: .bold)).padding(.top, 4)
     }
     static func badge(_ text: String, strong: Bool = false) -> some View {
-        Text(text).font(.app(size: 12, weight: .bold)).foregroundStyle(strong ? HomeStyle.chipText : HomeStyle.primary).lineLimit(1)
+        Text(text).font(.app(size: 13, weight: .bold)).foregroundStyle(strong ? HomeStyle.chipText : HomeStyle.primary).lineLimit(1)
             .padding(.horizontal, 8).frame(height: 22)
             .background(strong ? HomeStyle.chip : Color.primary.opacity(0.08), in: Capsule())
     }

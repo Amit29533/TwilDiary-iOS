@@ -9,8 +9,17 @@ struct JellyPerfHarness: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fullScreenCover(item: $playback) { JellyPlayerView(playback: $0) }
-            .task { playback = Self.requested() }
+            .steadyCover(item: $playback) { JellyPlayerView(playback: $0) }
+            .task {
+                guard let requested = Self.requested() else { return }
+                // Once the app is up, as a person opens it. Opened during the launch, about 1 in 50 left
+                // XCTest waiting a minute for "animations" before each tap (the controls worked meanwhile).
+                while UIApplication.shared.applicationState != .active {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                playback = requested
+            }
     }
 
     static func requested() -> JellyPlayback? {

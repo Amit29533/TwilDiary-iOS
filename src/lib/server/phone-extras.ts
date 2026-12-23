@@ -16,12 +16,16 @@ let ensured = false;
 async function ensureTable(db: D1Database): Promise<void> {
   if (ensured) return;
   await db
-    .prepare('CREATE TABLE IF NOT EXISTS phone_extras (id text PRIMARY KEY NOT NULL, body text NOT NULL, updated_at text NOT NULL)')
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS phone_extras (id text PRIMARY KEY NOT NULL, body text NOT NULL, updated_at text NOT NULL)'
+    )
     .run();
   ensured = true;
 }
 
-export async function readPhoneExtras(db: D1Database): Promise<{ body: string | null; updatedAt: string | null }> {
+export async function readPhoneExtras(
+  db: D1Database
+): Promise<{ body: string | null; updatedAt: string | null }> {
   await ensureTable(db);
   const row = await db
     .prepare('SELECT body, updated_at AS updatedAt FROM phone_extras WHERE id = ?')
@@ -30,24 +34,54 @@ export async function readPhoneExtras(db: D1Database): Promise<{ body: string | 
   return { body: row?.body ?? null, updatedAt: row?.updatedAt ?? null };
 }
 
-export async function savePhoneExtras(db: D1Database, input: unknown, now = new Date()): Promise<{ updatedAt: string }> {
-  const body = typeof (input as { body?: unknown } | null)?.body === 'string' ? (input as { body: string }).body : '';
+export async function savePhoneExtras(
+  db: D1Database,
+  input: unknown,
+  now = new Date()
+): Promise<{ updatedAt: string }> {
+  const body =
+    typeof (input as { body?: unknown } | null)?.body === 'string'
+      ? (input as { body: string }).body
+      : '';
   if (!body) throw new ApiError(400, 'invalid_input', 'Send the extras as JSON text.');
   if (new TextEncoder().encode(body).byteLength > PHONE_EXTRAS_LIMIT)
-    throw new ApiError(413, 'too_large', 'The phone’s extras are larger than your server can keep in one piece (1.9 MB).');
+    throw new ApiError(
+      413,
+      'too_large',
+      'Extras exceed 1.9 MB. Reduce synced folders or notes and retry.'
+    );
   try {
     const parsed: unknown = JSON.parse(body);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+      throw new Error('not an object');
   } catch {
     throw new ApiError(400, 'invalid_input', 'The extras are not a JSON object.');
   }
-  const updatedAt = now.toISOString();
+  const base = (input as { expectedUpdatedAt?: unknown }).expectedUpdatedAt;
+  if (base !== null && (typeof base !== 'string' || !Number.isFinite(Date.parse(base))))
+    throw new ApiError(
+      409,
+      'stale_copy',
+      'Update the app and read the current extras before saving.'
+    );
+  // Concurrent writes, even in the same millisecond, must never share a revision.
+  const updatedAt = new Date(
+    Math.max(now.getTime(), base === null ? 0 : Date.parse(base) + 1)
+  ).toISOString();
   await ensureTable(db);
-  await db
-    .prepare(
-      'INSERT INTO phone_extras (id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at'
-    )
-    .bind(ROW, body, updatedAt)
-    .run();
+  const statement =
+    base === null
+      ? db
+          .prepare(
+            'INSERT INTO phone_extras (id, body, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING updated_at'
+          )
+          .bind(ROW, body, updatedAt)
+      : db
+          .prepare(
+            'UPDATE phone_extras SET body = ?, updated_at = ? WHERE id = ? AND updated_at = ? RETURNING updated_at'
+          )
+          .bind(body, updatedAt, ROW, base);
+  if (!(await statement.first()))
+    throw new ApiError(409, 'stale_copy', 'Extras changed on another device. Refresh and retry.');
   return { updatedAt };
 }

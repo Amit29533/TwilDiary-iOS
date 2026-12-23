@@ -55,7 +55,9 @@ import TwilDiaryCore
             var next = episodes
             for episode in rows { next[episode.id] = episode }
             episodes = next
-            loaded.insert(season); reads.removeValue(forKey: season)
+            // None yet: the diary hadn't this season's episodes to match. Asked again once it has.
+            if !rows.isEmpty { loaded.insert(season) }
+            reads.removeValue(forKey: season)
         } catch {
             guard session == generation, reads[season]?.id == read.id else { return }
             reads.removeValue(forKey: season)

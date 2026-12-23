@@ -32,7 +32,18 @@ import TwilDiaryCore
         if granted { await reschedule(store: store) }
         return granted
     }
+    private static var revision = UUID()
+    static func signOut() {
+        revision = UUID()
+        work?.cancel()
+        UserDefaults.standard.removeObject(forKey: timesKey)
+        UserDefaults.standard.removeObject(forKey: scheduledKey)
+        Task { await clear() }
+        ReleaseAlerts.signOut()
+    }
+
     static func disable() {
+        revision = UUID()
         UserDefaults.standard.set(false, forKey: enabledKey)
         Task { await clear() }
     }
@@ -45,15 +56,17 @@ import TwilDiaryCore
     /// it, it goes again after (once, however many ask).
     static func reschedule(store: DiaryStore) async {
         guard enabled, !store.isPreview, store.hasLoadedWorkspace else { return }
+        let ticket = revision
         if work != nil {
             guard !waiting else { return }
             waiting = true
             while let running = work { await running.value }
             waiting = false
         }
+        guard ticket == revision, enabled, !Task.isCancelled else { return }
         let task = Task {
             defer { work = nil }
-            await place(store: store)
+            await place(store: store, ticket: ticket)
         }
         work = task
         // Background time up: what's under way stops too, so the app can say it's done in time.
@@ -62,8 +75,8 @@ import TwilDiaryCore
     /// Each alert is added (or replaced, by its id), and only then do those no longer wanted go. They
     /// were all cleared first, so one interrupted (the app put away, its background time up) lost the
     /// rest until the next time the app opened.
-    private static func place(store: DiaryStore) async {
-        guard await allowed() else { return }
+    private static func place(store: DiaryStore, ticket: UUID) async {
+        guard await allowed(), ticket == revision, !Task.isCancelled else { return }
         let center = UNUserNotificationCenter.current(), calendar = DiaryDate.calendar()
         // From yesterday: an episode of the network's yesterday can be out here today.
         let from = DiaryDate.day(calendar.date(byAdding: .day, value: -1, to: store.now) ?? store.now)
@@ -93,8 +106,13 @@ import TwilDiaryCore
             let finished = await NotificationArtwork.finish(content, from: alert.title, conversation: alert.titleId, poster: store.title(alert.titleId)?.poster)
             var when = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: entry.at)
             when.calendar = calendar; when.timeZone = calendar.timeZone
+            guard ticket == revision, enabled, !Task.isCancelled else { return }
             guard (try? await center.add(UNNotificationRequest(identifier: alert.id, content: finished,
                                                                trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)))) != nil else { return }
+            guard ticket == revision, enabled else {
+                center.removePendingNotificationRequests(withIdentifiers: [alert.id])
+                return
+            }
             times[alert.id] = entry.at
         }
         // What iOS holds now: an alert set for the same moment with the same words and poster is left as
@@ -115,8 +133,8 @@ import TwilDiaryCore
             guard !Task.isCancelled else { return }
             if unchanged(entry) { times[entry.alert.id] = entry.at } else { await set(entry) }
         }
+        guard ticket == revision, enabled, !Task.isCancelled else { return }
         UserDefaults.standard.set(times, forKey: timesKey)
-        guard !Task.isCancelled else { return }
         // Air times not known yet, for the next few days: the alerts they move are set again.
         await learnAirTimes(alerts, store: store, calendar: calendar)
         let current = wanted()
@@ -124,6 +142,7 @@ import TwilDiaryCore
         for entry in current where before[entry.alert.id].map({ abs($0.timeIntervalSince(entry.at)) > 120 }) ?? true { await set(entry) }
         let keep = Set(current.map(\.alert.id))
         let stale = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("episode|") && !keep.contains($0) }
+        guard ticket == revision, enabled, !Task.isCancelled else { return }
         center.removePendingNotificationRequests(withIdentifiers: stale)
         UserDefaults.standard.set(times, forKey: timesKey)
     }

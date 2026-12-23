@@ -13,7 +13,7 @@ import UIKit
         app.launch()
         let favourite = kind == "cast" ? "person-favourite" : kind == "voice" ? "voice-actor-favourite" : "character-favourite"
         XCTAssertTrue(app.buttons[favourite].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.tabBars.count, 0)
+        XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
         return app
     }
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -21,19 +21,55 @@ import UIKit
     }
     private func reveal(_ item: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<20 {
-            let header = app.navigationBars.firstMatch.frame.maxY + 8, bottom = app.frame.maxY - 20
+            let header = app.navigationBars.firstMatch.frame.maxY + 8
+            let bottom = min(app.frame.maxY - 20, app.tabBars.firstMatch.frame.minY - 10)
             if item.exists && item.isHittable && item.frame.minY >= header && (item.frame.maxY <= bottom || item.frame.height > bottom - header) { break }
             let upward = !item.exists || item.frame.minY >= header
             let distance: CGFloat
             if !item.exists { distance = app.frame.height * 0.3 }
             else { distance = min(app.frame.height * 0.4, max(45, upward ? item.frame.maxY - bottom + 12 : header - item.frame.minY + 12)) }
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: upward ? 0.75 : 0.3))
-            start.press(forDuration: 0.03, thenDragTo: start.withOffset(CGVector(dx: 0, dy: upward ? -distance : distance)))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: upward ? -distance : distance)),
+                        withVelocity: .slow, thenHoldForDuration: 0.35)
         }
         XCTAssertTrue(item.exists, item.identifier)
         XCTAssertTrue(item.isHittable, item.identifier)
         XCTAssertGreaterThanOrEqual(item.frame.minX, 12)
         XCTAssertLessThanOrEqual(item.frame.maxX, app.frame.width - 12)
+    }
+    /// The photo viewer's ••• stays open over the photo. (iOS 26 made a full-screen cover's
+    /// content again as a menu opened in JellySpace's player: the menu went and it started over.)
+    func testThePhotoViewersMenuStaysOpen() {
+        let (app, poster) = posterFullScreen()
+        let menu = app.buttons["photo-menu"], save = app.buttons["photo-save"]
+        menu.waitAndTap()
+        XCTAssertTrue(save.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertTrue(save.exists, "The menu closed by itself")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.8)).tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 4)); XCTAssertTrue(menu.exists, "Back on the photo")
+        app.buttons["photo-close"].waitAndTap()
+        XCTAssertTrue(poster.waitForExistence(timeout: 5))
+    }
+    /// Pulled down, the photo goes and the page it was opened from is there.
+    func testAPhotoPulledDownCloses() {
+        let (app, poster) = posterFullScreen()
+        let menu = app.buttons["photo-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 1)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Photo viewer"; shot.lifetime = .keepAlways; add(shot)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5)); XCTAssertTrue(poster.waitForExistence(timeout: 5) && poster.isHittable)
+    }
+    /// A title's poster, held and then opened full screen.
+    private func posterFullScreen() -> (XCUIApplication, XCUIElement) {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing", "--ui-design-data"]
+        app.launch()
+        app.tabBars.buttons["Home"].waitAndTap(timeout: 30)
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'progress-title-'")).firstMatch.waitAndTap()
+        let poster = element(app, "title-hero-poster")
+        XCTAssertTrue(poster.waitForExistence(timeout: 10)); poster.press(forDuration: 1.2)
+        app.buttons["View full screen"].waitAndTap()
+        return (app, poster)
     }
     /// One page per person: the role shows under the name, with no TMDB / AniList logo beside it.
     private func noHeaderLogo(_ app: XCUIApplication, role: String) {
@@ -43,13 +79,13 @@ import UIKit
     }
     /// The redesigned header: the top facts stack beside the photo (Born, then Age under it), or in
     /// the card below when they don't fit there. Either way Age follows Born, label before value.
-    private func factPair(_ app: XCUIApplication, first: String, second: String) {
+    private func factPair(_ app: XCUIApplication, first: String, second: String, expectedLabel: String = "Born") {
         let a = element(app, first), b = element(app, second)
         reveal(a, in: app)
         XCTAssertTrue(b.exists)
         XCTAssertGreaterThanOrEqual(b.frame.minY, a.frame.minY, "Age comes after Born")
         XCTAssertGreaterThanOrEqual(a.frame.minX, 12); XCTAssertLessThanOrEqual(a.frame.maxX, app.frame.width - 12)
-        XCTAssertTrue(a.label.hasPrefix(first.hasPrefix("character-") ? "Birthday" : "Born"), "Fact labels must precede their values")
+        XCTAssertTrue(a.label.hasPrefix(expectedLabel), "Fact labels must precede their values")
         XCTAssertTrue(b.label.hasPrefix("Age"))
     }
     private func capture(_ name: String, app: XCUIApplication) {
@@ -88,30 +124,46 @@ import UIKit
                 .withOffset(CGVector(dx: app.frame.midX, dy: app.navigationBars.firstMatch.frame.maxY + 56))
             // End with the finger held still. A quick release adds momentum and
             // can fling the hero into the compact phase before pixel sampling.
-            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -24)),
-                        withVelocity: .slow, thenHoldForDuration: 0.5)
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -21)),
+                        withVelocity: XCUIGestureVelocity(rawValue: 35), thenHoldForDuration: 1)
             capture("Header pattern \(kind) partly scrolled portrait", app: app)
             // UIKit can retain the hidden principal item's accessibility wrapper.
             // Check the visible hero's position and actual pixels, not AX existence.
             XCTAssertGreaterThan(initialHeroY - hero.frame.minY, 8, "The partial-scroll capture must actually move the portrait")
-            XCTAssertGreaterThan(hero.frame.minY,
-                                 app.navigationBars.firstMatch.frame.maxY + 8,
-                                 "This sharpness sample must still show the expanded hero below the toolbar")
+            // The artwork-free header starts only 16 pt below the bar. After a
+            // real scroll the whole name must still clear it without overlapping.
+            XCTAssertGreaterThanOrEqual(hero.frame.minY, app.navigationBars.firstMatch.frame.maxY,
+                                        "The expanded name must stay entirely below the toolbar")
             assertPortraitIsSharpBehindToolbar(app)
             XCTAssertEqual(heart.frame.midY, heartY, accuracy: 2)
             XCTAssertTrue(heart.isHittable)
-            XCTAssertEqual(app.tabBars.count, 0)
+            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
             app.terminate()
         }
     }
+    // At standard sizes a location may sit beside the portrait or in the card below it.
+    private func assertLocation(_ item: XCUIElement, value: String, in app: XCUIApplication) {
+        reveal(item, in: app)
+        XCTAssertTrue(item.label.contains(value), item.label)
+        let frame = item.frame
+        if frame.minX > app.frame.midX {
+            let portrait = min(220, (app.frame.width - 28) * 0.47)
+            XCTAssertEqual(frame.minX, 14 + portrait + 16, accuracy: 2)
+            XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX - 12)
+        } else {
+            XCTAssertEqual(frame.width, app.frame.width - 28, accuracy: 2)
+        }
+    }
+
     func testCastProfilesKeepLocationsContextAliasesAndAgeAtDeath() {
         executionTimeAllowance = 180
-        for id in [974169, 1134684, 172069, 1116334, 1254672] {
+        let actors = [(974169, "Rancho Mirage, California, USA"), (1134684, "Songpa, Seoul, South Korea"),
+                      (172069, "Anderson, South Carolina, USA"), (1116334, "Chiba, Japan"), (1254672, "Saitama, Japan")]
+        for (id, birthplace) in actors {
             let app = open("cast", id)
             noHeaderLogo(app, role: "Actor")
             factPair(app, first: "person-birthday", second: "person-age")
-            let place = element(app, "person-birthplace"); reveal(place, in: app)
-            XCTAssertEqual(place.frame.width, app.frame.width - 28, accuracy: 2)
+            assertLocation(element(app, "person-birthplace"), value: birthplace, in: app)
             if id == 974169 { XCTAssertTrue(app.buttons["person-source-role"].exists) }
             if id == 172069 { XCTAssertTrue(element(app, "person-age").label.contains("43")); XCTAssertTrue(element(app, "person-deathday").exists) }
             capture("Cast \(id) compact borderless facts and full location", app: app)
@@ -121,7 +173,7 @@ import UIKit
             app.buttons["Read the whole biography"].tap()
             XCTAssertTrue(app.navigationBars["About"].waitForExistence(timeout: 5))
             app.navigationBars["About"].buttons["Done"].tap()
-            XCTAssertEqual(app.tabBars.count, 0)
+            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
             app.terminate()
         }
     }
@@ -130,7 +182,7 @@ import UIKit
         for (id, age) in [(70069, "17 (physically)"), (176754, "1000+"), (138100, "6 (self asserted)"), (12, "14-15")] {
             let app = open("character", id)
             noHeaderLogo(app, role: "Character")
-            if id == 70069 || id == 12 { factPair(app, first: "character-birthday", second: "character-age") }
+            if id == 70069 || id == 12 { factPair(app, first: "character-birthday", second: "character-age", expectedLabel: id == 12 ? "Birth year" : "Birthday") }
             // AniList's page is still one tap away, in the Links row with the other sites.
             XCTAssertTrue(element(app, "profile-site-https://anilist.co/character/\(id)").exists)
             let value = element(app, "character-age"); reveal(value, in: app)
@@ -146,20 +198,21 @@ import UIKit
                 for _ in 0..<6 where !relations.exists { app.swipeUp() }
                 XCTAssertTrue(relations.exists)
             }
-            XCTAssertEqual(app.tabBars.count, 0)
+            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
             app.terminate()
         }
     }
     func testVoiceProfilesSeparateLinksFactsCareerAndBiography() {
         executionTimeAllowance = 180
-        for id in [100250, 119331, 95065, 106787] {
+        let actors = [(100250, "Chiba Prefecture, Japan"), (119331, "Koshigaya, Saitama Prefecture, Japan"),
+                      (95065, "Omiya (Currently Saitama), Saitama Prefecture, Japan"), (106787, "Saitama, Japan")]
+        for (id, hometown) in actors {
             let app = open("voice", id)
             XCTAssertTrue(app.staticTexts["Voice actor"].exists)
             XCTAssertFalse(app.buttons["voice-actor-tmdb"].exists, "TMDB merges into this page; no separate profile")
             XCTAssertTrue(app.descendants(matching: .any)["voice-actor-watched"].label.contains("15 anime"))
             factPair(app, first: "voice-actor-birthday", second: "voice-actor-age")
-            let home = element(app, "voice-actor-hometown"); reveal(home, in: app)
-            XCTAssertEqual(home.frame.width, app.frame.width - 28, accuracy: 2)
+            assertLocation(element(app, "voice-actor-hometown"), value: hometown, in: app)
             capture("Voice \(id) compact borderless facts and complete hometown", app: app)
             let links = element(app, "profile-links-section"); reveal(links, in: app)
             let bio = element(app, "voice-actor-biography"); reveal(bio, in: app)
@@ -168,7 +221,7 @@ import UIKit
             XCTAssertFalse(bio.label.contains("Agency:"))
             XCTAssertFalse(bio.label.contains("Height:"))
             capture("Voice \(id) links separated from prose", app: app)
-            XCTAssertEqual(app.tabBars.count, 0)
+            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
             app.terminate()
         }
     }
@@ -183,7 +236,7 @@ import UIKit
             XCTAssertGreaterThanOrEqual(age.frame.minY, first.frame.maxY)
             XCTAssertEqual(heart.frame.midY, heartY, accuracy: 2)
             XCTAssertTrue(heart.isHittable)
-            XCTAssertEqual(app.tabBars.count, 0)
+            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
             capture("Large text \(kind) full-width facts and pinned heart", app: app)
             if kind != "cast" {
                 let watched = app.buttons["profile-watched-frieren"]; reveal(watched, in: app)
@@ -197,7 +250,7 @@ import UIKit
                 let title = app.staticTexts["title-hero-name"]
                 XCTAssertTrue(title.waitForExistence(timeout: 5), "The whole watched row opens its title")
                 XCTAssertTrue(title.label.contains("Frieren"))
-                XCTAssertEqual(app.tabBars.count, 0)
+                XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
             }
             app.terminate()
         }

@@ -2,6 +2,7 @@ import SwiftUI
 import AVKit
 import MediaPlayer
 import AetherEngine
+import CryptoKit
 import TwilDiaryCore
 
 /// What the player opens: the stream, its title, and the Jellyfin item behind it (resume point,
@@ -14,6 +15,93 @@ struct JellyPlayback: Identifiable {
     let client: JellyfinClient
     /// The version of a film (when it has more than one); nil plays the first.
     var source: String? = nil
+    /// The audio and subtitles chosen on its page.
+    var tracks: JellyTrackPlan? = nil
+    /// Episodes to play one after another in this order (a show shuffled); empty: the show's own order.
+    var queue: [JellyfinClient.Item] = []
+}
+
+/// Keep all writes for a Jellyfin item ordered, including a quick close and reopen.
+/// A new playback gets its own completion flag even while the previous writes drain.
+@MainActor final class JellyPlaybackWrites {
+    private static var pending: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+    var completed = false
+    var skippedCreditsAt: Double?
+    private var lastSave: UUID?
+    var latestReport: UUID?
+
+    /// Only an unconfirmed position is cached. Never replay an old write into another session.
+    struct Bookmark: Codable {
+        let seconds: Double
+        let at: Date
+    }
+    private static func bookmark(_ client: JellyfinClient, _ id: String, _ user: String) -> URL {
+        let identity = [client.place, user, id].joined(separator: "|")
+        let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        return URL.cachesDirectory.appending(path: "jelly-position-" + key)
+    }
+    static func clearBookmark(_ client: JellyfinClient, _ id: String, _ user: String) {
+        try? FileManager.default.removeItem(at: bookmark(client, id, user))
+    }
+    static func preferredPosition(remote: JellyfinClient.UserData?, local: Bookmark?) -> Double? {
+        let remoteDate = DiaryDate.parse(remote?.LastPlayedDate)
+        if let local, remote == nil || remoteDate.map({ $0 < local.at }) == true {
+            return local.seconds > 0 ? local.seconds : nil
+        }
+        guard let ticks = remote?.PlaybackPositionTicks, ticks > 0 else { return nil }
+        return Double(ticks) / 10_000_000
+    }
+    static func drain(_ id: String) async {
+        while let current = pending[id], !Task.isCancelled { await current.task.value }
+    }
+    /// `within`: how long the server gets to say (a download plays on without it).
+    static func savedSeconds(_ client: JellyfinClient, id: String, user: String?, wanted: Bool, within: Double? = nil) async -> Double? {
+        guard wanted, let user else { return nil }
+        if within == nil { await drain(id) }
+        guard !Task.isCancelled else { return nil }
+        let remote: JellyfinClient.UserData?
+        if let within {
+            remote = await JellyDownloads.within(within) { try? await client.userData(id, user: user) }
+        } else { remote = try? await client.userData(id, user: user) }
+        let local = (try? Data(contentsOf: bookmark(client, id, user))).flatMap { try? JSONDecoder().decode(Bookmark.self, from: $0) }
+        return preferredPosition(remote: remote, local: local)
+    }
+    func save(_ client: JellyfinClient, id: String, user: String, position: Double, duration: Double) {
+        guard position.isFinite, position >= 0, position < Double(Int64.max) / 10_000_000 else { return }
+        let token = UUID(), captured = Date.now
+        lastSave = token
+        enqueue(id) {
+            guard self.lastSave == token else { return }
+            let seconds = self.resumePosition(position, duration: duration)
+            do {
+                try await client.savePosition(id, user: user, seconds: seconds)
+                Self.clearBookmark(client, id, user)
+            } catch {
+                let local = Bookmark(seconds: seconds, at: captured)
+                try? JSONEncoder().encode(local).write(to: Self.bookmark(client, id, user),
+                                                      options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            }
+        }
+    }
+
+    func resumePosition(_ seconds: Double, duration: Double) -> Double {
+        guard completed else { return seconds }
+        if let skippedCreditsAt, seconds >= skippedCreditsAt { return 0 }
+        return duration <= 0 || seconds >= duration * 0.9 ? 0 : seconds
+    }
+
+    @discardableResult
+    func enqueue(_ id: String, _ action: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let previous = Self.pending[id]?.task
+        let token = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            await action()
+            if Self.pending[id]?.token == token { Self.pending[id] = nil }
+        }
+        Self.pending[id] = (token, task)
+        return task
+    }
 }
 
 /// How the picture fills the screen: the whole picture, cropped to fill, or at its own pixel size.
@@ -29,6 +117,7 @@ enum JellyFill: String, CaseIterable {
 /// and at 90% marks it played in Jellyfin and watched in your diary. At an episode's end the next
 /// one starts after a short countdown.
 struct JellyPlayerView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     @Environment(DiaryStore.self) private var store
@@ -71,6 +160,7 @@ struct JellyPlayerView: View {
     @State private var mpvLine = ""
     /// "Translated from Korean", for a moment as translating starts.
     @State private var translatedTag = false
+    @State private var translationHideTask: Task<Void, Never>?
     /// The cast remote closing the player (see body).
     @State private var castClosing = false
     /// GPU Enabled Zoom (Settings → JellySpace → Engines): mpv's Fill on its GPU output, or instant on AVFoundation.
@@ -105,6 +195,8 @@ struct JellyPlayerView: View {
     @State private var videoSize = CGSize.zero
     @State private var scrub: Double?
     @State private var showsControls = true
+    /// The controls are fading out by themselves: still seen, so still pressed.
+    @State private var controlsFading = false
     @State private var failure: String?
     @State private var audioTracks: [TrackInfo] = []
     @State private var subtitleTracks: [TrackInfo] = []
@@ -112,7 +204,11 @@ struct JellyPlayerView: View {
     @State private var activeSubtitle: Int?
     @State private var cues: [SubtitleCue] = []
     @State private var resumedAt: Double?
-    @State private var finished = false
+    @State private var writes = JellyPlaybackWrites()
+    @State private var completing = false
+    @State private var diaryAttempted = false
+    @State private var completionID = UUID()
+    @State private var retryCompletionAt = Date.distantPast
     @State private var notice: String?
     @State private var noticeID = 0
     @State private var userID: String?
@@ -163,6 +259,7 @@ struct JellyPlayerView: View {
     /// Screen locked: no controls and no touches until it's unlocked.
     @State private var screenLocked = false
     @State private var unlockShown = false
+    @State private var unlockHideTask: Task<Void, Never>?
     @State private var buffering = false
     /// The time on the right: left (with when it ends) or the whole length.
     /// An automatic skip waiting out its delay: which stretch, and when it goes.
@@ -186,6 +283,7 @@ struct JellyPlayerView: View {
     /// What an open menu shows, kept as it was when it opened: the track lists are published again as
     /// the video plays, and a menu redrawn while open jumped back to its top under your finger.
     private var openMenus: JellyMenuState? { get { heavy.openMenus } nonmutating set { heavy.openMenus = newValue } }
+    private var rowForm: JellyRowForm { get { heavy.rowForm } nonmutating set { heavy.rowForm = newValue } }
     private var menuOpen: Bool { menuItems > 0 }
     /// The sleep timer's choice in its menu: -1 off, 0 the end of this video, else minutes.
     @State private var sleepChoice = -1
@@ -205,6 +303,8 @@ struct JellyPlayerView: View {
     @State private var skipped: Set<Int64> = []
     /// The chosen subtitle's styles, when it's an ASS/SSA track.
     @State private var assSheet: JellyASSSheet?
+    @State private var advancedTrack: String?
+    private var subtitleIdentity: String { current.id + "|" + String(activeSubtitle ?? -1) }
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private enum Panel { case episodes, chapters, advanced, subtitleSearch }
@@ -256,11 +356,27 @@ struct JellyPlayerView: View {
         return JellyFill(rawValue: saved)
     }
     private var nextEpisode: JellyfinClient.Item? {
-        guard current.item.kind == "Episode" else { return nil }
-        if let number = current.item.IndexNumber,
-           let inSeason = season.filter({ ($0.IndexNumber ?? 0) > number }).min(by: { ($0.IndexNumber ?? 0) < ($1.IndexNumber ?? 0) }) {
+        guard current.queue.isEmpty else { return JellyQueue.after(current.id, in: current.queue) }
+        return Self.nextEpisode(after: current.item, season: season, following: following)
+    }
+    private var previousEpisode: JellyfinClient.Item? {
+        guard current.queue.isEmpty else { return JellyQueue.before(current.id, in: current.queue) }
+        return JellyQueue.before(current.item, season: season)
+    }
+
+    static func nextEpisode(after item: JellyfinClient.Item, season: [JellyfinClient.Item],
+                            following: JellyfinClient.Item?) -> JellyfinClient.Item? {
+        guard item.kind == "Episode", item.SeriesId != nil else { return nil }
+        let last = item.IndexNumber.map { JellyDiary.numbers($0, to: item.IndexNumberEnd).upperBound }
+        if let number = last, let seasonID = item.SeasonId,
+           let inSeason = season.filter({
+               $0.SeasonId == seasonID && $0.SeriesId == item.SeriesId && ($0.IndexNumber ?? 0) > number
+           }).min(by: { ($0.IndexNumber ?? 0) < ($1.IndexNumber ?? 0) }) {
             return inSeason
         }
+        guard let following, following.Id != item.Id, following.SeriesId == item.SeriesId else { return nil }
+        if let current = item.ParentIndexNumber, let next = following.ParentIndexNumber, next < current { return nil }
+        if following.SeasonId == item.SeasonId, let number = last, (following.IndexNumber ?? 0) <= number { return nil }
         return following
     }
 
@@ -272,7 +388,10 @@ struct JellyPlayerView: View {
         // playing meanwhile.)
         Group {
             if JellyCast.shared.connected || castClosing {
-                JellyCastRemote(playback: current) { castClosing = true; dismiss() }
+                JellyCastRemote(playback: current, handoff: openedID == current.id ? exactTime : nil) {
+                    castClosing = true
+                    leave()
+                }
             } else {
                 AnyView(localPlayer)
             }
@@ -299,8 +418,14 @@ struct JellyPlayerView: View {
     }
     /// Translating started or stopped: mpv's own text hidden or back, and the tag for a moment.
     private func translationChanged(_ on: Bool) {
+        translationHideTask?.cancel()
         withAnimation { translatedTag = on }
-        if on { Task { try? await Task.sleep(for: .seconds(3)); withAnimation { translatedTag = false } } }
+        guard on else { return }
+        translationHideTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation { translatedTag = false }
+        }
     }
     /// The subtitles (the player's own, translated ones, mpv's translated line) and the Translated tag.
     private var subtitleLayer: some View {
@@ -319,8 +444,12 @@ struct JellyPlayerView: View {
                                         look: subtitleLook, insets: safe.safeAreaInsets, lift: lift)
                 }
                 if translatedTag { translatedLabel(bottom: safe.safeAreaInsets.bottom) }
+                if !usesMPV, heavy.secondSubtitle != nil {
+                    JellySecondSubtitle(cues: heavy.secondCues, clock: subtitleClock, delay: subtitleDelay, look: subtitleLook, insets: safe.safeAreaInsets,
+                                        lowered: showsControls && failure == nil ? (verticalSizeClass == .compact ? 56 : 78) : 0)
+                }
             }
-            .animation(.smooth(duration: 0.25), value: showsControls)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsControls)
             .ignoresSafeArea()
         }.allowsHitTesting(false)
     }
@@ -354,7 +483,9 @@ struct JellyPlayerView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(15))
                     guard !Task.isCancelled, state == .playing else { return }
-                    if heavy.movedItself { JellyMPVChoice.set(current.id, usesMPV) }
+                    guard failure == nil, openedID == current.id else { continue }
+                        heavy.reopenedAfterLoss = false
+                        if heavy.movedItself { JellyMPVChoice.set(current.id, usesMPV) }
                     savePlace()
                     report("progress")
                 }
@@ -362,9 +493,28 @@ struct JellyPlayerView: View {
             .onChange(of: state) { _, now in
                 if now == .playing { scheduleHide() }
                 if now == .paused || now == .playing { report("progress") }
+                if now == .paused { savePlace() }
                 updateSystem()
+                if now == .ended {
+                    guard openedID == current.id, failure == nil else { return }
+                    if duration > 0, exactTime < duration * 0.9, !writes.completed {
+                        stopped("The stream ended early.")
+                        return
+                    }
+                    reachedEnd(exactTime, ended: true)
+                }
                 // Not while the sleep timer is ending this episode.
                 if now == .ended, autoplay, !fadingOut, !sleepAtEnd, nextEpisode != nil, countdown == nil { startCountdown() }
+                if now == .ended { askForRating() }
+            }
+            // A film's credits: few wait for the very end.
+            .onChange(of: activeSegment?.kind == "Outro" && current.item.kind == "Movie") { _, credits in if credits { askForRating() } }
+            .onChange(of: current.id) { _, _ in withAnimation { heavy.endCard = nil } }
+            .onChange(of: enhanceWanted, initial: true) { _, _ in enhance() }
+            .onChange(of: state) { _, _ in enhance() }
+            .onDisappear { heavy.enhancer.stop(); heavy.glow.stop(); JellyOwnSubtitle.clear() }
+            .fileImporter(isPresented: Binding(get: { heavy.pickingFile }, set: { heavy.pickingFile = $0 }), allowedContentTypes: JellyOwnSubtitle.types) { picked in
+                if case .success(let url) = picked { Task { await openOwnSubtitle(url) } }
             }
     }
     private var playerLayers: some View {
@@ -374,6 +524,7 @@ struct JellyPlayerView: View {
                 AnyView(mpvPicture)
             } else if let engine {
                 AnyView(picture(engine))
+                AnyView(enhanceLayer)
             }
             AnyView(subtitleLayer)
             // One finger: tap for the controls, double tap 15 seconds back (left) or on (right), hold
@@ -386,6 +537,7 @@ struct JellyPlayerView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { showsControls.toggle() }
                     if showsControls { scheduleHide() }
                 },
+                fingers: { fingers($0, at: $1) },
                 doubleTap: { left in skip(Double(left ? -skipSeconds : skipSeconds)) },
                 twoFingerTap: { togglePlay() },
                 hold: { began in if began { startHold() } else { endHold() } },
@@ -400,7 +552,7 @@ struct JellyPlayerView: View {
                 seekCard(scrub)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                     .padding(.bottom, showsControls ? (verticalSizeClass == .compact ? 150 : 190) : 34)
-                    .animation(.smooth(duration: 0.25), value: showsControls)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsControls)
                     .transition(.opacity).allowsHitTesting(false)
             }
             // A two-finger tap pauses or plays without a sign over the picture (the controls' own play
@@ -414,7 +566,7 @@ struct JellyPlayerView: View {
                 levelHUD(level).transition(.opacity).allowsHitTesting(false)
             }
             if showsInfo, !usesMPV, let engine, failure == nil, !screenLocked {
-                JellyPlaybackInfo(engine: engine, serverFrameRate: frameRate)
+                JellyPlaybackInfo(engine: engine, serverFrameRate: frameRate, enhancer: heavy.enhancer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.top, verticalSizeClass == .compact ? 64 : 110).padding(.trailing, 16)
                     .allowsHitTesting(false)
@@ -437,10 +589,10 @@ struct JellyPlayerView: View {
             } else {
                 // The controls stay built and only fade: building them again on every tap (their glass
                 // included) held up the picture for a moment as they came back.
-                let controlsUp = showsControls || failure != nil
+                let controlsUp = (showsControls || failure != nil) && panel != .advanced
                 let barUp = showsControls && failure == nil && panel == nil
                 Group { AnyView(controls); AnyView(centerControls) }
-                    .opacity(controlsUp ? 1 : 0).allowsHitTesting(controlsUp).accessibilityHidden(!controlsUp)
+                    .opacity(controlsUp ? 1 : 0).allowsHitTesting(controlsUp || controlsFading).accessibilityHidden(!controlsUp)
                 AnyView(brightnessBar).opacity(barUp ? 1 : 0).allowsHitTesting(barUp).accessibilityHidden(!barUp)
             }
             if let segment = activeSegment, panel == nil, countdown == nil, failure == nil, !screenLocked {
@@ -449,6 +601,7 @@ struct JellyPlayerView: View {
             }
             // Locked, they show but take no touches (the lock's own button is under them).
             if let countdown, let next = nextEpisode { AnyView(upNext(next, in: countdown)).allowsHitTesting(!screenLocked) }
+            if let card = heavy.endCard, stillWatching == nil, panel == nil, failure == nil, !screenLocked { AnyView(endCard(card)).transition(.opacity) }
             if let next = stillWatching { AnyView(stillWatchingCard(next)).allowsHitTesting(!screenLocked).transition(.opacity) }
             if let panel {
                 if panel == .advanced { AnyView(advancedCard).transition(.opacity) }
@@ -470,7 +623,7 @@ struct JellyPlayerView: View {
         // The menus (Liquid Glass) dark over the picture, as the controls are.
         .preferredColorScheme(.dark)
         .onAppear {
-            holdTap.prepare()
+            if Haptics.enabled { holdTap.prepare() }
             brightnessLevel = Double(JellyScreen.brightness)
             if let width = current.item.Width, let height = current.item.Height, width > 0, height > 0 {
                 turnToPicture(CGSize(width: width, height: height))
@@ -478,15 +631,22 @@ struct JellyPlayerView: View {
         }
         .onChange(of: videoSize) { _, size in turnToPicture(size) }
         .onDisappear {
+            unlockHideTask?.cancel()
+            translationHideTask?.cancel()
             if let brightnessAtOpen { JellyScreen.brightness = brightnessAtOpen }
+            heavy.loadID = UUID()
             countdownTask?.cancel()
             report("stop")
             savePlace()
             // Where it was, so a Chromecast taking over starts there.
-            JellyCast.shared.handoff = (current.id, exactTime, current.source, .now)
+            if JellyCast.shared.connected, openedID == current.id {
+                JellyCast.shared.handoff = (current.id, exactTime, current.source, .now)
+            }
             engine?.stop()
             mpv.stop()
+            endTranscode()
             translator.close()
+            if writes.completed, current.url.isFileURL { JellyDownloads.shared.watched(current.id) }
             heavy.system.end()
             // The sound let go, so music that was playing before carries on (not while JellySpace's
             // own music plays).
@@ -523,8 +683,10 @@ struct JellyPlayerView: View {
         }
         switch phase {
         case .background:
+            savePlace()
             // mpv's Metal layer can't draw in the background: the picture goes off there (the sound plays on).
-            if usesMPV { mpv.showVideo(false) }
+            // (In Picture in Picture its window still shows it.)
+            if usesMPV, !pip.active { mpv.showVideo(false) }
         case .active:
             if heavy.dimmedAway {
                 heavy.dimmedAway = false
@@ -538,6 +700,7 @@ struct JellyPlayerView: View {
                 }
             }
             if usesMPV { mpv.showVideo(true) } else { restoreVideo() }
+            if failure == Self.lostConnection { connectionLost() }
         default:
             break
         }
@@ -566,14 +729,59 @@ struct JellyPlayerView: View {
     /// unless the server turns out to be gone, or the file.
     private func stopped(_ reason: String) {
         failure = "The video stopped: " + reason
-        let id = current.id, run = startRun, url = current.url
+        let id = current.id, run = startRun, url = current.url, load = heavy.loadID
         Task {
             let served = await Self.served(url)
-            guard current.id == id, startRun == run, failure != nil else { return }
-            if served == .unreachable { failure = Self.lostConnection }
+            guard current.id == id, startRun == run, heavy.loadID == load, failure != nil else { return }
+            if served == .unreachable { connectionLost() }
             if served == .missing { failure = Self.missingFile }
         }
     }
+    /// Probe only the failed file. A manual retry, episode change, casting or dismissal
+    /// invalidates the load before any late answer can start playback.
+    private func connectionLost() {
+        failure = Self.lostConnection
+        stopCountdown()
+        guard !heavy.recovering, !heavy.reopenedAfterLoss, scenePhase == .active else { return }
+        heavy.recovering = true
+        let load = heavy.loadID, id = current.id, url = current.url
+        let position = openedID == id && (!usesMPV || mpv.hasLoaded) ? exactTime : heavy.openingPosition
+        Task {
+            defer { if heavy.loadID == load { heavy.recovering = false } }
+            @MainActor func valid() -> Bool {
+                !Task.isCancelled && heavy.loadID == load && current.id == id && scenePhase == .active
+                    && failure == Self.lostConnection && !JellyCast.shared.connected
+            }
+            for delay in [2, 5, 10] {
+                try? await Task.sleep(for: .seconds(delay))
+                guard valid() else { return }
+                // You left home (or came back) mid-video: the server's other address.
+                await JellyRoute.shared.check()
+                guard valid() else { return }
+                if let now = JellySpace.client, now.place == current.client.place, now.base != current.client.base,
+                   var moved = JellySpace.playback(current.item, client: now, source: current.source), await Self.served(moved.url) == .here {
+                    guard valid() else { return }
+                    moved.queue = current.queue
+                    current = moved
+                    heavy.reopenedAfterLoss = true
+                    reopen(at: position)
+                    return
+                }
+                let answer = await Self.served(url)
+                guard valid() else { return }
+                switch answer {
+                case .here:
+                    heavy.reopenedAfterLoss = true
+                    reopen(at: position)
+                    return
+                case .missing: failure = Self.missingFile; return
+                case .refused: failure = "Jellyfin refused playback. Check the connection and sign-in."; return
+                case .unreachable: continue
+                }
+            }
+        }
+    }
+
     static let lostConnection = "The connection to your server was lost."
     static let missingFile = "This file isn’t available on the server right now. Its drive may be unplugged."
     /// The engine playing is in another state. A sleep timer that ran out while it was paused is over (it
@@ -594,20 +802,32 @@ struct JellyPlayerView: View {
             .onReceive(engine.$state) { engineState($0) }
             .onReceive(engine.clock.$currentTime) { seconds in tick(seconds) }
             // The subtitles' clock only while some show (it redrew them ten times a second for nothing).
-            .onReceive(engine.clock.$sourceTime) { seconds in if activeSubtitle != nil { subtitleClock.time = seconds } }
+            .onReceive(engine.clock.$sourceTime) { seconds in if activeSubtitle != nil || heavy.secondSubtitle != nil { subtitleClock.time = seconds } }
             .onReceive(engine.$duration) { duration = $0 }
-            .onReceive(engine.$audioTracks) { tracks in audioTracks = tracks; pickRememberedAudio(tracks) }
+            .onReceive(engine.$audioTracks) { tracks in
+                // Made smaller by the server, only one sound comes: the file's own list stands in.
+                guard heavy.transcode == nil else { audioTracks = Self.soundTracks(loadedInfo?.info, source: current.source); return }
+                audioTracks = tracks; pickRememberedAudio(tracks)
+            }
             .onReceive(engine.$subtitleTracks) { tracks in
                 subtitleTracks = tracks
                 assSheet = JellyASSSheet(tracks.first { $0.id == activeSubtitle }?.assHeader)
                 pickDefaultSubtitle(tracks)
+                pickRememberedSecond(tracks)
             }
-            .onReceive(engine.$activeAudioTrackIndex) { activeAudio = $0 }
+            .onReceive(engine.$secondarySubtitleCues) { heavy.secondCues = $0 }
+            .onReceive(engine.$activeAudioTrackIndex) { activeAudio = heavy.transcode == nil ? $0 : heavy.transcode?.audio }
             .onReceive(engine.$activeSubtitleTrackIndex) { index in
                 activeSubtitle = index
                 assSheet = JellyASSSheet(subtitleTracks.first { $0.id == index }?.assHeader)
             }
-            .onReceive(engine.$subtitleCues) { cues = $0 }
+            .onReceive(engine.$subtitleCues) { incoming in
+                cues = incoming
+                guard !usesMPV, assSheet != nil, subtitleLook.styled != "mine", advancedTrack != subtitleIdentity,
+                      incoming.contains(where: { $0.text.map(JellyASSSheet.needsAdvancedRenderer) == true }) else { return }
+                advancedTrack = subtitleIdentity
+                show("Complex subtitles detected. More → Use mpv for subtitles", for: 6)
+            }
             .onReceive(engine.$softwarePiPSource) { _ in pip.rebuild() }
             .onReceive(engine.$sourceVideoWidth) { videoSize.width = CGFloat($0) }
             .onReceive(engine.$sourceVideoHeight) { videoSize.height = CGFloat($0) }
@@ -636,14 +856,18 @@ struct JellyPlayerView: View {
     private var mpvPicture: some View {
         JellyMPVSurface(player: mpv, smooth: activeSmooth, gpu: mpvOnGPU, fill: fill)
             .id(startRun)
-            .onReceive(mpv.$state) { took($0) }
+            .onReceive(mpv.$state) { now in
+                took(now)
+                if now == .playing || now == .paused { pip.use(mpv: mpv, layer: mpv.pictureLayer) }
+                pip.changed()
+            }
             // mpv draws its own subtitles (and the app's, translated or filled, follow its line), so the
             // player's subtitle clock isn't needed here.
             .onReceive(mpv.$time) { seconds in tick(seconds) }
             .onReceive(mpv.$duration) { seconds in duration = seconds; updateSystem(duration: seconds) }
             .onReceive(mpv.$buffering) { buffering = $0; updateSystem(stalled: $0) }
             .onReceive(mpv.$audioTracks) { tracks in audioTracks = tracks; pickRememberedAudio(tracks) }
-            .onReceive(mpv.$subtitleTracks) { tracks in subtitleTracks = tracks; pickDefaultSubtitle(tracks) }
+            .onReceive(mpv.$subtitleTracks) { tracks in subtitleTracks = tracks; pickDefaultSubtitle(tracks); pickRememberedSecond(tracks) }
             .onReceive(mpv.$audioID) { activeAudio = $0 }
             .onReceive(mpv.$subtitleID) { activeSubtitle = $0 }
             .onReceive(mpv.$subtitleText) { text in
@@ -753,6 +977,7 @@ struct JellyPlayerView: View {
         engineRate(2)
         holding = true
         DispatchQueue.main.async {
+            guard Haptics.enabled else { return }
             holdTap.impactOccurred()
             holdTap.prepare()
         }
@@ -868,6 +1093,12 @@ struct JellyPlayerView: View {
 
     // MARK: Orientation and locks
 
+    /// Closes the player, the screen turning back as part of it.
+    private func leave() {
+        OrientationLock.leaving()
+        dismiss()
+    }
+
     /// With rotation locked, the picture's own way up: upright for a tall video, sideways otherwise.
     private func turnToPicture(_ size: CGSize) {
         guard rotationLocked, size.width > 0, size.height > 0 else { return }
@@ -888,14 +1119,17 @@ struct JellyPlayerView: View {
         scheduleHide()
     }
     private func lockScreen() {
+        guard heavy.turnLock() else { return }
         closeMenus()
         withAnimation(.easeInOut(duration: 0.2)) { screenLocked = true; showsControls = false; panel = nil }
         flashUnlock()
     }
     private func flashUnlock() {
+        unlockHideTask?.cancel()
         withAnimation { unlockShown = true }
-        Task {
+        unlockHideTask = Task {
             try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, !heavy.fingerDown else { return }
             withAnimation { unlockShown = false }
         }
     }
@@ -956,11 +1190,14 @@ struct JellyPlayerView: View {
                 HStack(spacing: 10) {
                     Spacer(minLength: 0)
                     Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { screenLocked = false; unlockShown = false; showsControls = true }
+                        guard heavy.turnLock() else { return }
+                        unlockHideTask?.cancel()
+                    withAnimation(.easeInOut(duration: 0.2)) { screenLocked = false; unlockShown = false; showsControls = true }
                         scheduleHide()
                     } label: {
-                        Image(systemName: "lock.fill").font(.system(size: 20, weight: .medium)).foregroundStyle(.white)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                        Image(systemName: "lock.fill").font(.system(size: 21, weight: .semibold)).foregroundStyle(.white)
+                            .frame(width: 44, height: 44).background(.black.opacity(0.78), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.5))).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityLabel("Unlock screen").accessibilityIdentifier("jellyspace-unlock")
                     Color.clear.frame(width: 44, height: 44)
@@ -978,35 +1215,80 @@ struct JellyPlayerView: View {
         hideTask?.cancel()
         hideTask = Task {
             try? await Task.sleep(for: .seconds(4))
-            guard !Task.isCancelled, state == .playing, panel == nil, scrub == nil, !menuOpen else { return }
-            withAnimation(.easeInOut(duration: 0.3)) { showsControls = false }
+            guard !Task.isCancelled, state == .playing, panel == nil, scrub == nil, !menuOpen, !heavy.fingerDown, showsControls else { return }
+            controlsFading = true
+            withAnimation(.easeInOut(duration: 0.3)) { showsControls = false } completion: { if !heavy.fingerDown { controlsFading = false } }
         }
+    }
+    /// A control was used as the controls faded: they come back.
+    private func stayUp() {
+        guard controlsFading else { return }
+        controlsFading = false
+        withAnimation(.easeInOut(duration: 0.15)) { showsControls = true }
+    }
+    /// A finger went down on the player or left it. Nothing goes from under one: a button that did
+    /// lost its tap, and the next touch landed on the picture or the bar.
+    private func fingers(_ down: Bool, at moment: TimeInterval) {
+        heavy.fingerDown = down
+        if !down, controlsFading {
+            // Pressed as the controls faded: its button takes the press first, then they're gone.
+            Task { try? await Task.sleep(for: .milliseconds(120)); if !heavy.fingerDown { controlsFading = false } }
+        }
+        if down {
+            heavy.touchedAt = moment
+            hideTask?.cancel()
+            if screenLocked { unlockHideTask?.cancel() }
+        } else if screenLocked {
+            if unlockShown { flashUnlock() }
+        } else if showsControls { scheduleHide() }
     }
 
     // MARK: Starting, switching and finishing
 
     private func start() async {
+        guard !Task.isCancelled else { return }
+        let run = UUID(), playback = current, onMPV = usesMPV, revision = startRun
+        heavy.loadID = run
+        heavy.recovering = false
+        downloadingSubtitle = nil; searchingSubtitles = false; subtitleNotice = nil
+        foundSubtitles = []
+        func active() -> Bool {
+            !Task.isCancelled && heavy.loadID == run && current.id == playback.id
+                && usesMPV == onMPV && startRun == revision
+        }
+        // An interrupted load must not deliver events to a new playback.
+        if !usesMPV, heavy.loading != 0 {
+            engine?.stop()
+            engine = nil
+        }
         if !usesMPV, engine == nil { engine = try? AetherEngine() }
         if !usesMPV, engine == nil { failure = "The player couldn’t start."; return }
         // A paused song's engine would answer the lock screen's buttons together with mpv.
         if usesMPV { JellyMusic.shared.stepAside() } else { JellyMusic.shared.pause(); heavy.system.end() }
-        pip.engine = engine
+        if !usesMPV { pip.mpv = nil; pip.engine = engine }
         // The same video moving to the other engine keeps what was found for it (the skip stretches,
         // chapters, thumbnails, the next episode and the file's details): only the engine changes.
         let handingOver = switchAt != nil && loadedInfo?.id == current.id
+        let keepPaused = handingOver && heavy.keepPaused
+        openedID = nil
+        cues = []; assSheet = nil; mpvLine = ""; advancedTrack = nil
+        heavy.secondSubtitle = nil; heavy.secondCues = []; heavy.secondPicked = false
         failure = nil; resumedAt = nil; countdown = nil; pickedSubtitle = false; pickedAudio = false
         quality = nil; barClock.buffered = 0; heavy.seekTarget = nil
         if !handingOver {
             // Only a video's own start: a switch of engine in its last tenth logged it as watched again.
-            finished = false
-            openedID = nil; duration = 0
+            resetCompletion()
+            heavy.detailsFor = nil
+            duration = 0
             showFill = Self.savedFill(current.item)
             skipped = []; time = 0; barClock.time = 0
             segments = []; chapters = []; trickplay = nil; thumbnail = nil; sheet = nil; following = nil
         }
         let client = current.client, id = current.id
         // The user Jellyfin keeps your places for (the administrator, else the first), found once.
-        let user = await JellyfinUser.id(client)
+        let onPhone = current.url.isFileURL
+        let user = onPhone ? await JellyDownloads.within(2) { await JellyfinUser.id(client) } : await JellyfinUser.id(client)
+        guard active() else { return }
         userID = user
         // Asked together (they went one after another): the file's details and where you stopped,
         // unless Up Next fetched them ahead. The season's episodes come after (only Next Episode and the
@@ -1014,38 +1296,57 @@ struct JellyPlayerView: View {
         let ready = prefetch?.id == id ? prefetch : nil
         prefetch = nil
         let keptInfo = handingOver ? loadedInfo : nil
-        let askInfo = keptInfo == nil && ready == nil, askPlace = switchAt == nil && resumeOn && ready == nil
+        // A download has its details with it, and doesn't wait long for a server that may be out of reach.
+        let saved = onPhone ? JellyDownloads.shared.entry(id)?.info : nil
+        let askInfo = keptInfo == nil && ready == nil && saved == nil, askPlace = switchAt == nil && resumeOn
         async let infoAsked = Self.fileInfo(client, id: id, user: user, wanted: askInfo)
-        async let placeAsked = Self.savedSeconds(client, id: id, user: user, wanted: askPlace)
+        async let placeAsked = JellyPlaybackWrites.savedSeconds(client, id: id, user: user, wanted: askPlace, within: onPhone ? 2.5 : nil)
         var startAt: Double?
         var handedOver = false
         if let switchAt {
             self.switchAt = nil
             startAt = switchAt; handedOver = true
         } else if resumeOn {
-            if let ready { startAt = ready.seconds } else { startAt = await placeAsked }
+            startAt = await placeAsked
         }
+        guard active() else { return }
+        heavy.openingPosition = startAt
         // Chapters, scrubbing thumbnails and separate subtitle files first (the files load with the
         // video); the intro and credits stretches while it loads.
         let extras: JellyfinClient.PlayerInfo?
         if let keptInfo { extras = keptInfo.info } else {
-            if let ready { extras = ready.info } else { extras = await infoAsked }
+            if let saved { extras = saved } else if let ready { extras = ready.info } else { extras = await infoAsked }
+            guard active() else { return }
             loadedInfo = (id, extras)
         }
         if let seasonID = current.item.SeasonId, season.first?.SeasonId != seasonID {
-            Task { season = ((try? await client.children(of: seasonID, user: user)) ?? []).filter { $0.kind == "Episode" } }
+            season = []
+            let seriesID = current.item.SeriesId
+            Task {
+                guard let children = try? await client.children(of: seasonID, user: user),
+                      active(), current.item.SeasonId == seasonID, current.item.SeriesId == seriesID else { return }
+                season = children.filter { $0.kind == "Episode" && $0.SeasonId == seasonID && $0.SeriesId == seriesID }
+            }
         }
         // (Read already for a video only changing engine, unless it changed before they had all come.)
         let stretches: Task<[JellyfinClient.Segment]?, Never>? = handingOver && heavy.detailsFor == id ? nil
             : Task { try? await client.segments(id) }
+        defer { stretches?.cancel() }
         // The subtitle delay you last set in this show (Settings → Subtitles → Timing).
         if Self.remembersDelay, let show = current.item.SeriesId {
             subtitleDelay = UserDefaults.standard.double(forKey: Self.delayKey(show))
         }
         var options = LoadOptions()
+        options.autoplay = !keepPaused
         // ASS/SSA lines arrive with their styling, drawn by JellyASSLayer.
         options.preserveASSMarkup = true
-        options.externalSubtitles = Self.subtitleFiles(extras, source: current.source, item: id, client: client)
+        // Made smaller by the server for a slow connection (AetherEngine only), when the file is bigger than that.
+        let sent = onPhone || usesMPV ? .original : (heavy.quality ?? JellyQuality.chosen(metered: JellyRoute.shared.metered))
+        let smaller = Self.transcode(extras, quality: sent, playback: current, audio: heavy.transcodeAudio ?? wantedAudioStream(extras), client: client)
+        endTranscode()
+        heavy.transcode = smaller
+        options.externalSubtitles = onPhone ? JellyDownloads.shared.subtitles(id)
+            : Self.subtitleStreams(extras, source: current.source, item: id, client: client, all: smaller != nil).map { $0.track }
         knownSubtitles = Set(Self.subtitleStreams(extras, source: current.source, item: id, client: client).map { $0.index })
         expectedSubtitleFiles = options.externalSubtitles.count
         subtitleFallbackShown = false
@@ -1054,7 +1355,7 @@ struct JellyPlayerView: View {
             let fonts = Self.fontFiles(extras, source: current.source, item: id, client: client)
             if !fonts.isEmpty { Task { await JellyASSFonts.shared.load(fonts) } }
         }
-        pendingSkip = nil; foundSubtitles = []
+        pendingSkip = nil
         quality = Self.qualityName(extras, source: current.source)
         // Upscaling as Infuse does it: Apple's super resolution and MetalFX for every kind of video (no
         // separate network for anime: on a 1080p episode it cost about a third of each frame and a few
@@ -1067,13 +1368,13 @@ struct JellyPlayerView: View {
             // Off the main thread (it can take seconds there); the file opens once it's set.
             await JellyAudioSession.activate()
             // Closed (or moved on) while it was being set: nothing opens.
-            guard !Task.isCancelled else { return }
+            guard active() else { return }
             var settings = JellyMPV.fillSettings(fill)
                 + subtitleLook.mpvSettings
-            settings += [("speed", String(speed)), ("audio-delay", String(audioDelay)), ("sub-delay", String(subtitleDelay)), ("sid", "no")]
+            settings += [("speed", String(speed)), ("audio-delay", String(audioDelay)), ("sub-delay", String(subtitleDelay)), ("sid", "no"), ("pause", keepPaused ? "yes" : "no")]
             // The next episodes played on mpv open on it too (one AetherEngine couldn't open: once it plays).
             if !heavy.movedItself { JellyMPVChoice.set(current.id, true) }
-            let resume = startAt.flatMap { $0 > (handedOver ? 1 : 30) ? $0 : nil }
+            let resume = Self.startPosition(startAt, transferred: handedOver)
             mpv.open(current.url, start: resume, subtitles: options.externalSubtitles, settings: settings)
             openedID = current.id
             let mpvPlayer = mpv
@@ -1085,7 +1386,7 @@ struct JellyPlayerView: View {
             mpv.setSuperResolution(activeSuperResolution)
             if let resume, !handedOver {
                 resumedAt = resume
-                Task { try? await Task.sleep(for: .seconds(6)); withAnimation { resumedAt = nil } }
+                Task { try? await Task.sleep(for: .seconds(6)); if active() { withAnimation { resumedAt = nil } } }
             }
             report("start")
             watchMPVStart(run: startRun, from: resume)
@@ -1099,7 +1400,7 @@ struct JellyPlayerView: View {
             // The scrub bar's pictures: Jellyfin's trickplay where the server has made it; else
             // AetherEngine's own, a sparse set of stills across the file read while the link is idle
             // (with Seek previews off, or the server's in use, that reader isn't started).
-            options.generatesBackgroundScrubPreviews = seekPreviews && (extras?.Trickplay?.isEmpty ?? true)
+            options.generatesBackgroundScrubPreviews = seekPreviews && smaller == nil && (onPhone || extras?.Trickplay?.isEmpty ?? true)
             // As Sodalite (AetherEngine's own Jellyfin app) opens a file on the server: the first read
             // capped at 16 MB and 10 seconds (the engine reads up to 50 MB and 60 s, slow where a file
             // ends in sparse picture subtitles or cover art); not for a link to elsewhere (.strm).
@@ -1154,22 +1455,28 @@ struct JellyPlayerView: View {
             let load = heavy.beganLoad()
             defer { heavy.endedLoad(load) }
             do {
-                if let startAt, startAt > (handedOver ? 1 : 30) {
-                    try await engine.load(url: current.url, startPosition: startAt, options: options)
+                // (AVPlayer reads the server's pieces itself.)
+                if smaller != nil { options.nativeRemoteHLS = true }
+                let address = smaller?.url ?? playback.url
+                if let startAt = Self.startPosition(startAt, transferred: handedOver) {
+                    try await engine.load(url: address, startPosition: startAt, options: options)
+                    guard active() else { return }
                     if !handedOver { resumedAt = startAt }
-                    Task { try? await Task.sleep(for: .seconds(6)); withAnimation { resumedAt = nil } }
+                    Task { try? await Task.sleep(for: .seconds(6)); if active() { withAnimation { resumedAt = nil } } }
                 } else {
-                    try await engine.load(url: current.url, options: options)
+                    try await engine.load(url: address, options: options)
+                    guard active() else { return }
                 }
                 heavy.endedLoad(load)
                 guard !Task.isCancelled else { return }
                 openedID = current.id
-                engine.play()
+                if keepPaused { engine.pause() } else { engine.play() }
                 report("start")
                 if speed != 1 { engine.setRate(speed) }
                 if audioDelay != 0 { engine.setAudioDelay(audioDelay) }
                 if subtitleDelay != 0 { engine.setSoftwareSubtitleDelay(subtitleDelay) }
             } catch {
+                guard active() else { return }
                 let reason = FriendlyError.message(error)
                 await couldNotOpen(reason, onMPV: false)
                 return
@@ -1178,26 +1485,26 @@ struct JellyPlayerView: View {
         if let stretches {
             // Each only for the video it was asked for: Next pressed meanwhile brings its own.
             let read = Self.merged((await stretches.value) ?? [])
-            guard !Task.isCancelled else { return }
+            guard active() else { return }
             segments = read
             chapters = (extras?.Chapters ?? []).sorted { $0.StartPositionTicks < $1.StartPositionTicks }
-            if let entry = extras?.Trickplay?.first {
+            if !onPhone, let entry = extras?.Trickplay?.first {
                 let sorted = entry.value.values.sorted { $0.Width < $1.Width }
                 if let pick = sorted.first(where: { $0.Width >= 240 }) ?? sorted.last { trickplay = (pick, entry.key) }
             }
             if segments.isEmpty, introDB {
                 let found = Self.merged(await introDBSegments(client: client, user: user))
-                guard !Task.isCancelled else { return }
+                guard active() else { return }
                 segments = found
             }
             if current.item.kind == "Episode", let series = current.item.SeriesId {
                 let next = try? await client.episode(after: id, series: series, user: user)
-                guard !Task.isCancelled else { return }
+                guard active() else { return }
                 following = next
             }
             heavy.detailsFor = id
         }
-        if let url = JellySpace.poster(current.item, base: client.base), let art = await JellyfinPosterCache.shared.image(url), !Task.isCancelled {
+        if let url = JellySpace.poster(current.item, base: client.base), let art = await JellyfinPosterCache.shared.image(url), active() {
             if usesMPV { heavy.system.show(nowPlayingInfo(art)) } else { engine?.setNowPlayingInfo(nowPlayingInfo(art)) }
         }
     }
@@ -1206,7 +1513,8 @@ struct JellyPlayerView: View {
     /// drive unplugged), it isn't given out, or the server can't be reached. Only the answer's head is read.
     enum Served { case here, missing, refused, unreachable }
     static func served(_ url: URL) async -> Served {
-        var request = URLRequest(url: url, timeoutInterval: 10)
+        if url.isFileURL { return FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? .here : .missing }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
         guard let (body, answer) = try? await URLSession.shared.bytes(for: request) else { return .unreachable }
         body.task.cancel()
@@ -1216,6 +1524,7 @@ struct JellyPlayerView: View {
         switch status {
         case 200..<300: .here
         case 404: .missing
+        case 408, 502, 503, 504: .unreachable
         default: .refused
         }
     }
@@ -1223,19 +1532,21 @@ struct JellyPlayerView: View {
     /// that can't play it, and the other one tries (mpv and AetherEngine each play files the other doesn't).
     private func couldNotOpen(_ reason: String, onMPV: Bool) async {
         guard !Task.isCancelled else { return }
-        let id = current.id, run = startRun
+        let id = current.id, run = startRun, load = heavy.loadID
         let served = await Self.served(current.url)
-        guard !Task.isCancelled, current.id == id, startRun == run, usesMPV == onMPV, !onMPV || mpv.failure != nil else { return }
+        guard !Task.isCancelled, heavy.loadID == load, current.id == id, startRun == run, usesMPV == onMPV, !onMPV || mpv.failure != nil else { return }
         switch served {
         case .missing: failure = Self.missingFile
-        case .unreachable: failure = "Your Jellyfin server can’t be reached right now."
+        case .unreachable: connectionLost()
         case .refused: failure = reason
         case .here: if !moveOver(toMPV: !onMPV, because: reason) { failure = reason }
         }
     }
     /// mpv says it failed. A connection it lost isn't a file it can't open.
     private func mpvFailed(_ reason: String) {
-        guard mpv.cannotOpen else { failure = reason; return }
+        guard usesMPV else { return }
+        if reason == Self.lostConnection { connectionLost(); return }
+        guard mpv.cannotOpen else { stopped(reason); return }
         Task { await couldNotOpen(reason, onMPV: true) }
     }
     /// The other engine takes this video by itself, once for each. Kept for it only once it has played
@@ -1287,6 +1598,51 @@ struct JellyPlayerView: View {
     static func subtitleFiles(_ info: JellyfinClient.PlayerInfo?, source chosen: String?, item: String, client: JellyfinClient) -> [ExternalSubtitleTrack] {
         subtitleStreams(info, source: chosen, item: item, client: client).map { $0.track }
     }
+    /// The video as the server makes it smaller: its address, the server's name for the work, and the sound in it.
+    struct Transcode {
+        let url: URL
+        let session: String
+        let quality: JellyQuality
+        let audio: Int?
+    }
+    private static func transcode(_ info: JellyfinClient.PlayerInfo?, quality: JellyQuality, playback: JellyPlayback, audio: Int?, client: JellyfinClient) -> Transcode? {
+        let sources = info?.MediaSources ?? []
+        guard quality != .original, let source = sources.first(where: { $0.Id == playback.source }) ?? sources.first else { return nil }
+        let video = source.MediaStreams?.first { $0.kind == "Video" }
+        guard quality.helps(height: video?.Height, bitrate: source.Bitrate) else { return nil }
+        let session = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        return client.transcodeURL(playback.id, source: source.Id, quality: quality, audio: audio, session: session)
+            .map { Transcode(url: $0, session: session, quality: quality, audio: audio) }
+    }
+    /// The sound to have the server send: your language's, else the file's default.
+    private func wantedAudioStream(_ info: JellyfinClient.PlayerInfo?) -> Int? {
+        let tracks = Self.soundTracks(info, source: current.source)
+        for language in audioLanguagesWanted() { if let track = Self.audio(in: language, of: tracks) { return track.id } }
+        return tracks.first(where: \.isDefault)?.id ?? tracks.first?.id
+    }
+    /// The file's sound tracks by their number in it (a smaller copy holds only the one asked for).
+    static func soundTracks(_ info: JellyfinClient.PlayerInfo?, source: String?) -> [TrackInfo] {
+        let sources = info?.MediaSources ?? []
+        return ((sources.first { $0.Id == source } ?? sources.first)?.MediaStreams ?? []).filter { $0.kind == "Audio" }.map {
+            let name = $0.DisplayTitle ?? ""
+            return TrackInfo(id: $0.Index, name: name, codec: $0.Codec ?? "", language: $0.Language, channels: 0, isDefault: $0.IsDefault == true,
+                             isForced: false, isHearingImpaired: false, isCommentary: JellyMPV.isCommentary(name), isVisualImpaired: JellyMPV.isDescription(name), isExternal: false)
+        }
+    }
+    private func endTranscode() {
+        guard let old = heavy.transcode else { return }
+        heavy.transcode = nil
+        let client = current.client
+        Task { await client.stopTranscode(session: old.session) }
+    }
+    /// Quality changed for this video (and the next ones in this player): it opens again where it was.
+    private func setQuality(_ quality: JellyQuality) {
+        menuUsed()
+        guard quality != heavy.transcode?.quality ?? .original else { return }
+        heavy.quality = quality
+        show("Quality: " + quality.title)
+        reopen(at: nil)
+    }
     /// The fonts inside the video (an anime's MKV carries the ones its subtitles are styled in).
     static func fontFiles(_ info: JellyfinClient.PlayerInfo?, source chosen: String?, item: String, client: JellyfinClient) -> [JellyASSFonts.File] {
         let sources = info?.MediaSources ?? []
@@ -1299,18 +1655,19 @@ struct JellyPlayerView: View {
             return client.attachmentURL(item, source: sourceID, index: attachment.Index).map { JellyASSFonts.File(name: name, url: $0) }
         }
     }
+    /// `all`: the ones inside the video too (made smaller, it's sent without them).
     static func subtitleStreams(_ info: JellyfinClient.PlayerInfo?, source chosen: String?, item: String,
-                                client: JellyfinClient) -> [(index: Int, track: ExternalSubtitleTrack)] {
+                                client: JellyfinClient, all: Bool = false) -> [(index: Int, track: ExternalSubtitleTrack)] {
         let sources = info?.MediaSources ?? []
         guard let source = sources.first(where: { $0.Id == chosen }) ?? sources.first, let sourceID = source.Id else { return [] }
         return (source.MediaStreams ?? []).compactMap { stream -> (index: Int, track: ExternalSubtitleTrack)? in
-            guard stream.kind == "Subtitle", stream.IsExternal == true else { return nil }
+            guard stream.kind == "Subtitle", all || stream.IsExternal == true else { return nil }
             let codec = (stream.Codec ?? "").lowercased()
             let format: String
             switch codec {
             case "ass", "ssa": format = "ass"
             case "webvtt", "vtt": format = "vtt"
-            case "pgssub", "pgs", "sup", "dvdsub", "dvd_subtitle", "vobsub": return nil
+            case "pgssub", "pgs", "sup", "dvdsub", "dvd_subtitle", "vobsub", "dvbsub": return nil
             default: format = "srt"
             }
             guard let url = client.subtitleURL(item, source: sourceID, index: stream.Index, format: format) else { return nil }
@@ -1377,6 +1734,8 @@ struct JellyPlayerView: View {
         skipped.insert(segment.StartTicks)
         withAnimation { pendingSkip = nil }
         if segment.kind == "Outro", automatic ? autoplay : true, let next = nextEpisode {
+            // A long outro can begin before the usual 90% threshold.
+            reachedEnd(exactTime, skippingCredits: true)
             if automatic { autoAdvance(next) } else { play(next) }
             return
         }
@@ -1398,7 +1757,7 @@ struct JellyPlayerView: View {
             }.buttonStyle(.plain).accessibilityIdentifier("jellyspace-skip-auto")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .padding(.trailing, 28).padding(.bottom, showsControls ? 160 : 36)
+        .padding(.trailing, 28).padding(.bottom, skipHeight)
     }
     /// IntroDB's times (by the show's IMDb id and the episode, or the film's) when Jellyfin has none.
     private func introDBSegments(client: JellyfinClient, user: String?) async -> [JellyfinClient.Segment] {
@@ -1410,6 +1769,8 @@ struct JellyPlayerView: View {
         if item.kind == "Movie", let imdb = item.ProviderIds?["Imdb"] { return await IntroDB.segments(imdb: imdb, season: nil, episode: nil) }
         return []
     }
+    /// With the controls up, just over the progress bar: sideways it covered the button that goes forward.
+    private var skipHeight: CGFloat { showsControls ? (verticalSizeClass == .compact ? 84 : 160) : 36 }
     /// Skip Intro (Recap, Preview); in the credits, Next Episode when there is one, else Skip Credits.
     private func skipButton(_ segment: JellyfinClient.Segment) -> some View {
         let next = segment.kind == "Outro" ? nextEpisode : nil
@@ -1420,7 +1781,7 @@ struct JellyPlayerView: View {
         }
         .buttonStyle(.plain).accessibilityIdentifier("jellyspace-skip")
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        .padding(.trailing, 28).padding(.bottom, showsControls ? 160 : 36)
+        .padding(.trailing, 28).padding(.bottom, skipHeight)
     }
     private static func skipName(_ kind: String) -> String {
         switch kind { case "Intro": "Skip Intro"; case "Recap": "Skip Recap"; case "Outro": "Skip Credits"; case "Preview": "Skip Preview"; default: "Skip" }
@@ -1525,24 +1886,11 @@ struct JellyPlayerView: View {
 
     // MARK: Remembered audio and subtitles
 
-    /// Your last audio and subtitle language: for this show if you chose one in it, else from anything.
     /// Your remembered audio or subtitle language. Carried across a show's episodes (Preferences):
     /// what you picked in this show, and nothing for a film or a show you haven't picked in (your
     /// defaults then apply). Otherwise your last choice anywhere.
-    private func remembered(_ kind: String) -> String? {
-        let defaults = UserDefaults.standard
-        if JellyPreferences.perShow {
-            guard let show = current.item.SeriesId else { return nil }
-            return defaults.string(forKey: "jellyspace.\(kind).\(show)")
-        }
-        return defaults.string(forKey: "jellyspace.\(kind)")
-    }
-    private func remember(_ kind: String, _ value: String) {
-        guard rememberTracks else { return }
-        let defaults = UserDefaults.standard
-        defaults.set(value, forKey: "jellyspace.\(kind)")
-        if let show = current.item.SeriesId { defaults.set(value, forKey: "jellyspace.\(kind).\(show)") }
-    }
+    private func remembered(_ kind: String) -> String? { JellyTracks.remembered(kind, show: current.item.SeriesId) }
+    private func remember(_ kind: String, _ value: String) { JellyTracks.remember(kind, value, show: current.item.SeriesId) }
     /// The audio languages to start in, best first, as pickRememberedAudio chooses: the one carried
     /// over from the other player alone; else what you picked (in this show, or anywhere), then
     /// Preferences. Empty: the file's own default.
@@ -1594,13 +1942,138 @@ struct JellyPlayerView: View {
     }
     /// Any touch on the player: someone's watching.
     private func touched() { autoplayStreak = 0 }
+    /// The rating card in the corner, over what's left of the picture (beside Up Next, or above it upright).
+    private func endCard(_ card: JellyEndCard.Subject) -> some View {
+        let compact = verticalSizeClass == .compact
+        return JellyEndCard(subject: card, touched: { touched(); if countdown != nil { stopCountdown() } },
+                            close: { withAnimation(.easeOut(duration: 0.2)) { heavy.endCard = nil } })
+            .id(card.route)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .padding(.horizontal, compact ? 28 : 16)
+            .padding(.bottom, (showsControls ? (compact ? 110 : 150) : 34) + (!compact && countdown != nil ? 150 : 0))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsControls)
+    }
+    /// A film's end (or its credits), or a season's: how was it? Once for each video, and only for a title
+    /// the diary can keep.
+    private func askForRating() {
+        let playing = current
+        guard UserDefaults.standard.object(forKey: JellyPrefs.endRatingKey) as? Bool ?? true, heavy.endCardFor != playing.id,
+              openedID == playing.id, !sleepAtEnd, !fadingOut else { return }
+        heavy.endCardFor = playing.id
+        let next = nextEpisode, diary = store
+        // A shuffled show has no season's end.
+        if playing.item.kind == "Episode", !playing.queue.isEmpty { return }
+        Task {
+            var ids = heavy.showIDs?.id == playing.item.SeriesId ? heavy.showIDs?.ids : nil
+            if playing.item.kind == "Episode", next?.SeasonId != playing.item.SeasonId, ids == nil, let show = playing.item.SeriesId {
+                ids = (try? await playing.client.item(show))??.ProviderIds
+                heavy.showIDs = (show, ids)
+            }
+            guard current.id == playing.id, let card = JellyEndCard.subject(playing.item, next: next, series: ids, store: diary) else { return }
+            withAnimation(.smooth(duration: 0.3)) { heavy.endCard = card }
+        }
+    }
+
+    // MARK: Picture enhancements
+
+    @AppStorage(JellyPrefs.aiMotionKey) private var aiMotion = false
+    @AppStorage(JellyPrefs.hdrBoostKey) private var hdrBoost = false
+    @AppStorage(JellyPrefs.glowKey) private var glowOn = false
+    private struct EnhanceWanted: Equatable {
+        var enhance: JellyEnhancer.Wanted
+        var glow: Bool
+        var away: Bool
+        var heavy: Bool
+        var fit: Bool
+    }
+    private var enhanceWanted: EnhanceWanted {
+        EnhanceWanted(enhance: .init(motion: aiMotion, hdr: hdrBoost, sdr: engine?.sourceVideoFormat == .sdr, size: videoSize, fps: frameRate,
+                                     constrained: JellyPower.shared.constrained, video: usesMPV ? "" : (openedID ?? "")),
+                      glow: glowOn, away: pip.active || scenePhase == .background, heavy: heavy.enhancer.tooHeavy, fit: fill == .fit)
+    }
+    /// AI motion, HDR boost and the glow follow the video, their settings, the phone's heat, and Picture in
+    /// Picture or AirPlay (where the player's own picture is what's shown).
+    private func enhance() {
+        let wanted = enhanceWanted
+        let item = usesMPV || openedID != current.id || wanted.away || engine?.currentAVPlayer?.isExternalPlaybackActive == true
+            || engine?.nativePlayerLayer == nil ? nil : engine?.currentAVPlayerItem
+        if usesMPV || openedID == nil { heavy.enhancer.stop() } else { heavy.enhancer.update(wanted.enhance, item: item, playing: state == .playing) }
+        heavy.glow.run(on: wanted.glow && wanted.fit && !wanted.enhance.constrained ? item : nil, video: videoSize)
+    }
+    /// The enhanced picture over the player's own, and the glow in the bars around them.
+    private var enhanceLayer: some View {
+        ZStack {
+            JellyEnhanceSurface(enhancer: heavy.enhancer, fill: fill).opacity(heavy.enhancer.visible && fill != .original ? 1 : 0)
+            if glowOn, fill == .fit { JellyGlowSurface(glow: heavy.glow).transition(.opacity) }
+        }
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+    private func setEnhance(motion: Bool? = nil, hdr: Bool? = nil) {
+        menuUsed()
+        if let motion { aiMotion = motion }
+        if let hdr { hdrBoost = hdr }
+        let name = motion != nil ? "AI motion" : "HDR boost", on = motion ?? hdr ?? false
+        guard on else { show(name + " off"); return }
+        enhance()
+        // On, or why it isn't for this video.
+        let note = heavy.enhancer.plan.note
+        let running = motion != nil ? heavy.enhancer.plan.motion : heavy.enhancer.plan.hdr
+        show(running ? name + " on" : note.map { $0.contains(name) ? $0 : name + " " + $0 } ?? name + " on")
+    }
+
+    // MARK: Second subtitles, and your own file
+
+    /// The second language, at the top (mpv draws its own there).
+    private func pickSecondSubtitle(_ id: Int) {
+        menuUsed()
+        heavy.secondPicked = true
+        let track = subtitleTracks.first { $0.id == id }
+        setSecondSubtitle(track?.id)
+        heavy.secondKey = track.map(Self.subtitleKey) ?? "off"
+        remember("secondSubtitle", heavy.secondKey ?? "off")
+    }
+    private func setSecondSubtitle(_ id: Int?) {
+        heavy.secondSubtitle = id
+        if usesMPV { mpv.selectSecondSubtitle(id) }
+        else if let id { engine?.selectSecondarySubtitleTrack(index: id) }
+        else { engine?.clearSecondarySubtitle(); heavy.secondCues = [] }
+    }
+    /// The second language you had on (the last episode's, or this show's), once its track is here.
+    private func pickRememberedSecond(_ tracks: [TrackInfo]) {
+        guard !heavy.secondPicked, !tracks.isEmpty else { return }
+        guard let key = heavy.secondKey ?? (rememberTracks ? remembered("secondSubtitle") : nil), key != "off" else { return }
+        guard let track = Self.subtitle(matching: key, name: "", in: tracks.filter { !Self.isPicture($0) }) else { return }
+        heavy.secondPicked = true
+        heavy.secondKey = key
+        setSecondSubtitle(track.id)
+    }
+    /// Subtitles that are pictures (Blu-ray's and DVD's) can't be a second line of text.
+    static func isPicture(_ track: TrackInfo) -> Bool {
+        let codec = track.codec.lowercased()
+        return ["pgs", "dvd", "dvb", "xsub", "vobsub"].contains { codec.contains($0) }
+    }
+    /// A subtitle file from Files, on this video now (your server isn't changed).
+    private func openOwnSubtitle(_ url: URL) async {
+        let id = current.id, onMPV = usesMPV
+        do {
+            let track = try await JellyOwnSubtitle.copy(url)
+            guard current.id == id, usesMPV == onMPV else { return }
+            pickedSubtitle = true
+            if usesMPV { mpv.addSubtitle(track.url, name: track.name, language: track.language) }
+            else if let added = engine?.addExternalSubtitleTrack(track) { engine?.selectSubtitleTrack(index: added.id) }
+            show("Subtitles on: " + (track.name ?? url.lastPathComponent))
+        } catch {
+            show(FriendlyError.message(error))
+        }
+    }
+
     /// "Are you still watching?": keep watching (the next episode), or stop (close the player).
     private func stillWatchingCard(_ next: JellyfinClient.Item) -> some View {
         ZStack {
             Color.black.opacity(0.55).ignoresSafeArea()
             VStack(spacing: 10) {
                 Text("Are you still watching?").font(.system(size: 22, weight: .bold))
-                Text([next.IndexNumber.map { "Up next: E\($0)" }, next.Name].compactMap { $0 }.joined(separator: " · "))
+                Text([JellyQueue.place(next, from: current.item).map { "Up next: " + $0 }, next.Name].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 14)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                 HStack(spacing: 12) {
                     Button {
@@ -1610,7 +2083,7 @@ struct JellyPlayerView: View {
                         Label("Keep watching", systemImage: "play.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(.black)
                             .padding(.horizontal, 20).frame(height: 44).background(.white, in: Capsule()).contentShape(Capsule())
                     }.buttonStyle(.plain).accessibilityIdentifier("jellyspace-still-watching")
-                    Button { dismiss() } label: {
+                    Button { leave() } label: {
                         Text("Stop").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                             .padding(.horizontal, 22).frame(height: 44).glassEffect(.regular.interactive(), in: Capsule()).contentShape(Capsule())
                     }.buttonStyle(.plain).accessibilityIdentifier("jellyspace-still-watching-stop")
@@ -1626,11 +2099,21 @@ struct JellyPlayerView: View {
         report("stop")
         savePlace()
         countdown = nil; panel = nil
-        guard let next = JellySpace.playback(item, client: current.client) else { return }
+        guard var next = JellySpace.playback(item, client: current.client) else { return }
+        // A shuffled show carries on in its order; an episode picked from elsewhere leaves it.
+        if current.queue.contains(where: { $0.Id == item.Id }) { next.queue = current.queue }
+        heavy.transcodeAudio = nil
+        countdownTask?.cancel()
+        openedID = nil
+        heavy.openingPosition = nil; switchAt = nil; carriedTracks = nil
+        heavy.keepPaused = false; heavy.reopenedAfterLoss = false; heavy.movedFor = nil; mpvRetriedFor = nil
         // The last video stops while the next one's details load.
         enginePause()
         // On the engine that episode was set (or moved) to; else the one playing now, unless this video
         // was only there because its own couldn't play it: then your default again.
+        if item.SeasonId != current.item.SeasonId || item.SeriesId != current.item.SeriesId { season = [] }
+        following = nil
+        heavy.loadID = UUID()
         let onMPV = JellyMPVChoice.own(item.Id) ?? (heavy.movedItself ? JellyDecoder.preferred == .mpv : usesMPV)
         if onMPV != usesMPV {
             if usesMPV { mpv.stop() } else { engine?.stop() }
@@ -1646,8 +2129,11 @@ struct JellyPlayerView: View {
         let still = heavy.outgoingStill
         still.videoGravity = fill == .fill ? .resizeAspectFill : .resizeAspect
         heavy.stillAwaitsNext = false
+        let transition = heavy.loadID
         Task {
-            if await engine.holdOutgoingPicture(on: still) {
+            let held = await engine.holdOutgoingPicture(on: still)
+            guard heavy.loadID == transition, !usesMPV else { return }
+            if held {
                 heavy.stillAwaitsNext = true; heavy.stillSawReset = false
                 stillShown = true
             }
@@ -1748,34 +2234,79 @@ struct JellyPlayerView: View {
     }
     private func savePlace() {
         let at = exactTime
-        guard openedID == current.id, let user = userID, at > 5, !(finished && at >= duration * 0.9) else { return }
-        let client = current.client, id = current.id
-        Task { try? await client.savePosition(id, user: user, seconds: at) }
+        guard openedID == current.id, let user = userID, at > 5 else { return }
+        writes.save(current.client, id: current.id, user: user, position: at, duration: duration)
     }
 
     /// At 90%: played in Jellyfin, watched in the diary, once.
-    private func reachedEnd(_ seconds: Double) {
-        guard openedID == current.id, !finished, duration > 60, seconds >= duration * 0.9 else { return }
-        finished = true
+    private func reachedEnd(_ seconds: Double, skippingCredits: Bool = false, ended: Bool = false) {
+        guard openedID == current.id, failure == nil else { return }
+        if skippingCredits { writes.skippedCreditsAt = seconds }
+        guard !writes.completed, !completing, Date.now >= retryCompletionAt,
+              skippingCredits || JellyDiary.finished(seconds, duration: duration, ended: ended) else { return }
+        completing = true
         let client = current.client, id = current.id, user = userID, item = current.item
-        Task {
-            if let user {
-                try? await client.markPlayed(id, user: user)
-                try? await client.savePosition(id, user: user, seconds: 0)
+        let run = completionID
+        if diaryOn && !diaryAttempted {
+            diaryAttempted = true
+            let diary = store
+            Task {
+                let note = await JellyDiary.finish(id, item: item, client: client, store: diary).message
+                guard completionID == run, current.id == id else { return }
+                show(note.isEmpty ? "Diary update failed. Check your watch history before retrying." : note)
             }
-            if diaryOn { await markInDiary(item, client: client) }
+        }
+        guard let user else {
+            completing = false
+            retryCompletionAt = .now.addingTimeInterval(15)
+            show("Couldn’t confirm playback without a Jellyfin user.")
+            return
+        }
+        let retry = retryCompletionAt != .distantPast, session = writes, onPhone = current.url.isFileURL
+        session.enqueue(id) {
+            defer { if completionID == run { completing = false } }
+            do {
+                // A lost response can mean Played already succeeded. Never blindly add a second play.
+                var played = false
+                for attempt in 0..<3 {
+                    do {
+                        if !played && (retry || attempt > 0) {
+                            played = try await client.userData(id, user: user).Played == true
+                        }
+                        if !played { try await client.markPlayed(id, user: user); played = true }
+                        try await client.savePosition(id, user: user, seconds: 0)
+                        JellyPlaybackWrites.clearBookmark(client, id, user)
+                        break
+                    } catch {
+                        guard attempt < 2 else { throw error }
+                        try await Task.sleep(for: .seconds(2))
+                    }
+                }
+                session.completed = true
+            } catch {
+                // A download, with the server out of reach: it's told once it answers again.
+                if onPhone {
+                    JellyDownloads.shared.owe(id, client: client, user: user)
+                    session.completed = true
+                    return
+                }
+                guard completionID == run else { return }
+                retryCompletionAt = .now.addingTimeInterval(15)
+                show("Jellyfin completion is unconfirmed. Retrying while playback continues.")
+            }
         }
     }
 
-    private func markInDiary(_ item: JellyfinClient.Item, client: JellyfinClient) async {
-        let note = await JellyDiary.mark(item, client: client, store: store)
-        if !note.isEmpty { show(note) }
-    }
     /// Tells Jellyfin what's playing (signed in only: the server's API key has no user to report as).
     private func report(_ event: String) {
-        guard JellyAccount.token != nil, openedID == current.id else { return }
+        guard JellyAccount.token != nil, openedID == current.id, exactTime.isFinite, exactTime < Double(Int64.max) / 10_000_000 else { return }
         let client = current.client, id = current.id, source = current.source, at = exactTime, paused = state == .paused
-        Task { await client.report(event, item: id, source: source, seconds: at, paused: paused) }
+        let session = writes, receipt = UUID(), transcode = heavy.transcode?.session
+        session.latestReport = receipt
+        session.enqueue(id) {
+            if event == "progress" && (session.completed || session.latestReport != receipt) { return }
+            await client.report(event, item: id, source: source, seconds: at, paused: paused, transcode: transcode)
+        }
     }
 
     private func show(_ text: String, for seconds: Double = 4) {
@@ -1862,13 +2393,13 @@ struct JellyPlayerView: View {
             AnyView(sleepBadge)
             // The status bar's battery, the number inside it: as narrow upright as sideways.
             if batteryOn { JellyBattery() }
-            if pip.available, !usesMPV {
+            if pip.available {
                 topIcon("pip.enter", label: "Picture in Picture") { pip.start() }.accessibilityIdentifier("jellyspace-pip")
             }
             // AirPlay sideways (upright there's no room), and for a picture AVPlayer plays: nothing else can go to a TV.
             JellyTVButtons(airPlay: compact && !usesMPV && engine?.nativePlayerLayer != nil)
             topIcon("lock.open", label: "Lock screen") { lockScreen() }.accessibilityIdentifier("jellyspace-lock-screen")
-            topIcon("xmark", label: "Close player") { dismiss() }.accessibilityIdentifier("jellyspace-close")
+            topIcon("xmark", label: "Close player") { leave() }.accessibilityIdentifier("jellyspace-close")
         }
         return VStack(spacing: 0) {
             // The time now at the top middle: sideways between the title and the buttons (each side
@@ -1877,13 +2408,13 @@ struct JellyPlayerView: View {
                 if compact {
                     HStack(alignment: .center, spacing: 10) {
                         titleSide.frame(maxWidth: .infinity, alignment: .leading)
-                        JellyClock()
+                        VStack(spacing: 1) { JellyClock(); endsLine }
                         buttonSide.frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 } else {
                     VStack(spacing: 2) {
                         HStack(alignment: .center, spacing: 10) { titleSide; Spacer(minLength: 10); buttonSide }
-                        JellyClock()
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { JellyClock(); endsLine }
                     }
                 }
             }
@@ -1908,7 +2439,8 @@ struct JellyPlayerView: View {
                 }
                 .overlay(alignment: .topLeading) { AnyView(scrubPreview) }
                 .disabled(duration <= 0)
-                Button { timeMode = timeMode == "total" ? "left" : "total"; scheduleHide() } label: {
+                .onChange(of: scrub == nil) { _, still in if !still { stayUp() } }
+                Button { stayUp(); timeMode = timeMode == "total" ? "left" : "total"; scheduleHide() } label: {
                     JellyTimeLeft(clock: barClock, duration: duration, scrub: scrub, total: timeMode == "total")
                 }
                 .buttonStyle(.plain)
@@ -1919,8 +2451,10 @@ struct JellyPlayerView: View {
             AnyView(bottomRow).padding(.horizontal, side).padding(.bottom, compact ? 4 : 10)
         }
         .background {
-            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .clear, location: 0.25),
-                                   .init(color: .clear, location: 0.6), .init(color: .black.opacity(0.75), location: 1)],
+            LinearGradient(stops: [.init(color: .black.opacity(0.82), location: 0),
+                                   .init(color: .black.opacity(0.60), location: 0.13), .init(color: .clear, location: 0.34),
+                                   .init(color: .clear, location: 0.55), .init(color: .black.opacity(0.63), location: 0.76),
+                                   .init(color: .black.opacity(0.88), location: 1)],
                            startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea().allowsHitTesting(false)
         }
@@ -1928,21 +2462,37 @@ struct JellyPlayerView: View {
     static let red = Color(red: 0.9, green: 0.04, blue: 0.08)
     /// More, Speed, Episodes, Audio & Subtitles and Next Episode, named where they fit.
     private var bottomRow: some View {
-        let menus = openMenus ?? menuState
-        // Named and spaced out; named and closer together (a longer name, "Speed (1.25x)", no longer
-        // squeezes them down to symbols); then just the symbols.
-        return ViewThatFits(in: .horizontal) {
-            bottomButtons(menus, labelled: true, spacing: 28)
-            bottomButtons(menus, labelled: true, spacing: 14)
-            bottomButtons(menus, labelled: false, spacing: 4)
-        }
-        .frame(maxWidth: .infinity)
+        let menus = openMenus ?? menuState, form = rowForm
+        // Always the one row, only drawn wider or narrower. (As three rows to choose from, what changed while
+        // one was away never reached its menus: Audio & Subtitles opened without the video's own.)
+        return bottomButtons(menus, labelled: form.labelled, spacing: form.spacing)
+            .frame(maxWidth: .infinity)
+            .background {
+                let titles = bottomTitles(menus)
+                ViewThatFits(in: .horizontal) {
+                    ForEach(JellyRowForm.allCases, id: \.self) { form in
+                        HStack(spacing: form.spacing) {
+                            ForEach(titles, id: \.title) { JellyMenuParts.label($0.symbol, $0.title, labelled: form.labelled) }
+                        }.fixedSize().preference(key: JellyRowForm.Fitting.self, value: form)
+                    }
+                }.hidden().accessibilityHidden(true).allowsHitTesting(false)
+            }
+            .onPreferenceChange(JellyRowForm.Fitting.self) { rowForm = $0 }
+    }
+    /// The buttons as they look, for trying what fits.
+    private func bottomTitles(_ menus: JellyMenuState) -> [(symbol: String, title: String)] {
+        var titles = [("ellipsis.circle", "More"), ("gauge.with.dots.needle.67percent", "Speed (" + Self.speedName(Float(menus.speed)) + ")")]
+        if current.item.kind == "Episode" { titles.append(("rectangle.stack", "Episodes")) }
+        else if chapters.count > 1 { titles.append(("list.bullet", "Chapters")) }
+        titles.append(("captions.bubble", "Audio & Subtitles"))
+        if nextEpisode != nil { titles.append(("forward.end", "Next Episode")) }
+        return titles.map { (symbol: $0.0, title: $0.1) }
     }
     private func bottomButtons(_ menus: JellyMenuState, labelled: Bool, spacing: CGFloat) -> some View {
         let actions = menuActions
         return HStack(spacing: spacing) {
-            JellyMoreMenu(state: menus, actions: actions, labelled: labelled).equatable()
-            JellySpeedMenu(state: menus, actions: actions, labelled: labelled).equatable()
+            JellyMoreMenu(state: menus, actions: actions, labelled: labelled).steady()
+            JellySpeedMenu(state: menus, actions: actions, labelled: labelled).steady()
             if current.item.kind == "Episode" {
                 barButton("rectangle.stack", title: "Episodes", labelled: labelled) { openEpisodes() }
                     .accessibilityIdentifier("jellyspace-episodes")
@@ -1952,7 +2502,7 @@ struct JellyPlayerView: View {
                 barButton("list.bullet", title: "Chapters", labelled: labelled) { openPanel(.chapters) }
                     .accessibilityIdentifier("jellyspace-chapters")
             }
-            JellyTracksMenu(state: menus, actions: actions, labelled: labelled).equatable()
+            JellyTracksMenu(state: menus, actions: actions, labelled: labelled).steady()
             if let next = nextEpisode {
                 barButton("forward.end", title: "Next Episode", labelled: labelled) { play(next) }.accessibilityIdentifier("jellyspace-next")
             }
@@ -1960,13 +2510,14 @@ struct JellyPlayerView: View {
         .fixedSize()
     }
     private func barButton(_ symbol: String, title: String, labelled: Bool, action: @escaping () -> Void) -> some View {
-        Button { touched(); action(); scheduleHide() } label: { JellyMenuParts.label(symbol, title, labelled: labelled) }
+        Button { stayUp(); touched(); action(); scheduleHide() } label: { JellyMenuParts.label(symbol, title, labelled: labelled) }
             .buttonStyle(.plain).accessibilityLabel(title)
     }
     /// One of the top right's symbols.
     private func topIcon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button { touched(); action(); scheduleHide() } label: {
+        Button { stayUp(); touched(); action(); scheduleHide() } label: {
             Image(systemName: symbol).font(.system(size: 20, weight: .medium)).foregroundStyle(.white)
+                .frame(width: 38, height: 38).background(.black.opacity(0.58), in: Circle())
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
@@ -1984,6 +2535,7 @@ struct JellyPlayerView: View {
                 HStack(spacing: verticalSizeClass == .compact ? 130 : 56) {
                     transport(numbered ? "gobackward.\(skipSeconds)" : "gobackward", label: "Back \(skipSeconds) seconds") { jump(Double(-skipSeconds)) }
                     Button {
+                        stayUp()
                         touched()
                         if state == .ended { replay() }
                         else if playingNow { enginePause() } else { enginePlay() }
@@ -1996,7 +2548,7 @@ struct JellyPlayerView: View {
                                     .font(.system(size: 52, weight: .semibold)).foregroundStyle(.white)
                             }
                         }
-                        .frame(width: 84, height: 84).contentShape(Rectangle())
+                        .frame(width: 84, height: 84).background(.black.opacity(0.52), in: Circle()).contentShape(Rectangle())
                         .shadow(color: .black.opacity(0.35), radius: 8)
                     }.buttonStyle(.plain).accessibilityLabel(playingNow ? "Pause" : "Play")
                     transport(numbered ? "goforward.\(skipSeconds)" : "goforward", label: "Forward \(skipSeconds) seconds") { jump(Double(skipSeconds)) }
@@ -2031,7 +2583,7 @@ struct JellyPlayerView: View {
     /// The decoder to try instead: mpv, or AetherEngine as it's set by default.
     private var otherDecoder: JellyDecoder { usesMPV ? (JellyDecoder.preferred == .app ? .app : .auto) : .mpv }
     /// The video again in this player: where it was, or (it never opened) as it opens by itself.
-    private func retry() { reopen(at: openedID == current.id ? exactTime : nil) }
+    private func retry() { heavy.reopenedAfterLoss = false; reopen(at: nil) }
 
     // MARK: Menus
 
@@ -2044,8 +2596,12 @@ struct JellyPlayerView: View {
                        dialogue: dialogueBoost, night: nightMode, boost: volumeBoost,
                        fill: fill, pictures: pictureChoices, rotationLocked: rotationLocked, info: showsInfo,
                        chapters: current.item.kind == "Episode" && chapters.count > 1,
-                       decoder: usesMPV ? .mpv : (decodePath == .software ? .app : .auto), mpv: usesMPV, smooth: smoothRate,
-                       superResolution: superResolution)
+                       advancedSubtitles: !usesMPV && advancedTrack == subtitleIdentity, decoder: usesMPV ? .mpv : (decodePath == .software ? .app : .auto), mpv: usesMPV, smooth: smoothRate,
+                       superResolution: superResolution,
+                       second: subtitleTracks.filter { !Self.isPicture($0) }.map { JellyTrackChoice(id: $0.id, label: Self.label($0, audio: false)) },
+                       secondSubtitle: heavy.secondSubtitle ?? -1, previous: previousEpisode != nil,
+                       motion: aiMotion, hdr: hdrBoost, glow: glowOn, canSmooth: JellyEnhancer.canSmooth, canHDR: JellyEnhancer.canHDR,
+                       quality: usesMPV || current.url.isFileURL ? nil : heavy.transcode?.quality ?? .original)
     }
     /// What the menus' choices do.
     /// The menus' actions. They reach the player through one shared copy of it (`me`): each of these
@@ -2061,6 +2617,17 @@ struct JellyPlayerView: View {
             upscale: { mode in me.view.menuUsed(); me.view.setUpscale(mode) },
             subtitle: { id in me.view.pickSubtitle(id) },
             audio: { id in me.view.pickAudio(id) },
+            second: { id in me.view.pickSecondSubtitle(id) },
+            openFile: { me.view.menuUsed(); me.view.heavy.pickingFile = true },
+            previous: { me.view.menuUsed(); if let before = me.view.previousEpisode { me.view.play(before) } },
+            motion: { on in me.view.setEnhance(motion: on) },
+            hdr: { on in me.view.setEnhance(hdr: on) },
+            glow: { on in
+                me.view.menuUsed()
+                withAnimation(.easeInOut(duration: 0.3)) { me.view.glowOn = on }
+                me.view.show(on ? "Ambient glow on" : "Ambient glow off")
+            },
+            quality: { me.view.setQuality($0) },
             download: { me.view.openPanel(.subtitleSearch) },
             chapters: { me.view.openPanel(.chapters) },
             advanced: { me.view.openPanel(.advanced) },
@@ -2112,11 +2679,18 @@ struct JellyPlayerView: View {
     private func pickAudio(_ id: Int) {
         menuUsed()
         guard id != activeAudio, let track = audioTracks.first(where: { $0.id == id }) else { return }
-        engineAudio(id)
         if let language = track.language { remember("audioLanguage", language) }
+        guard heavy.transcode == nil else {
+            // The server sends another sound: the video opens again with it.
+            heavy.transcodeAudio = id
+            reopen(at: nil)
+            return
+        }
+        engineAudio(id)
     }
     /// A menu opened: the controls stay up meanwhile.
     private func menuShown() {
+        stayUp()
         touched()
         if openMenus == nil { openMenus = menuState }
         menuItems += 1
@@ -2139,6 +2713,7 @@ struct JellyPlayerView: View {
     }
     private func openPanel(_ next: Panel) {
         closeMenus()
+        hideTask?.cancel()
         withAnimation { panel = next }
     }
 
@@ -2146,14 +2721,14 @@ struct JellyPlayerView: View {
     /// the corner (a tap anywhere else closes it).
     private var advancedCard: some View {
         ZStack(alignment: .bottomTrailing) {
-            Color.black.opacity(0.001).ignoresSafeArea().onTapGesture { withAnimation { panel = nil }; scheduleHide() }
+            Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { closePanel() }
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("Advanced options").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                     Spacer(minLength: 12)
-                    Button { withAnimation { panel = nil }; scheduleHide() } label: {
+                    Button { closePanel() } label: {
                         Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: 30, height: 30).background(.white.opacity(0.15), in: Circle()).contentShape(Circle())
+                            .frame(width: 30, height: 30).background(.white.opacity(0.15), in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("Close")
                 }
                 // Whole when there's room; else the rows scroll under the title (sideways it's short).
@@ -2162,9 +2737,10 @@ struct JellyPlayerView: View {
                     ScrollView { advancedRows }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize)
                 }
             }
-            .padding(18).frame(width: 330)
+            .padding(18).frame(maxWidth: 330)
+            .background(.black.opacity(0.52), in: RoundedRectangle(cornerRadius: 26))
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
-            .padding(.trailing, 24).padding(.top, 8).padding(.bottom, verticalSizeClass == .compact ? 64 : 96)
+            .padding(.horizontal, 24).padding(.vertical, 22)
         }
         .accessibilityIdentifier("jellyspace-advanced")
     }
@@ -2182,7 +2758,7 @@ struct JellyPlayerView: View {
             delayControl("Audio delay", value: audioDelay) { audioDelay = $0; engineAudioDelay($0) }
             Button { withAnimation { panel = .subtitleSearch } } label: {
                 Label("Download subtitles", systemImage: "arrow.down.circle").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 14).frame(height: 36).background(.white.opacity(0.15), in: Capsule()).contentShape(Capsule())
+                    .padding(.horizontal, 14).frame(height: 36).background(.white.opacity(0.15), in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("jellyspace-download-subtitles")
         }
     }
@@ -2220,8 +2796,13 @@ struct JellyPlayerView: View {
     /// (the other engine, or mpv on its other output): it opens there, in the same languages (the
     /// tracks number differently on each).
     private func handOver() {
-        let now = exactTime
-        switchAt = now > 1 ? now : nil
+        let hasPosition = openedID == current.id && (!usesMPV || mpv.hasLoaded)
+        if hasPosition { heavy.keepPaused = state == .paused }
+        switchAt = hasPosition ? max(0, exactTime) : (switchAt ?? heavy.openingPosition)
+        openedID = nil
+        heavy.loadID = UUID()
+        cues = []; assSheet = nil; mpvLine = ""
+
         // Subtitles as they're remembered: the language (a track with none, its name) and the name.
         let subtitle = activeSubtitle.flatMap { id in subtitleTracks.first { $0.id == id } }
         // Not made yet (a video that never opened), it isn't "off": the other player chooses as it would
@@ -2255,7 +2836,7 @@ struct JellyPlayerView: View {
     /// mpv opened but nothing came for 20 seconds (no picture, no error: the Simulator QA run caught it
     /// once in ten opens, a spinner for good): mpv starts again where it was, once; then the error.
     private func watchMPVStart(run: Int, from start: Double?) {
-        let id = current.id
+        let id = current.id, load = heavy.loadID
         Task {
             try? await Task.sleep(for: .seconds(20))
             // mpv opened the file but the picture hasn't moved from where it started (a file it can't
@@ -2267,16 +2848,38 @@ struct JellyPlayerView: View {
                 // Start over (or skipping back) in the first 20 s moved a video that played fine.
                 let before = mpv.time
                 try? await Task.sleep(for: .seconds(2))
-                guard usesMPV, startRun == run, current.id == id, mpv.hasLoaded, mpv.failure == nil, failure == nil,
+                guard heavy.loadID == load, usesMPV, startRun == run, current.id == id, mpv.hasLoaded, mpv.failure == nil, failure == nil,
                       mpv.state != .paused, mpv.state != .ended, scrub == nil, abs(mpv.time - before) < 0.25 else { break }
-                if mpv.buffering && wait == 0 { continue }
+                if mpv.buffering {
+                    if wait == 0 { continue }
+                    // Check the file before switching engines. A stalled stream can
+                    // recover while the probe is in flight or the user may have paused.
+                    let answer = await Self.served(current.url)
+                    guard !Task.isCancelled, heavy.loadID == load, usesMPV, startRun == run, current.id == id,
+                          scenePhase == .active, !JellyCast.shared.connected, mpv.hasLoaded, mpv.buffering,
+                          mpv.failure == nil, failure == nil, mpv.state != .paused, mpv.state != .ended,
+                          scrub == nil, abs(mpv.time - before) < 0.25 else { return }
+                    switch answer {
+                    case .unreachable: connectionLost()
+                    case .missing: failure = Self.missingFile
+                    case .refused: failure = "Jellyfin refused playback. Check the connection and sign-in."
+                    case .here:
+                        if mpvRetriedFor == id {
+                            failure = "The video is still buffering. Try again."
+                        } else {
+                            mpvRetriedFor = id
+                            reopen(at: before > 0 ? before : start)
+                        }
+                    }
+                    return
+                }
                 JellyMPV.log.error("mpv opened but didn't play in \(20 + wait, privacy: .public) s: \(mpv.diagnosis, privacy: .public)")
                 let reason = mpv.lastMessage ?? "nothing played"
                 if !moveOver(toMPV: false, because: reason) { failure = "This video couldn’t be played: " + reason }
                 return
             }
             // mpv's own state: once the player has closed, mpv has stopped (idle), so nothing happens.
-            guard usesMPV, startRun == run, current.id == id, !mpv.hasLoaded, mpv.failure == nil, failure == nil, mpv.state == .loading else { return }
+            guard heavy.loadID == load, usesMPV, startRun == run, current.id == id, !mpv.hasLoaded, mpv.failure == nil, failure == nil, mpv.state == .loading else { return }
             JellyMPV.log.error("mpv didn't start in 20 s (run \(run, privacy: .public)): \(mpv.diagnosis, privacy: .public)")
             // Once a video: the next episode gets its own try.
             if mpvRetriedFor == id {
@@ -2412,6 +3015,9 @@ struct JellyPlayerView: View {
         let left = max(0, duration - (scrub ?? time)) / Double(max(0.1, speed))
         return " · ends " + Date.now.addingTimeInterval(left).diaryTime()
     }
+    @ViewBuilder private var endsLine: some View {
+        if let left = JellyEndsLine.left(duration: duration, time: scrub ?? time, speed: speed), state != .ended { JellyEndsLine(left: left) }
+    }
     private var chapterMarks: [Double] {
         chapters.map { Double($0.StartPositionTicks) / 10_000_000 }.filter { $0 > 1 && $0 < duration - 1 }
     }
@@ -2468,7 +3074,7 @@ struct JellyPlayerView: View {
     private func upNext(_ next: JellyfinClient.Item, in seconds: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Up next in \(seconds)").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.75))
-            Text([next.IndexNumber.map { "E\($0)" }, next.Name].compactMap { $0 }.joined(separator: " · "))
+            Text([JellyQueue.place(next, from: current.item), next.Name].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
             HStack(spacing: 10) {
                 Button { play(next) } label: {
@@ -2488,7 +3094,7 @@ struct JellyPlayerView: View {
 
     @ViewBuilder private func panelView(_ panel: Panel) -> some View {
         ZStack {
-            Color.black.opacity(0.85).ignoresSafeArea().onTapGesture { withAnimation { self.panel = nil } }
+            Color.black.opacity(0.85).ignoresSafeArea().onTapGesture { closePanel() }
             VStack(spacing: 16) {
                 switch panel {
                 case .episodes: EmptyView()
@@ -2498,7 +3104,7 @@ struct JellyPlayerView: View {
                 }
                 // Chapters close by their title.
                 if panel != .chapters {
-                    Button { withAnimation { self.panel = nil } } label: {
+                    Button { closePanel() } label: {
                         Text("Close").font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
                             .padding(.horizontal, 22).frame(height: 38).background(.white.opacity(0.15), in: Capsule()).contentShape(Capsule())
                     }.buttonStyle(.plain)
@@ -2514,7 +3120,7 @@ struct JellyPlayerView: View {
             HStack {
                 Text("Download subtitles").font(.system(size: 18, weight: .bold)).foregroundStyle(.white)
                 Spacer(minLength: 12)
-                JellySubtitleLanguageMenu(selected: subtitleLanguage) { subtitleLanguage = $0 }.equatable()
+                JellySubtitleLanguageMenu(selected: subtitleLanguage) { subtitleLanguage = $0 }.steady()
             }
             if searchingSubtitles {
                 ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: 80)
@@ -2524,7 +3130,10 @@ struct JellyPlayerView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(foundSubtitles) { found in
-                            Button { Task { await download(found) } } label: {
+                            Button {
+                                let run = heavy.loadID
+                                Task { await download(found, run: run) }
+                            } label: {
                                 HStack(spacing: 10) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(found.Name ?? "Subtitle").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(2)
@@ -2543,7 +3152,7 @@ struct JellyPlayerView: View {
             }
         }
         .frame(maxWidth: 560)
-        .task(id: subtitleLanguage) { await searchSubtitles() }
+        .task(id: current.id + subtitleLanguage + String(startRun) + String(usesMPV)) { await searchSubtitles() }
     }
     /// mpv's Super Resolution choices (More menu).
     static let superResolutions: [(String, String)] = [("Off", "off"), ("FSR", "fsr"), ("Anime4K", "anime")]
@@ -2554,30 +3163,42 @@ struct JellyPlayerView: View {
     ]
     private func searchSubtitles() async {
         searchingSubtitles = true; subtitleNotice = nil
-        defer { searchingSubtitles = false }
+        let run = heavy.loadID, language = subtitleLanguage
+        defer { if !Task.isCancelled, run == heavy.loadID, language == subtitleLanguage { searchingSubtitles = false } }
         do {
-            foundSubtitles = try await current.client.searchSubtitles(current.id, language: subtitleLanguage)
+            let results = try await current.client.searchSubtitles(current.id, language: language)
                 .sorted { ($0.IsHashMatch == true ? 1 : 0, $0.DownloadCount ?? 0) > ($1.IsHashMatch == true ? 1 : 0, $1.DownloadCount ?? 0) }
+            guard !Task.isCancelled, run == heavy.loadID, language == subtitleLanguage else { return }
+            foundSubtitles = results
         } catch {
+            guard !Task.isCancelled, run == heavy.loadID, language == subtitleLanguage else { return }
             foundSubtitles = []
             if !Task.isCancelled { subtitleNotice = FriendlyError.message(error) }
         }
     }
     /// Saved on the server, then (once Jellyfin lists it with the video) added here and turned on.
-    private func download(_ found: JellyfinClient.RemoteSubtitle) async {
+    private func download(_ found: JellyfinClient.RemoteSubtitle, run: UUID) async {
+        guard run == heavy.loadID, downloadingSubtitle == nil, openedID == current.id else { return }
+        let playback = current, user = userID, decoder = usesMPV
+        func active() -> Bool {
+            !Task.isCancelled && run == heavy.loadID && current.id == playback.id && usesMPV == decoder
+        }
         downloadingSubtitle = found.Id; subtitleNotice = nil
-        defer { downloadingSubtitle = nil }
+        defer { if run == heavy.loadID { downloadingSubtitle = nil } }
         let client = current.client, id = current.id
         do {
             try await client.downloadSubtitle(id, subtitle: found.Id)
         } catch {
+            guard active() else { return }
             subtitleNotice = FriendlyError.message(error)
             return
         }
         for _ in 0..<8 {
             try? await Task.sleep(for: .seconds(1))
-            let info = try? await client.playerInfo(id, user: userID)
-            let files = Self.subtitleStreams(info, source: current.source, item: id, client: client)
+            guard active() else { return }
+            let info = try? await client.playerInfo(id, user: user)
+            guard active() else { return }
+            let files = Self.subtitleStreams(info, source: playback.source, item: id, client: client)
             if let fresh = files.first(where: { !knownSubtitles.contains($0.index) }) {
                 knownSubtitles = Set(files.map { $0.index })
                 if usesMPV {
@@ -2587,11 +3208,12 @@ struct JellyPlayerView: View {
                     engine?.selectSubtitleTrack(index: added.id)
                     if let language = added.language { remember("subtitleLanguage", language) }
                 }
-                withAnimation { panel = nil }
+                closePanel()
                 show("Subtitles added")
                 return
             }
         }
+        guard active() else { return }
         subtitleNotice = "Saved on the server. It shows next time you open the video."
     }
 
@@ -2665,14 +3287,14 @@ struct JellyPlayerView: View {
             JellyTranslateMenu(target: translator.target, targetName: translator.targetName, choices: translator.choices) { [translator] code in
                 translator.setTarget(code)
             }
-            .equatable()
+            .steady()
         }
         .task { await translator.loadChoices() }
     }
     private func delayStep(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 36, height: 30).background(Color.white.opacity(0.15), in: Capsule()).contentShape(Capsule())
+                .frame(width: 36, height: 30).background(Color.white.opacity(0.15), in: Capsule()).frame(width: 44, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
 
@@ -2702,7 +3324,7 @@ struct JellyPlayerView: View {
                                     }
                                     .frame(width: 176, height: 99).clipShape(RoundedRectangle(cornerRadius: 10))
                                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(here ? Self.red : .clear, lineWidth: 2.5))
-                                    Text(chapter.Name ?? "Chapter \(index + 1)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
+                                    Text(chapter.Name ?? "Chapter \(index + 1)").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).shelfNameLines()
                                     Text(Self.clock(start)).font(.system(size: 12)).monospacedDigit().foregroundStyle(.white.opacity(0.6))
                                 }.frame(width: 176, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.plain).id(index)
@@ -2773,12 +3395,12 @@ struct JellyPlayerView: View {
                     if panelSeasons.count > 1 {
                         JellySeasonMenu(seasons: panelSeasons.map { JellySeasonChoice(id: $0.Id, name: $0.Name ?? "Season") },
                                         selected: panelSeasonID ?? "", title: seasonName) { pickPanelSeason($0) }
-                            .equatable()
+                            .steady()
                     } else {
                         Text(seasonName).font(.system(size: 18, weight: .bold)).foregroundStyle(.white).lineLimit(1)
                     }
                     if !shown.isEmpty {
-                        Text(left == 0 ? "All watched" : left == shown.count ? "\(shown.count) episodes" : "\(shown.count) episodes · \(left) left")
+                        Text(left == 0 ? "All watched" : left == shown.count ? shown.count.counted("episode", "episodes") : "\(shown.count) episodes · \(left) left")
                             .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                     }
                     Spacer(minLength: 8)
@@ -2862,7 +3484,7 @@ struct JellyPlayerView: View {
                     .overlay {
                         if playingThis { RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.white, lineWidth: 2).padding(-4) }
                     }
-                Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).lineLimit(1).padding(.top, 8)
+                Text(name).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).shelfNameLines().padding(.top, 8)
                 if !meta.isEmpty {
                     Text(meta.joined(separator: " · ")).font(.system(size: 12)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                 }
@@ -2883,8 +3505,8 @@ struct JellyPlayerView: View {
         var parts = [language ?? (track.name.isEmpty ? "Track \(track.id)" : track.name)]
         if audio {
             parts.append([track.codec.uppercased(), track.channels > 0 ? Self.channels(track.channels) : nil].compactMap { $0 }.joined(separator: " "))
-        } else if language != nil, !track.name.isEmpty, track.name.lowercased() != language?.lowercased() {
-            parts.append(track.name)
+        } else if let language {
+            parts.append(Self.rest(of: track.name, after: [language, track.language ?? ""]))
         }
         var text = parts.filter { !$0.isEmpty }.joined(separator: " · ")
         if track.isForced { text += " (Forced)" }
@@ -2892,7 +3514,19 @@ struct JellyPlayerView: View {
         if audio, track.isVisualImpaired { text += " (Audio description)" }
         return text
     }
-    private static func channels(_ count: Int) -> String {
+    /// What a subtitle's name says besides its language: "Spanish - SUBRIP - External" is "SUBRIP - External"
+    /// and "ENG (srt)" is "SRT" (the menu said the language twice).
+    static func rest(of name: String, after known: [String]) -> String {
+        for word in known where !word.isEmpty && name.lowercased().hasPrefix(word.lowercased()) {
+            let left = name.dropFirst(word.count)
+            guard left.first?.isLetter != true else { continue }
+            let rest = left.trimmingCharacters(in: CharacterSet(charactersIn: " -–·,:"))
+            let bare = rest.hasPrefix("(") && rest.hasSuffix(")") ? String(rest.dropFirst().dropLast()) : rest
+            return bare.count <= 4 ? bare.uppercased() : bare
+        }
+        return name
+    }
+    static func channels(_ count: Int) -> String {
         switch count { case 1: "Mono"; case 2: "Stereo"; case 6: "5.1"; case 8: "7.1"; default: "\(count)ch" }
     }
     static func speedName(_ rate: Float) -> String {
@@ -2901,9 +3535,9 @@ struct JellyPlayerView: View {
 
     /// Back or on: the round arrow with the seconds in it.
     private func transport(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button { action() } label: {
+        Button { stayUp(); action() } label: {
             Image(systemName: symbol).font(.system(size: 38, weight: .regular)).foregroundStyle(.white)
-                .frame(width: 64, height: 64).contentShape(Rectangle()).shadow(color: .black.opacity(0.35), radius: 8)
+                .frame(width: 64, height: 64).background(.black.opacity(0.52), in: Circle()).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
     /// Whether there's a video to move in. Not before it has opened: its length isn't known then, and a
@@ -2945,6 +3579,12 @@ struct JellyPlayerView: View {
         // the last second plays, and the end comes as it always does.
         _ = await engine.seek(to: Self.landing(seconds, of: duration))
     }
+    /// An explicit transfer overrides the normal resume threshold, including the first second.
+    nonisolated static func startPosition(_ seconds: Double?, transferred: Bool) -> Double? {
+        guard let seconds, seconds.isFinite, seconds > (transferred ? 0 : 30) else { return nil }
+        return seconds
+    }
+
     /// Where a move lands on AetherEngine: never in the last second.
     static func landing(_ seconds: Double, of duration: Double) -> Double {
         duration > 2 ? min(seconds, duration - 1) : seconds
@@ -2953,11 +3593,18 @@ struct JellyPlayerView: View {
     /// failure. What was found for it, and the audio and subtitles that were on, stay.
     private func reopen(at seconds: Double?) {
         handOver()
-        switchAt = seconds.map { max(0, $0) }
+        if let seconds { switchAt = max(0, seconds) }
         if usesMPV { mpv.stop() }
         startRun += 1
     }
     /// From the beginning after the end: another viewing.
+    private func resetCompletion() {
+        completionID = UUID()
+        writes = JellyPlaybackWrites()
+        completing = false
+        diaryAttempted = false
+        retryCompletionAt = .distantPast
+    }
     private func replay() {
         skipped = []
         if countdown != nil { stopCountdown() }
@@ -2966,32 +3613,30 @@ struct JellyPlayerView: View {
             mpv.play()
             updateSystem(position: 0)
             // A last tick from the end may still come, and would count this one as watched at once.
-            let id = current.id
-            Task { try? await Task.sleep(for: .seconds(1)); if current.id == id { finished = false } }
+            let id = current.id, run = completionID
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                if current.id == id, completionID == run { resetCompletion() }
+            }
         } else {
-            finished = false
+            resetCompletion()
             reopen(at: 0)
         }
     }
-    /// Up Next: the next episode's file details and where you stopped, fetched now.
+    /// Prefetch file details only. Another device may update the bookmark before the episode starts.
     private func prefetchNext() {
         guard let next = nextEpisode, prefetch?.id != next.Id else { return }
-        let client = current.client, user = userID, id = next.Id, resume = resumeOn
+        let client = current.client, user = userID, id = next.Id
         Task {
-            async let info = Self.fileInfo(client, id: id, user: user, wanted: true)
-            async let place = Self.savedSeconds(client, id: id, user: user, wanted: resume)
-            let fetched = JellyPrefetch(id: id, info: await info, seconds: await place)
-            prefetch = fetched
+            let fetched = JellyPrefetch(id: id, info: await Self.fileInfo(client, id: id, user: user, wanted: true))
+            if nextEpisode?.Id == id { prefetch = fetched }
         }
     }
     nonisolated private static func fileInfo(_ client: JellyfinClient, id: String, user: String?, wanted: Bool) async -> JellyfinClient.PlayerInfo? {
         guard wanted else { return nil }
         return try? await client.playerInfo(id, user: user)
     }
-    nonisolated private static func savedSeconds(_ client: JellyfinClient, id: String, user: String?, wanted: Bool) async -> Double? {
-        guard wanted, let user, let data = try? await client.userData(id, user: user), let ticks = data.PlaybackPositionTicks, ticks > 0 else { return nil }
-        return Double(ticks) / 10_000_000
-    }
+
     static func clock(_ seconds: Double) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "--:--" }
         let whole = Int(seconds)
@@ -3059,10 +3704,12 @@ private struct JellyScrubber: View {
                     .updating($touching) { _, touching, _ in touching = true }
                     .onChanged { drag in
                         guard duration > 0 else { return }
+                        guard !JellyTouch.leftBar(drag.translation) else { scrub = nil; return }
                         scrub = min(max(0, drag.location.x / width), 1) * duration
                     }
                     .onEnded { drag in
-                        guard duration > 0 else { return }
+                        // Left the bar: where the video was, as when iOS takes the touch.
+                        guard duration > 0, !JellyTouch.leftBar(drag.translation) else { return }
                         let target = min(max(0, drag.location.x / width), 1) * duration
                         committed = true
                         scrub = target
@@ -3100,6 +3747,7 @@ private enum JellyPan {
 /// out taps, double taps, holds, swipes and pinches between them reliably).
 private struct JellyGestureLayer: UIViewRepresentable {
     let tap: () -> Void
+    let fingers: (_ down: Bool, _ at: TimeInterval) -> Void
     let doubleTap: (_ leftHalf: Bool) -> Void
     let twoFingerTap: () -> Void
     let hold: (_ began: Bool) -> Void
@@ -3107,11 +3755,12 @@ private struct JellyGestureLayer: UIViewRepresentable {
     let pinch: (_ scale: CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> JellyTouchView {
+        let view = JellyTouchView()
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = true
         let coordinator = context.coordinator
+        view.watch.changed = { [weak coordinator] down, moment in coordinator?.layer.fingers(down, moment) }
         let double = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.doubleTapped(_:)))
         double.numberOfTapsRequired = 2
         let single = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.tapped))
@@ -3129,7 +3778,7 @@ private struct JellyGestureLayer: UIViewRepresentable {
         }
         return view
     }
-    func updateUIView(_ view: UIView, context: Context) { context.coordinator.layer = self }
+    func updateUIView(_ view: JellyTouchView, context: Context) { context.coordinator.layer = self }
 
     @MainActor final class Coordinator: NSObject {
         var layer: JellyGestureLayer
@@ -3331,6 +3980,25 @@ private struct JellyAirPlayButton: UIViewRepresentable {
 /// The player's larger values (see JellyPlayerView.heavy).
 @MainActor @Observable fileprivate final class JellyPlayerStore {
     var current: JellyPlayback
+    @ObservationIgnored var loadID = UUID()
+    @ObservationIgnored var openingPosition: Double?
+    @ObservationIgnored var keepPaused = false
+    /// A finger is on the screen (JellyFingerWatch).
+    @ObservationIgnored var fingerDown = false
+    /// When the last finger landed, the one Lock last took, and when the screen was last locked or unlocked.
+    @ObservationIgnored var touchedAt: TimeInterval?
+    @ObservationIgnored private var turnTouch: TimeInterval?
+    @ObservationIgnored private var lockTurned: TimeInterval?
+    /// Whether this press may lock or unlock (JellyTouch.lockGap).
+    func turnLock() -> Bool {
+        let moment = JellyTouch.moment(touch: touchedAt, used: turnTouch, now: ProcessInfo.processInfo.systemUptime)
+        turnTouch = touchedAt
+        guard JellyTouch.mayTurn(lockTurned, at: moment) else { return false }
+        lockTurned = moment
+        return true
+    }
+    @ObservationIgnored var recovering = false
+    @ObservationIgnored var reopenedAfterLoss = false
     var subtitleLook = JellySubtitleLook.current
     var ratingInfo: JellyRatingInfo?
     var stillWatching: JellyfinClient.Item?
@@ -3341,6 +4009,8 @@ private struct JellyAirPlayButton: UIViewRepresentable {
     var trickplay: (info: JellyfinClient.PlayerInfo.TrickplayInfo, source: String)?
     var sheet: (index: Int, image: UIImage)?
     var openMenus: JellyMenuState?
+    /// How the bottom row is drawn: what fits.
+    var rowForm = JellyRowForm.wide
     /// Where AetherEngine holds an episode's last picture while the next one loads.
     let outgoingStill = AetherStillView(frame: .zero)
     /// A held picture waits for the next episode's first frame (seen reset by its load first).
@@ -3377,7 +4047,30 @@ private struct JellyAirPlayButton: UIViewRepresentable {
     @ObservationIgnored var volumeSeen: Float?
     /// mpv's lock-screen card and buttons, calls, headphones and the screen kept on.
     let system = JellyMPVSystem()
-    init(current: JellyPlayback) { self.current = current }
+    /// AI motion and HDR boost, and the glow around the picture.
+    let enhancer = JellyEnhancer()
+    let glow = JellyGlow()
+    /// The second subtitles: the track showing, its lines, and the language kept for the next episode
+    /// (nil: not chosen yet, as remembered).
+    var secondSubtitle: Int?
+    var secondCues: [SubtitleCue] = []
+    @ObservationIgnored var secondKey: String?
+    @ObservationIgnored var secondPicked = false
+    /// The rating card at the end, and the video it was shown for (once each).
+    var endCard: JellyEndCard.Subject?
+    @ObservationIgnored var endCardFor: String?
+    /// The show's ids, for rating it after a season's last episode.
+    /// Made smaller by the server now, the quality picked in this player, and the sound picked with it.
+    var transcode: JellyPlayerView.Transcode?
+    @ObservationIgnored var quality: JellyQuality?
+    @ObservationIgnored var transcodeAudio: Int?
+    @ObservationIgnored var showIDs: (id: String, ids: [String: String]?)?
+    /// Picking a subtitle file in Files.
+    var pickingFile = false
+    init(current: JellyPlayback) {
+        self.current = current
+        if let plan = current.tracks { carriedTracks = (plan.audio, plan.subtitle, plan.subtitleName) }
+    }
 }
 
 /// Time asked of iOS to finish something with the app away, given back when it's done or iOS wants it.
@@ -3402,7 +4095,6 @@ private struct JellyAirPlayButton: UIViewRepresentable {
 private struct JellyPrefetch {
     let id: String
     let info: JellyfinClient.PlayerInfo?
-    let seconds: Double?
 }
 
 /// The progress bar's clock (see the player's tick).
@@ -3410,6 +4102,29 @@ private struct JellyPrefetch {
     var time: Double = 0
     /// How far the video has loaded, in seconds.
     var buffered: Double = 0
+}
+
+/// A menu's button, drawn again only when its == says it changed. `.equatable()` alone doesn't hold in
+/// the first seconds after a launch: SwiftUI doesn't ask == yet, so every tick of the video rebuilt an
+/// open menu and sent it back to its top. What's drawn here comes from one object that stays the same.
+@MainActor @Observable fileprivate final class SteadyMenuBox<Menu: View & Equatable> {
+    var menu: Menu
+    init(_ menu: Menu) { self.menu = menu }
+}
+private struct SteadyMenuContent<Menu: View & Equatable>: View {
+    let box: SteadyMenuBox<Menu>
+    var body: some View { box.menu }
+}
+struct SteadyMenu<Menu: View & Equatable>: View {
+    private let menu: Menu
+    @State private var box: SteadyMenuBox<Menu>
+    init(_ menu: Menu) { self.menu = menu; _box = State(initialValue: SteadyMenuBox(menu)) }
+    var body: some View {
+        SteadyMenuContent(box: box).onChange(of: menu) { _, new in if box.menu != new { box.menu = new } }
+    }
+}
+extension View where Self: Equatable {
+    func steady() -> SteadyMenu<Self> { SteadyMenu(self) }
 }
 
 /// Translate's language menu, apart from the player: it's drawn again only when the language or the
@@ -3434,7 +4149,7 @@ private struct JellyTranslateMenu: View, Equatable {
             }
         } label: {
             Label(targetName, systemImage: "translate").font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                .padding(.horizontal, 14).frame(height: 36).background(.white.opacity(0.15), in: Capsule()).contentShape(Capsule())
+                .padding(.horizontal, 14).frame(height: 36).background(.white.opacity(0.15), in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Translate subtitles").accessibilityValue(targetName)
         .accessibilityIdentifier("jellyspace-translate-subtitles")
@@ -3619,6 +4334,9 @@ private struct JellyStillSurface: UIViewRepresentable {
         get { screen?.brightness ?? 0.5 }
         set { screen?.brightness = newValue }
     }
+    /// How much brighter than its normal white the screen can go: at most, and at this moment.
+    static var potentialHeadroom: CGFloat { screen?.potentialEDRHeadroom ?? 1 }
+    static var headroom: CGFloat { screen?.currentEDRHeadroom ?? 1 }
     private static var screen: UIScreen? {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
     }
@@ -3648,13 +4366,24 @@ private struct JellyVolumeView: UIViewRepresentable {
         UserDefaults.standard.set(id, forKey: key)
         UserDefaults.standard.set(server, forKey: serverKey)
     }
+    static func cached(_ client: JellyfinClient) -> String? {
+        if let other = JellyServers.shared.other(client.place) { return other.userID }
+        if let signedIn = JellyAccount.userID { return signedIn }
+        let defaults = UserDefaults.standard
+        guard defaults.string(forKey: serverKey) == client.place else { return nil }
+        return defaults.string(forKey: key)
+    }
     static func id(_ client: JellyfinClient) async -> String? {
+        // A download from another of your servers: who's signed in there.
+        if let other = JellyServers.shared.other(client.place) { return other.userID }
         // Signed in as a user: that user.
         if let signedIn = JellyAccount.userID { return signedIn }
-        let defaults = UserDefaults.standard, server = client.base.absoluteString
+        let defaults = UserDefaults.standard, server = client.place
         // Kept for one server: connecting another finds that server's user afresh.
         if let saved = defaults.string(forKey: key), !saved.isEmpty, defaults.string(forKey: serverKey) == server { return saved }
         guard let users = try? await client.users(), let user = users.first(where: { $0.Policy?.IsAdministrator == true }) ?? users.first else { return nil }
+        guard !Task.isCancelled, let active = JellySpace.client, active.base == client.base, active.key == client.key else { return nil }
+        if let selected = cached(client) { return selected }
         defaults.set(user.Id, forKey: key)
         defaults.set(server, forKey: serverKey)
         return user.Id
@@ -3663,15 +4392,36 @@ private struct JellyVolumeView: UIViewRepresentable {
 
 /// Picture in Picture for whichever path AetherEngine plays on: its own player layer (native) or
 /// the software path's sample-buffer source. Starts on its own when you leave the app mid-film.
-@MainActor final class JellyPiP: NSObject, AVPictureInPictureControllerDelegate {
-    weak var engine: AetherEngine?
-    private var controller: AVPictureInPictureController?
-    var available: Bool { controller != nil }
+@MainActor @Observable final class JellyPiP: NSObject, AVPictureInPictureControllerDelegate {
+    @ObservationIgnored weak var engine: AetherEngine?
+    /// mpv, while the video plays on it: its frames go through a sample-buffer layer too.
+    @ObservationIgnored weak var mpv: JellyMPV?
+    @ObservationIgnored private var controller: AVPictureInPictureController? { didSet { if available != (controller != nil) { available = controller != nil } } }
+    private(set) var available = false
+    /// The video is in the window.
+    private(set) var active = false
+    @ObservationIgnored private var feed: JellyMPVPiPFeed?
 
     /// What the controller was built for (the software source or the native layer), so the same one
     /// isn't built again: the engine republishes on every change, a track or setting included.
-    private var builtFor: ObjectIdentifier?
+    @ObservationIgnored private var builtFor: ObjectIdentifier?
 
+    /// mpv's picture (nil on its GPU output, which no window can take).
+    func use(mpv: JellyMPV, layer: AVSampleBufferDisplayLayer?) {
+        engine = nil
+        guard let layer, AVPictureInPictureController.isPictureInPictureSupported() else { release(); self.mpv = mpv; return }
+        if self.mpv === mpv, controller != nil, builtFor == ObjectIdentifier(layer) { return }
+        release()
+        self.mpv = mpv
+        let feed = JellyMPVPiPFeed(mpv: mpv, layer: layer)
+        self.feed = feed
+        controller = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: feed))
+        builtFor = ObjectIdentifier(layer)
+        controller?.delegate = self
+        controller?.canStartPictureInPictureAutomaticallyFromInline = true
+    }
+    /// Played, paused, moved or its length came: the window's buttons and bar follow.
+    func changed() { if feed != nil { controller?.invalidatePlaybackState() } }
     func rebuildIfNeeded() { if controller == nil { rebuild() } }
     func rebuild() {
         guard let engine, AVPictureInPictureController.isPictureInPictureSupported() else { release(); return }
@@ -3693,6 +4443,9 @@ private struct JellyVolumeView: UIViewRepresentable {
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
         controller = nil
         builtFor = nil
+        feed = nil
+        mpv = nil
+        active = false
     }
     func start() { controller?.startPictureInPicture() }
 
@@ -3700,15 +4453,46 @@ private struct JellyVolumeView: UIViewRepresentable {
     // own again, so they're never drawn twice (as Sodalite switches them).
     nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         MainActor.assumeIsolated {
+            active = true
             engine?.pictureInPictureActive = true
             engine?.setNativeSubtitleRendering(true)
         }
     }
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         MainActor.assumeIsolated {
+            active = false
             engine?.pictureInPictureActive = false
             engine?.setNativeSubtitleRendering(false)
         }
+    }
+}
+
+/// Picture in Picture's questions about mpv's video, and its buttons.
+@MainActor final class JellyMPVPiPFeed: NSObject, AVPictureInPictureSampleBufferPlaybackDelegate {
+    private weak var mpv: JellyMPV?
+    private weak var layer: AVSampleBufferDisplayLayer?
+    init(mpv: JellyMPV, layer: AVSampleBufferDisplayLayer) { self.mpv = mpv; self.layer = layer }
+
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+        MainActor.assumeIsolated { if playing { mpv?.play() } else { mpv?.pause() } }
+    }
+    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+        MainActor.assumeIsolated {
+            guard let mpv, let layer, mpv.duration > 0 else { return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity) }
+            return Self.range(now: CMTimebaseGetTime(layer.sampleBufferRenderer.timebase).seconds, time: mpv.time, duration: mpv.duration)
+        }
+    }
+    /// The whole video on the layer's own clock, which needn't start at the video's 0.
+    static func range(now: Double, time: Double, duration: Double) -> CMTimeRange {
+        CMTimeRange(start: CMTime(seconds: (now.isFinite ? now : 0) - time, preferredTimescale: 600), duration: CMTime(seconds: duration, preferredTimescale: 600))
+    }
+    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool {
+        MainActor.assumeIsolated { mpv?.state != .playing }
+    }
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize size: CMVideoDimensions) {}
+    nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval interval: CMTime, completion: @escaping @Sendable () -> Void) {
+        MainActor.assumeIsolated { if let mpv { mpv.seek(to: mpv.time + interval.seconds) } }
+        completion()
     }
 }
 
@@ -3742,10 +4526,24 @@ private struct JellyMenuState: Equatable, Sendable {
     var info: Bool
     /// Chapters in More (an episode's, whose bottom row is full).
     var chapters: Bool
+    var advancedSubtitles: Bool
     var decoder: JellyDecoder
     var mpv: Bool
     var smooth: Int
     var superResolution: String
+    /// The tracks a second line can show, and the one it does.
+    var second: [JellyTrackChoice]
+    var secondSubtitle: Int
+    /// There's an episode before this one.
+    var previous: Bool
+    var motion: Bool
+    var hdr: Bool
+    var glow: Bool
+    /// What this iPhone can do.
+    var canSmooth: Bool
+    var canHDR: Bool
+    /// How the server sends it (nil: a download, or mpv).
+    var quality: JellyQuality?
 }
 
 /// What the menus' choices do (closures: they play no part in deciding a redraw).
@@ -3757,6 +4555,13 @@ private struct JellyMenuActions {
     let upscale: (JellyUpscale) -> Void
     let subtitle: (Int) -> Void
     let audio: (Int) -> Void
+    let second: (Int) -> Void
+    let openFile: () -> Void
+    let previous: () -> Void
+    let motion: (Bool) -> Void
+    let hdr: (Bool) -> Void
+    let glow: (Bool) -> Void
+    let quality: (JellyQuality) -> Void
     let download: () -> Void
     let chapters: () -> Void
     let advanced: () -> Void
@@ -3769,6 +4574,18 @@ private struct JellyMenuActions {
     let decoder: (JellyDecoder) -> Void
     let superResolution: (String) -> Void
     let smooth: (Int) -> Void
+}
+
+/// The bottom row: named and spaced out; named and closer together (a longer name, "Speed (1.25x)", doesn't
+/// squeeze them down to symbols); then just the symbols.
+private enum JellyRowForm: CaseIterable {
+    case wide, close, symbols
+    var labelled: Bool { self != .symbols }
+    var spacing: CGFloat { switch self { case .wide: 28; case .close: 14; case .symbols: 4 } }
+    struct Fitting: PreferenceKey {
+        static let defaultValue = JellyRowForm.wide
+        static func reduce(value: inout JellyRowForm, nextValue: () -> JellyRowForm) { value = nextValue() }
+    }
 }
 
 @MainActor private enum JellyMenuParts {
@@ -3800,6 +4617,9 @@ private struct JellyMoreMenu: View, Equatable {
 
     var body: some View {
         Menu {
+            if state.advancedSubtitles {
+                Button("Use mpv for subtitles", systemImage: "captions.bubble") { actions.decoder(.mpv) }
+            }
             Group {
                 Picker(selection: Binding(get: { state.fill }, set: { actions.fill($0) })) {
                     ForEach(state.pictures, id: \.self) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
@@ -3829,6 +4649,18 @@ private struct JellyMoreMenu: View, Equatable {
                         Picker(selection: Binding(get: { state.upscale }, set: { actions.upscale($0) })) {
                             ForEach(JellyUpscale.allCases, id: \.self) { Text($0.title).tag($0) }
                         } label: { Label("Upscaling", systemImage: "sparkles") }.pickerStyle(.menu)
+                        if state.canSmooth {
+                            Toggle(isOn: Binding(get: { state.motion }, set: { actions.motion($0) })) { Label("AI motion", systemImage: "wand.and.sparkles") }
+                        }
+                        if state.canHDR {
+                            Toggle(isOn: Binding(get: { state.hdr }, set: { actions.hdr($0) })) { Label("HDR boost", systemImage: "sun.max") }
+                        }
+                        Toggle(isOn: Binding(get: { state.glow }, set: { actions.glow($0) })) { Label("Ambient glow", systemImage: "light.max") }
+                    }
+                    if let quality = state.quality {
+                        Picker(selection: Binding(get: { quality }, set: { actions.quality($0) })) {
+                            ForEach(JellyQuality.allCases, id: \.self) { Text($0.title).tag($0) }
+                        } label: { Label("Quality", systemImage: "antenna.radiowaves.left.and.right") }.pickerStyle(.menu)
                     }
                     Picker(selection: Binding(get: { state.decoder }, set: { actions.decoder($0) })) {
                         ForEach(JellyDecoder.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -3853,6 +4685,9 @@ private struct JellyMoreMenu: View, Equatable {
                         Text("Off").tag(false)
                     } label: { Label("Playback info", systemImage: "info.circle") }.pickerStyle(.menu)
                 }
+                }
+                if state.previous {
+                    Button { actions.previous() } label: { Label("Previous episode", systemImage: "backward.end") }
                 }
                 if state.chapters {
                     Button { actions.chapters() } label: { Label("Chapters", systemImage: "list.bullet") }
@@ -3912,10 +4747,16 @@ private struct JellyTracksMenu: View, Equatable {
                         JellyMenuParts.audioOptions(state.audio)
                     } label: { Text("Audio") }.pickerStyle(.inline)
                 }
+                if state.second.count > 1 || state.secondSubtitle >= 0 {
+                    Picker(selection: Binding(get: { state.secondSubtitle }, set: { actions.second($0) })) {
+                        JellyMenuParts.subtitleOptions(state.second)
+                    } label: { Label("Second subtitles", systemImage: "text.line.first.and.arrowtriangle.forward") }.pickerStyle(.menu)
+                }
                 if !state.subtitles.isEmpty {
                     Button { actions.advanced() } label: { Label("Subtitle size and timing", systemImage: "textformat.size") }
                 }
                 Button { actions.download() } label: { Label("Download subtitles", systemImage: "arrow.down.circle") }
+                Button { actions.openFile() } label: { Label("Open a subtitle file", systemImage: "folder") }
             }
             .onAppear { actions.opened() }.onDisappear { actions.closed() }
         } label: {

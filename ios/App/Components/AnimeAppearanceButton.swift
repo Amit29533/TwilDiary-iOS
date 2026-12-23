@@ -44,12 +44,12 @@ struct AnimeAppearanceButton<Label: View>: View {
                     router.openTitle(id, tab: tab)
                 case .catalog(let route)?:
                     await AniListClient.shared.rememberTitle(appearance.id, route: route)
-                    router.paths[tab, default: NavigationPath()].append(route)
+                    router.push(route, tab: tab)
                 case nil:
                     guard !found.page.library.isEmpty || !found.page.online.isEmpty else {
                         throw APIError.message("No matching TMDB title was found. Please try again later.")
                     }
-                    router.paths[tab, default: NavigationPath()].append(appearance)
+                    router.push(appearance, tab: tab)
                 }
             } catch is CancellationError { }
             catch { if !Task.isCancelled { failure = FriendlyError.message(error) } }

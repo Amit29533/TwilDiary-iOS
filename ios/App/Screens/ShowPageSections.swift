@@ -12,7 +12,7 @@ struct ShowSectionHeading<Value: Hashable>: View {
     var identifier = ""
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
+            Text(title).shelfHeading()
             if let count { CountPill(count: count) }
             Spacer(minLength: 0)
             if let value {
@@ -31,8 +31,11 @@ extension ShowSectionHeading where Value == String {
 /// and drugs, frightening scenes).
 struct ParentalGuideSection: View {
     let extras: TitleExtras?
+    var imdbID: String? = nil
     @Environment(DiaryStore.self) private var store
     @State private var guide: ParentsGuide?
+    @Environment(\.dynamicTypeSize) private var textSize
+    private var largeText: Bool { textSize >= .xxxLarge }
 
     private struct Style { let name: String; let symbol: String; let color: String }
     private static let styles: [String: Style] = [
@@ -48,27 +51,33 @@ struct ParentalGuideSection: View {
         let rating = tmdbRating ?? guide?.certificate.flatMap { TitleExtras.isAgeRating($0) ? $0 : nil }
         let categories = guide?.categories ?? []
         Group {
-            if rating != nil || !categories.isEmpty {
+            if rating != nil || !categories.isEmpty || extras?.contentAdvisories.isEmpty == false {
                 VStack(alignment: .leading, spacing: Gap.heading) {
                     ShowSectionHeading(title: "Parental Guide").accessibilityAddTraits(.isHeader)
                     VStack(alignment: .leading, spacing: 10) {
                         if let rating {
-                            HStack(spacing: 12) {
-                                Text(rating).font(.app(size: 15, weight: .heavy)).foregroundStyle(.black)
-                                    .padding(.horizontal, 12).frame(height: 32).background(.white, in: RoundedRectangle(cornerRadius: 9))
-                                if let age = ParentsGuide.age(for: rating) {
-                                    Label(age, systemImage: "face.smiling").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                            let country = tmdbRating == nil ? nil : extras?.certificationCountry.flatMap { code in
+                                code == "US" ? nil : (Locale.current.localizedString(forRegionCode: code) ?? code)
+                            }
+                            let age = ParentsGuide.age(for: rating)
+                            let layout = largeText ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+                            layout {
+                                HStack(spacing: 12) {
+                                    Text(rating).font(.app(size: 15, weight: .heavy)).foregroundStyle(.black)
+                                        .padding(.horizontal, 12).frame(minHeight: 32).background(.white, in: RoundedRectangle(cornerRadius: 9))
+                                    if let age {
+                                        Label(age, systemImage: "face.smiling").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                                    }
+                                }.fixedSize()
+                                if let country {
+                                    Text(country).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
                                 }
-                                if tmdbRating != nil, let country = extras?.certificationCountry, country != "US" {
-                                    Text(Locale.current.localizedString(forRegionCode: country) ?? country).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                            }.accessibilityElement(children: .combine)
-                                .accessibilityLabel("Age rating " + rating + (ParentsGuide.age(for: rating).map { ", suits " + $0 } ?? ""))
+                            }.accessibilityElement(children: .ignore)
+                                .accessibilityLabel(["Age rating " + rating, age.map { "suits " + $0 }, country].compactMap { $0 }.joined(separator: ", "))
                         }
                         ForEach(categories) { category in row(category) }
                         if categories.isEmpty, let advisories = extras?.contentAdvisories, !advisories.isEmpty {
-                            Text(advisories.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(advisories.joined(separator: " · ")).font(.app(size: 15)).foregroundStyle(HomeStyle.primary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -79,9 +88,11 @@ struct ParentalGuideSection: View {
                 .accessibilityIdentifier("title-parental-guide")
             } else { Color.clear.frame(height: 0).accessibilityHidden(true) }
         }
-        .task(id: extras?.imdbId) {
-            guard !store.isPreview, let id = extras?.imdbId else { return }
-            guide = await IMDbParentsGuide.shared.guide(imdbID: id)
+        .task(id: imdbID ?? extras?.imdbId) {
+            guide = nil
+            guard !store.isPreview, let id = imdbID ?? extras?.imdbId else { return }
+            let result = await IMDbParentsGuide.shared.guide(imdbID: id)
+            if !Task.isCancelled { guide = result }
         }
     }
 
@@ -90,17 +101,33 @@ struct ParentalGuideSection: View {
         // Studio: the colour says how strong it is (the same in every row), not which category it is.
         let severity = Studio.on(.parentalSeverity)
         let color = severity ? Self.severityColor(category.level) : Color(themed: style.color)
-        return HStack(spacing: 10) {
-            Image(systemName: style.symbol).font(.app(size: 14, weight: .medium)).foregroundStyle(severity ? HomeStyle.secondary : color).frame(width: 20)
-            Text(style.name).font(.app(size: 14)).foregroundStyle(HomeStyle.primary).lineLimit(1).minimumScaleFactor(0.7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 3) {
-                ForEach(0..<5, id: \.self) { index in
-                    Capsule().fill(index < category.bars ? color : color.opacity(0.16)).frame(width: 14, height: 6)
+        let bars = HStack(spacing: 3) {
+            ForEach(0..<5, id: \.self) { index in
+                Capsule().fill(index < category.bars ? color : color.opacity(0.16)).frame(width: 14, height: 6)
+            }
+        }
+        // Grows with the text: the widest symbol (an eye and its badge) touched its name.
+        let symbolWidth = 20 * max(1, TextScale.current)
+        let label = HStack(spacing: 8) {
+            Image(systemName: style.symbol).font(.app(size: 14, weight: .medium))
+                .foregroundStyle(severity ? HomeStyle.secondary : color).frame(width: symbolWidth)
+            Text(style.name).font(.app(size: 14)).foregroundStyle(HomeStyle.primary)
+        }
+        let level = Text(category.levelName).font(.app(size: 13, weight: .medium))
+            .foregroundStyle(category.level == 0 ? HomeStyle.secondary : color).fixedSize()
+        return ViewThatFits(in: .horizontal) {
+            if !largeText {
+                HStack(spacing: 8) {
+                    label.fixedSize()
+                    Spacer(minLength: 0)
+                    bars
+                    level.frame(minWidth: 68, alignment: .trailing)
                 }
             }
-            Text(category.levelName).font(.app(size: 13, weight: .medium)).foregroundStyle(category.level == 0 ? HomeStyle.secondary : color)
-                .lineLimit(1).frame(width: 60, alignment: .trailing)
+            VStack(alignment: .leading, spacing: 4) {
+                label
+                HStack { bars; Spacer(); level }.padding(.leading, symbolWidth + 8)
+            }
         }
         .accessibilityElement(children: .ignore).accessibilityLabel(style.name + ": " + category.levelName)
     }
@@ -118,10 +145,11 @@ struct ParentalGuideSection: View {
 /// "See all ›" as text, as the Characters and Cast headings show it.
 struct SeeAllLink<Value: Hashable>: View {
     let value: Value
+    let destination: String
     let identifier: String
     var body: some View {
         NavigationLink(value: value) { RoundChevron() }
-            .buttonStyle(.springPress).accessibilityLabel("See all").accessibilityIdentifier(identifier)
+            .buttonStyle(.springPress).accessibilityLabel("See all " + destination).accessibilityIdentifier(identifier)
     }
 }
 
@@ -265,6 +293,8 @@ struct TitleMetaChips: View {
 struct RatingBoxes: View {
     let scores: [MDBListSyncEngine.SourceScore]
     var tmdbFallback: Double?
+    var representedSource: String? = nil
+    var loading = false
     private struct Box: Identifiable { let id: String; let label: String; let color: Color; let text: String }
     private var boxes: [Box] {
         var seen = Set<String>(), result: [Box] = []
@@ -276,26 +306,40 @@ struct RatingBoxes: View {
         if !seen.contains("tmdb"), let tmdbFallback, tmdbFallback > 0 {
             result.append(Box(id: "tmdb", label: "TMDB", color: Self.color("tmdb"), text: tmdbFallback.formatted(.number.precision(.fractionLength(1)))))
         }
-        return Array(result.sorted { RatingsStrip<EmptyView>.order($0.id) < RatingsStrip<EmptyView>.order($1.id) }.prefix(4))
+        return Array(result.filter { $0.id != representedSource }.sorted { RatingsStrip<EmptyView>.order($0.id) < RatingsStrip<EmptyView>.order($1.id) }.prefix(4))
     }
     var body: some View {
         let boxes = boxes
         if !boxes.isEmpty {
-            // The scores share one card, divided by thin lines (four boxes read as four things to tap).
-            HStack(spacing: 0) {
-                ForEach(Array(boxes.enumerated()), id: \.element.id) { index, box in
-                    if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 1 / 3, height: 24) }
-                    HStack(spacing: 6) {
-                        if let service = BrandLogo.service(forRatingSource: box.id) {
-                            BrandLogo(service: service, size: 20)
-                        } else {
-                            Text(box.label).font(.app(size: 9, weight: .bold)).foregroundStyle(box.color)
-                        }
-                        Text(box.text).font(.app(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
-                    }.frame(maxWidth: .infinity).frame(height: 46)
-                        .accessibilityElement(children: .ignore).accessibilityLabel(RatingsStrip<EmptyView>.name(box.id) + " " + box.text)
-                }
+            ViewThatFits(in: .horizontal) {
+                row(boxes)
+                ScrollView(.horizontal, showsIndicators: false) { row(boxes) }
             }.cardSurface(14).accessibilityIdentifier("title-rating-boxes")
+        } else if loading {
+            HStack(spacing: 22) {
+                ForEach(0..<4, id: \.self) { _ in
+                    Capsule().fill(.secondary.opacity(0.2)).frame(maxWidth: 56, maxHeight: 14)
+                }
+            }.frame(maxWidth: .infinity, minHeight: 46, maxHeight: 46).cardSurface(14)
+                .accessibilityElement(children: .ignore).accessibilityLabel("Loading ratings")
+                .accessibilityIdentifier("title-ratings-loading")
+        }
+    }
+    private func row(_ boxes: [Box]) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(boxes.enumerated()), id: \.element.id) { index, box in
+                if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 1 / 3, height: 24) }
+                HStack(spacing: 6) {
+                    if let service = BrandLogo.service(forRatingSource: box.id) {
+                        BrandLogo(service: service, size: 20)
+                    } else {
+                        Text(box.label).font(.app(size: 12, weight: .bold)).foregroundStyle(box.color)
+                    }
+                    Text(box.text).font(.app(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
+                }.fixedSize(horizontal: true, vertical: false).padding(.horizontal, 5)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(RatingsStrip<EmptyView>.name(box.id) + " " + box.text)
+            }
         }
     }
     static func label(_ key: String) -> String {
@@ -346,7 +390,7 @@ struct RatingCircles: View {
     private func captioned<Content: View>(_ caption: String, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: 4) {
             content()
-            Text(caption).font(.app(size: 11)).foregroundStyle(HomeStyle.secondary).lineLimit(1).fixedSize().accessibilityHidden(true)
+            Text(caption).font(.app(size: 12, weight: .medium)).foregroundStyle(HomeStyle.soft).lineLimit(1).fixedSize().accessibilityHidden(true)
         }
     }
     var body: some View {
@@ -486,12 +530,14 @@ enum CompanyRoutes {
     static func label(_ company: TitleCompany, animated: Bool) -> String {
         company.isNetwork ? "Network" : animated ? "Animation studio" : "Production company"
     }
-    static func explore(_ company: TitleCompany, kind: MediaKind) -> ExploreSectionRoute {
+    static func explore(_ company: TitleCompany, kind: MediaKind, animated: Bool = false) -> ExploreSectionRoute {
         var filters = DiscoveryFilters(section: .genres)
         filters.label = company.name
         if company.isNetwork { filters.network = company.id; filters.type = "tv" }
         else { filters.company = company.id; filters.type = kind == .movie ? "movie" : "tv" }
-        return ExploreSectionRoute(section: .genres, filters: filters)
+        var route = ExploreSectionRoute(section: .genres, filters: filters)
+        route.isAnimationStudio = animated && !company.isNetwork
+        return route
     }
 }
 
@@ -504,14 +550,14 @@ struct CompaniesSection: View {
         let companies = extras.companies
         if !companies.isEmpty {
             VStack(alignment: .leading, spacing: Gap.heading) {
-                ShowSectionHeading(title: "Companies", value: ShowPageRoute.companies(route, title: title), identifier: "title-companies-all")
+                ShowSectionHeading(title: "Companies", value: ShowPageRoute.companies(route, title: title, animated: animated), identifier: "title-companies-all")
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(companies.prefix(8), id: \.key) { company in
-                            NavigationLink(value: CompanyRoutes.explore(company, kind: route.kind)) {
-                                VStack(spacing: 6) {
+                            NavigationLink(value: CompanyRoutes.explore(company, kind: route.kind, animated: animated)) {
+                                VStack(alignment: .leading, spacing: 6) {
                                     CompanyLogo(company: company).frame(width: 170, height: 96)
-                                    Text(company.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.ink).lineLimit(1)
+                                    Text(company.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.ink).shelfNameLines()
                                     Text(CompanyRoutes.label(company, animated: animated)).font(.app(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
                                 }.frame(width: 170)
                             }.buttonStyle(.springPress).accessibilityIdentifier("title-company-\(company.key)")
@@ -526,6 +572,24 @@ struct CompaniesSection: View {
 // MARK: In lists
 
 /// A Trakt list as a card: its first posters fanned out, its name and size.
+struct ListCollageLink: View {
+    let list: CanvasList
+    var width: CGFloat = 170
+    @Environment(AppRouter.self) private var router
+
+    var body: some View {
+        let route = CanvasListRoute(id: list.id, name: list.name, user: list.user)
+        NavigationLink(value: route) { ListCollageCard(list: list, width: width) }
+            .buttonStyle(.springPress)
+            .contextMenu {
+                Button("Open list", systemImage: "list.bullet") { router.push(route, tab: router.selectedTab) }
+            } preview: {
+                Text(list.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 280, alignment: .leading).padding()
+            }
+    }
+}
+
 struct ListCollageCard: View {
     let list: CanvasList
     var width: CGFloat = 170
@@ -547,11 +611,10 @@ struct ListCollageCard: View {
                 // Three shadowed posters flattened into one picture (drawn again only when one changes),
                 // not three shadows worked out on every frame of a scroll.
                 .drawingGroup()
-            // Two lines' room whatever the name, so every card (and the stand-in while loading) is one height.
-            Text(list.name).font(.app(size: 15.5, weight: .semibold)).foregroundStyle(HomeStyle.ink).lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+            Text(list.name).font(.app(size: 15.5, weight: .semibold)).foregroundStyle(HomeStyle.ink).lineLimit(1).multilineTextAlignment(.leading)
             Text(list.itemCount.counted("item", "items")).font(.app(size: 13)).foregroundStyle(.secondary)
         }.padding(14).frame(width: width, alignment: .topLeading)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 20))
+            .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HomeStyle.outline(0.08)))
     }
 }
@@ -573,8 +636,8 @@ struct InListsSection: View {
                         HStack(alignment: .top, spacing: 12) {
                             if let lists {
                                 ForEach(lists.prefix(6)) { list in
-                                    NavigationLink(value: CanvasListRoute(id: list.id, name: list.name, user: list.user)) { ListCollageCard(list: list) }
-                                        .buttonStyle(.springPress).accessibilityIdentifier("title-list-\(list.id)")
+                                    ListCollageLink(list: list)
+                                        .accessibilityIdentifier("title-list-\(list.id)")
                                 }
                             } else {
                                 // While the lists load: cards of the same size where they'll land. The section took no
@@ -601,7 +664,7 @@ struct ListCollageCardPlaceholder: View {
         VStack(alignment: .leading, spacing: 10) {
             RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .tertiarySystemFill))
                 .frame(width: width - 28, height: (width - 28) * 0.62 * 1.5)
-            Text("A list's name").font(.app(size: 15.5, weight: .semibold)).lineLimit(2, reservesSpace: true)
+            Text("A list's name").font(.app(size: 15.5, weight: .semibold)).lineLimit(1)
             Text("10 items").font(.app(size: 13))
         }
         .redacted(reason: .placeholder)
@@ -693,8 +756,9 @@ struct RelatedCollectionCard: View {
                 ForEach(collection.posters, id: \.self) { path in Artwork(path: path, title: collection.name, initialsOnly: false) }
             }
             RelatedCollection.tint(index).opacity(0.72)
+            Color.black.opacity(0.36)
             VStack(spacing: 3) {
-                Text(collection.name).font(.app(size: showCount ? 24 : 19, weight: .bold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.7)
+                Text(collection.name).font(.app(size: showCount ? 24 : 19, weight: .bold)).foregroundStyle(.white).lineLimit(1).multilineTextAlignment(.center).minimumScaleFactor(0.7)
                 if showCount, let subtitle { Text(subtitle).font(.app(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.85)) }
             }.shadow(color: .black.opacity(0.35), radius: 4).padding(.horizontal, 10)
         }.clipShape(RoundedRectangle(cornerRadius: 22))

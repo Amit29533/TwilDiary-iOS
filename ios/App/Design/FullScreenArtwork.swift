@@ -20,9 +20,9 @@ private struct FullScreenArtworkModifier: ViewModifier {
             content
                 .overlay { ArtworkPeekInteraction(path: path, title: title, aspect: aspect, tap: onTap) { open() } }
                 .accessibilityAction(named: "View full screen") { open() }
-                // No slide up from the bottom: the cover appears at once and the viewer zooms in itself.
-                .fullScreenCover(isPresented: $shown) {
-                    PersonPhotoViewer(name: title, photos: [PersonPhoto.viewing(path)], start: 0).presentationBackground(.clear)
+                // No slide up from the bottom: the viewer fades in by itself.
+                .steadyCover(isPresented: $shown, still: true) {
+                    PersonPhotoViewer(name: title, photos: [PersonPhoto.viewing(path)], start: 0)
                 }
         } else {
             content

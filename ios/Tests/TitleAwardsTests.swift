@@ -3,6 +3,32 @@ import TwilDiaryCore
 @testable import TwilDiary
 
 @MainActor final class TitleAwardsTests: XCTestCase {
+    func testSharedResultKeepsAllWinnersAndOnlyOneTrophy() throws {
+        let credits = ["Rin", "Aki", "Rin"].map {
+            TitleAwardRecord(year: 2024, ceremony: "BAFTA", category: "Screenplay", won: true, recipient: $0)
+        }
+        let result = TitleAwardsPage.results(credits + [.init(year: 2024, ceremony: "BAFTA", category: "Screenplay", won: false)])
+        XCTAssertEqual(result.count, 1)
+        XCTAssertTrue(try XCTUnwrap(result.first).won)
+        XCTAssertEqual(result.first?.recipient, "Aki, Rin")
+    }
+
+    func testMembershipChecksAllPagesAndReportsIncompleteLists() async throws {
+        let result = try await TraktTitleReads.membership(route: .init(kind: .movie, id: 9), username: "sample") { path, page in
+            if path == "/users/me/lists" {
+                let rows: [[String: Any]] = (page == 1 ? Array(1...12) : [13]).map { ["name": "List \($0)", "ids": ["trakt": $0]] }
+                return (try JSONSerialization.data(withJSONObject: rows), 2)
+            }
+            if path.contains("/2/items/") { throw URLError(.timedOut) }
+            if path.contains("/13/items/") {
+                return (Data((page == 1 ? "[]" : #"[{"movie":{"ids":{"tmdb":9}}}]"#).utf8), 2)
+            }
+            return (Data("[]".utf8), 1)
+        }
+        XCTAssertEqual(result.lists.map(\.name), ["List 13"])
+        XCTAssertTrue(result.incomplete)
+    }
+
     func testBundledHistoryUsesMovieAndSeriesIdentities() async throws {
         let history = TitleAwardHistory.shared
         let movie = try await history.titleRecords(.init(kind: .movie, id: 872585)) // Oppenheimer

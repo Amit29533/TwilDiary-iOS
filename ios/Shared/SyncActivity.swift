@@ -23,8 +23,8 @@ public struct SyncLiveActivityAttributes: ActivityAttributes, Sendable {
         HStack(spacing: 14) {
             SyncAppMark(size: 46)
             VStack(alignment: .leading, spacing: 3) {
-                Text(SyncActivityText.headline(state)).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
-                Text(SyncActivityText.detail(state)).font(.system(size: 15)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                Text(SyncActivityText.headline(state)).font(.headline).foregroundStyle(.white).lineLimit(2)
+                Text(SyncActivityText.detail(state)).font(.subheadline).foregroundStyle(.white.opacity(0.8)).lineLimit(2)
             }
             Spacer(minLength: 8)
             SyncRing(state: state, size: 44)

@@ -28,8 +28,8 @@ enum DiaryTheme: String, CaseIterable, Identifiable {
         case .jade: "A quiet mint glow"
         case .rose: "Soft pink after dark"
         case .amber: "Warm cinema gold"
-        case .premiere: "Streaming night: black, white and red"
-        case .native: "iOS itself: light or dark, Liquid Glass"
+        case .premiere: "Black, white and red"
+        case .native: "Liquid Glass in light or dark"
         }
     }
     var ink: Color {
@@ -246,14 +246,15 @@ struct FilterPill: View {
     let label: String
     var icon: String? = nil
     var active = false
+    var compact = false
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: compact ? 5 : 7) {
             if let icon { DiaryIcon(name: icon, size: 16) }
-            Text(label).font(.app(size: 15, weight: .medium)).lineLimit(1)
+            Text(label).font(.app(size: 15, weight: .medium)).lineLimit(2).multilineTextAlignment(.center)
             DiaryIcon(name: "chevron-down", size: 13)
         }.foregroundStyle(active ? (ThemeStore.current.native ? .white : theme.accent) : Color(themed: "#f3f0f7"))
-            .padding(.horizontal, 14).frame(height: 38)
+            .padding(.horizontal, compact ? 8 : 14).frame(minHeight: 38)
             .modifier(FilterPillSurface(active: active, accent: theme.accent))
             .frame(minHeight: 44).contentShape(Capsule())
     }
@@ -343,16 +344,16 @@ struct PageHeader: View {
     @State private var angle = 0.0
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
-        let logoTrailing = isHome && Studio.on(.homeHeader)
+        let logoTrailing = isHome && !Studio.on(.homeHeaderLeft)
         HStack(spacing: 10) {
             // The spinning logo lives on Home only; other pages lead with a bigger title.
-            // Studio: the title leads and the logo sits on the right, as iOS places a page's buttons.
+            // Design Lab can move the star to the leading edge.
             if isHome && !logoTrailing { logo }
             title
             Spacer(minLength: 0)
             if logoTrailing { logo }
             if let onSelect { glassButton("circle-check", label: "Select titles", id: "library-select", action: onSelect) }
-        }.frame(height: height).padding(.horizontal, isHome ? 16 : 14)
+        }.frame(minHeight: height).padding(.horizontal, isHome ? 16 : 14)
     }
     private var isHome: Bool { name == "TwilDiary" }
     private var logo: some View {
@@ -362,10 +363,9 @@ struct PageHeader: View {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.65)) { angle += 270 }
             // With JellySpace's Face ID lock on, the scan happens here, on Home, and JellySpace opens
             // once it passes (not a grey page first, then the scan).
-            let tab = router.selectedTab
             Task {
                 guard await JellyFaceLock.shared.enter() else { return }
-                router.paths[tab, default: NavigationPath()].append(AppDestination.jellyspace)
+                router.enterSpace()
             }
         } label: {
             // The original Liquid Glass logo (owner's choice): the mark in the theme's accent on glass.
@@ -377,6 +377,8 @@ struct PageHeader: View {
                 .environment(\.colorScheme, ThemeStore.current.native ? colorScheme : .dark)
                 // The tap shape sits outside the glass; otherwise the interactive glass takes the tap.
                 .frame(width: 44, height: 44).contentShape(Circle())
+                // JellySpace opens out of the star, wherever Home has scrolled it to.
+                .onGeometryChange(for: CGPoint.self) { let frame = $0.frame(in: .global); return CGPoint(x: frame.midX, y: frame.midY) } action: { router.star = $0 }
         }.buttonStyle(.plain)
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in heldForPick = true; presentPick() })
             .haptic(.impact(weight: .light), trigger: angle).accessibilityLabel("JellySpace").accessibilityHint("Press and hold for a random pick")
@@ -424,6 +426,7 @@ struct SearchField: View {
     /// On Liquid Glass (see-through, for a field floating over a page) instead of the theme's fill.
     var glass = false
     @State private var didAutoFocus = false
+    @State private var focusRetry: Task<Void, Never>?
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Gemini's blue, violet, rose and gold, round the border and back to blue.
@@ -437,7 +440,7 @@ struct SearchField: View {
             // iOS's own search bar in every theme (owner's request): the system magnifying glass, 17 pt
             // text, the round clear button, a capsule; each theme keeps its own fill.
             Image(systemName: "magnifyingglass").font(.app(size: 17, weight: .medium)).foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField(aiOn ? "Describe a movie or show…" : placeholder, text: $text).font(.app(size: 17)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search).focused($focused).onSubmit { focused = false; onSearch?() }.accessibilityLabel(aiOn ? "Search by description" : label)
+            TextField(aiOn ? "Describe a title" : placeholder, text: $text, prompt: Text(aiOn ? "Describe a title" : placeholder).foregroundColor(HomeStyle.secondary)).font(.app(size: 17)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search).focused($focused).onSubmit { focused = false; onSearch?() }.accessibilityLabel(aiOn ? "Search by description" : label)
             if let ai { aiPill(ai) }
             if !text.isEmpty {
                 Button { text = ""; focused = true } label: {
@@ -450,13 +453,19 @@ struct SearchField: View {
             // The assistant's glow while AI search is on, in every theme (owner's request).
             .overlay { if aiOn { geminiGlow.transition(.opacity) } }
             .animation(.smooth(duration: 0.3), value: aiOn)
-            .onDisappear { focused = false }
+            .onDisappear { focusRetry?.cancel(); focused = false }
             .onChange(of: focusRevision) { _, _ in
+                focusRetry?.cancel()
                 focused = true
-                // A re-tap that popped back to Search: the field may only just be on screen again.
-                Task { try? await Task.sleep(for: .milliseconds(400)); if !focused { focused = true } }
+                // When a re-tap also pops a detail page, focus may need to wait for the field.
+                // A deliberate scroll or dismissal must always win over that delayed request.
+                focusRetry = Task { @MainActor in
+                    do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                    if !focused { focused = true }
+                }
             }
-            .onChange(of: dismissRevision) { _, _ in focused = false }
+            .onChange(of: focused) { _, active in if !active { focusRetry?.cancel() } }
+            .onChange(of: dismissRevision) { _, _ in focusRetry?.cancel(); focused = false }
             .task { if autoFocus && !didAutoFocus { didAutoFocus = true; focused = true } }
     }
     /// "AI" in a small pill: grey when off, Gemini's gradient when on.
@@ -509,6 +518,7 @@ struct Artwork: View {
     let path: String?
     var title: String = ""
     var initialsOnly = true
+    var personPlaceholder = false
     /// Where a cropped image anchors: `.top` keeps portraits' faces in frame.
     var alignment: Alignment = .center
     var contentMode: ContentMode = .fill
@@ -517,6 +527,9 @@ struct Artwork: View {
     /// Episode stills: plain grey while loading (no coloured gradient flashing in before the
     /// picture), and `title` (the episode number) in grey when there is no still.
     var plainPlaceholder = false
+    /// Render the badge with its bitmap, or with a final named fallback after retries.
+    var posterScore: Double? = nil
+    var scoreCorner: Alignment = .topLeading
     @Environment(\.displayScale) private var displayScale
     private var theme: DiaryTheme { TilePrefs.shared.theme }
     @State private var loadedArtwork: PublicArtworkBitmap?
@@ -535,13 +548,16 @@ struct Artwork: View {
             // layers per tile composited on every frame of a scroll (eight per Canvas list card).
             if contentMode == .fit { Color.clear }
             else if bitmap == nil, plainPlaceholder { Color(uiColor: .secondarySystemFill) }
-            else if bitmap == nil, initialsOnly { LinearGradient(colors: [tint, theme.initialsBase], startPoint: .topLeading, endPoint: .bottomTrailing) }
+            else if bitmap == nil, initialsOnly || personPlaceholder {
+                LinearGradient(colors: [tint, theme.initialsBase], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .overlay(.black.opacity(0.52))
+            }
             else if bitmap == nil {
                 LinearGradient(colors: [Color(themed: "#243638"), Color(themed: "#17151e"), Color(themed: "#17151e")], startPoint: .topLeading, endPoint: .bottomTrailing)
                 RadialGradient(colors: [theme.placeholderGlow, .clear], center: UnitPoint(x: 0.8, y: 0.05), startRadius: 0, endRadius: max(proxy.size.width, proxy.size.height) * 0.7)
             }
             if let path, path.hasPrefix("asset:") || path.hasPrefix("/demo/") || path.hasPrefix("scene:"), let image = DemoArtwork.image(path) { Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode).frame(width: proxy.size.width, height: proxy.size.height, alignment: alignment).clipped() }
-            else if let image = fixtureImage(path) { Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode).frame(width: proxy.size.width, height: proxy.size.height, alignment: alignment).clipped() }
+            else if let image = Self.fixtureImage(path) { Image(uiImage: image).resizable().aspectRatio(contentMode: contentMode).frame(width: proxy.size.width, height: proxy.size.height, alignment: alignment).clipped() }
             else if let request {
                 // While loading, only the gradient shows: the named placeholder appears
                 // only after a load failed, so new cells no longer flash title text
@@ -553,8 +569,15 @@ struct Artwork: View {
                 } else if loadedRequest == request { placeholder(size: proxy.size) }
             } else { placeholder(size: proxy.size) }
           }.frame(width: proxy.size.width, height: proxy.size.height).clipped()
+            .accessibilityHidden(true)
+            .overlay(alignment: posterScore == nil ? scoreCorner : Studio.badgeCorner(scoreCorner)) {
+                if let posterScore, posterScore > 0,
+                   bitmap != nil || request == nil || loadedRequest == request || Self.fixtureImage(path) != nil {
+                    PosterScoreBadge(score: posterScore)
+                }
+            }
             .task(id: request) {
-                guard fixtureImage(path) == nil else { return }
+                guard Self.fixtureImage(path) == nil else { return }
                 guard let request else { loadedArtwork = nil; loadedRequest = nil; return }
                 if let saved = PublicArtworkCache.shared.cached(request) { loadedRequest = request; loadedArtwork = saved; return }
                 var bitmap = await PublicArtworkCache.shared.image(request)
@@ -571,13 +594,13 @@ struct Artwork: View {
                 // Downloaded just now: a short cross-fade from the placeholder, not a snap.
                 withAnimation(.easeOut(duration: 0.22)) { loadedRequest = request; loadedArtwork = bitmap }
             }
-        }.contentShape(Rectangle()).accessibilityHidden(true)
+        }.contentShape(Rectangle()).posterArtwork()
     }
     private var tint: Color {
         let values = ["#543173", "#514779", "#294959", "#345682", "#477062", "#73435f"]
         return Color(themed: values[title.unicodeScalars.reduce(0) { $0 + Int($1.value) } % values.count])
     }
-    private func fixtureImage(_ path: String?) -> UIImage? {
+    static func fixtureImage(_ path: String?) -> UIImage? {
         #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("--ui-testing"), let path, path.contains("image.tmdb.org/t/p/") else { return nil }
         return DemoArtwork.image(path.contains("backdrop") ? "/demo/frieren-hero-v2.jpg" : "asset:frieren")
@@ -588,6 +611,10 @@ struct Artwork: View {
     @ViewBuilder private func placeholder(size: CGSize) -> some View {
         if plainPlaceholder {
             Text(title).font(.app(size: min(24, max(14, min(size.width, size.height) * 0.3)), weight: .semibold)).foregroundStyle(HomeStyle.secondary)
+        } else if personPlaceholder {
+            Image(systemName: "person.fill")
+                .font(.system(size: max(14, min(size.width, size.height) * 0.36)))
+                .foregroundStyle(.white.opacity(0.85)).accessibilityHidden(true)
         } else if initialsOnly { initials }
         else {
             // Just the clapperboard: every card already shows the title beside or below its artwork.
@@ -595,7 +622,7 @@ struct Artwork: View {
                 .foregroundStyle(Color(themed: "#d2c4e4"))
         }
     }
-    private var initials: some View { Text(title.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased()).font(.app(size: 24, weight: .bold)).foregroundStyle(Color(themed: "#eee6fb99")) }
+    private var initials: some View { Text(title.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased()).font(.app(size: 24, weight: .bold)).foregroundStyle(.white.opacity(0.92)) }
 }
 
 struct RatingBadge: View {
@@ -604,7 +631,7 @@ struct RatingBadge: View {
     var source: String? = nil
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: "star.fill").font(.app(size: community ? 10 : 12))
+            Image(systemName: community ? "star.fill" : "person.fill").font(.app(size: community ? 10 : 12))
                 .foregroundStyle(Color(themed: community ? "#ffe030" : "#f4d06a"))
             // Your ratings are whole numbers ("8"); community scores keep their decimal ("7.3").
             Text(score, format: .number.precision(community ? .fractionLength(1) : .fractionLength(0...1))).frame(minHeight: community ? 17.25 : 18)
@@ -635,7 +662,7 @@ struct PosterCard: View {
                 .overlay(alignment: .bottomTrailing) { statusBadge }
                 .overlay(alignment: personalRating ? .topLeading : .bottomLeading) { availabilityBadges.padding(8) }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-            Text(title.name).font(.app(size: 15, weight: .semibold)).lineSpacing(2.3).foregroundStyle(Color(themed: "#f3f0f7")).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Text(title.name).font(.app(size: 15, weight: .semibold)).lineSpacing(2.3).foregroundStyle(Color(themed: "#f3f0f7")).shelfNameLines()
         }.contentShape(Rectangle()).accessibilityElement(children: .ignore).accessibilityLabel(title.name).accessibilityValue(accessibleDetails)
     }
     private var displayedScore: Double? { personalRating ? title.score : store.publicScore(title, source: ratingSource) }
@@ -685,16 +712,13 @@ struct CategoryPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The accent pill glides from one category to the next instead of jumping.
     @Namespace private var pill
-    /// The tapped category while its pill is still gliding. The cards change only once the pill
-    /// lands, so rebuilding them can't hold up the pill (it used to move a beat after the tap).
-    @State private var pending: LibraryCategory?
     var body: some View {
         if ThemeStore.current.native { native } else { classic }
     }
     /// Native: a segmented control on Liquid Glass. The categories share one glass track and the
     /// chosen one sits on a raised thumb that slides under the finger's choice (as iOS 26's own).
     private var native: some View {
-        let shown = pending ?? selection
+        let shown = selection
         return HStack(spacing: 0) {
             ForEach(LibraryCategory.allCases) { category in
                 let selected = shown == category
@@ -708,7 +732,8 @@ struct CategoryPicker: View {
                                 .contentTransition(.numericText())
                         }
                     }.font(.app(size: 13, weight: selected ? .semibold : .medium)).foregroundStyle(empty ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .label))
-                        .lineLimit(1).fixedSize().padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 36)
+                        .lineLimit(1).fixedSize().padding(.horizontal, 4)
+                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                         .background {
                             if selected {
                                 Capsule().fill(ThemePalette.adaptive(dark: 0.4, light: 1))
@@ -716,17 +741,16 @@ struct CategoryPicker: View {
                                     .matchedGeometryEffect(id: "category-pill", in: pill)
                             }
                         }
-                        .contentShape(Capsule())
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("category-" + category.rawValue.lowercased()).accessibilityAddTraits(selected ? .isSelected : [])
             }
         }.padding(3).frame(maxWidth: .infinity).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
             .padding(.horizontal, 16).padding(.vertical, 4)
             .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.22), value: selection)
             .haptic(.selection, trigger: shown)
-            .onChange(of: selection) { _, value in if pending == value { pending = nil } }
     }
     private var classic: some View {
-        let shown = pending ?? selection
+        let shown = selection
         return HStack(spacing: 6) {
             ForEach(LibraryCategory.allCases) { category in
                 let selected = shown == category
@@ -744,7 +768,7 @@ struct CategoryPicker: View {
                             if selected { Capsule().fill(theme.accent).matchedGeometryEffect(id: "category-pill", in: pill) }
                             else if counts != nil || pills { Capsule().fill(HomeStyle.round).overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline)) }
                         }
-                        .contentShape(Capsule())
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("category-" + category.rawValue.lowercased()).accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer(minLength: 0)
@@ -752,15 +776,11 @@ struct CategoryPicker: View {
             // A side swipe changes the selection directly; the pill follows it the same way.
             .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selection)
             .haptic(.selection, trigger: shown)
-            .onChange(of: selection) { _, value in if pending == value { pending = nil } }
     }
     private func choose(_ category: LibraryCategory) {
-        guard category != (pending ?? selection) else { return }
-        if reduceMotion { selection = category; return }
-        let glide: Animation = ThemeStore.current.native ? .spring(duration: 0.32, bounce: 0.22) : .snappy(duration: 0.22)
-        withAnimation(glide) { pending = category } completion: {
-            if pending == category { selection = category }
-        }
+        // The pill animates locally. A previous animation must never commit
+        // over a more recent tap or a horizontal swipe.
+        if selection != category { selection = category }
     }
 }
 
@@ -839,6 +859,7 @@ struct ProgressCard: View {
     @State private var showNotes = false
     @State private var waitedForProgress = false
     /// Progress worth showing: a card, and for a show its episode count.
+    @Namespace private var progressSource
     private var progressKnown: Bool { card.map { !title.isSeries || $0.progress.total > 0 } ?? false }
     @Environment(AppRouter.self) private var router
     var body: some View {
@@ -856,7 +877,7 @@ struct ProgressCard: View {
                                         .overlay { LinearGradient(stops: [.init(color: .black.opacity(0), location: 0.25), .init(color: .black.opacity(0.78), location: 1)], startPoint: .top, endPoint: .bottom) }
                                 }
                                 else if ThemeStore.current.native || studioGroupedRow { Color.clear }
-                                else { Rectangle().fill(theme.field) }
+                                else { Rectangle().fill(HomeStyle.card) }
                             }.frame(width: proxy.size.width, height: proxy.size.height).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel("Open " + title.name).accessibilityIdentifier("progress-cover-" + title.id)
                     }
@@ -866,28 +887,33 @@ struct ProgressCard: View {
                 .background { if ThemeStore.current.native && !compact && !hero && !studioGroupedRow { Color.clear.nativeCard(radius: cornerRadius) } }
                 .overlay(RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(.white.opacity(compact || studioGroupedRow || (ThemeStore.current.native && !hero) ? 0 : 0.17)))
         }.clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            // The card a title opened from it grows out of (CardTransition).
-            .background(CardSourceMarker())
+            .posterSource(progressSource)
             .task(id: store.cardRevision(title.id)) { await loadCard() }
             .haptic(.success, trigger: watchFeedback)
             .sheet(isPresented: $showNotes) { TitleNotesSheet(titleID: title.id) }
     }
     /// Home's Continue watching text over the page backdrop (owner's design): title, "S2 · E3 of 8",
     /// the bar with "38% complete" and the time left, then the same − / + controls as Glance.
-    /// A show with nothing watched in its current season: the design's "Start S2 · E1" state.
+    /// A season with an available first episode gets a labeled watch action.
     private var notStarted: Bool { title.isSeries && (card.map { $0.progress.watched == 0 && $0.next != nil } ?? false) }
+    private var watchHeading: String {
+        guard let card else { return "Up next" }
+        if card.progress.watched > 0 { return "Continue watching" }
+        if title.isSeries && !store.watchedEpisodeIDs(title.id).isEmpty { return "Next season" }
+        return "Start watching"
+    }
     private var compactContent: some View {
-        // Design spacing: label, 8, title, 6, "S2 · E4 of 12", then the bar row; the − / + sit on
+        // Design spacing: label, 8, title, 6, "S2 · E4 of 12", then the bar row; the watch controls sit on
         // the middle of the bar and its labels together.
         VStack(alignment: .leading, spacing: 0) {
             Spacer(minLength: 0)
             // A plain white label (the spaced lilac capitals were lost on bright art).
-            Text("Continue watching").font(.app(size: 13, weight: .semibold)).tracking(0.4).foregroundStyle(.white.opacity(0.9))
+            Text(watchHeading).font(.app(size: 13, weight: .semibold)).tracking(0.4).foregroundStyle(.white.opacity(0.9))
                 .frame(height: 16).padding(.bottom, 7)
-                .shadow(color: .black.opacity(0.5), radius: 6, y: 1).accessibilityLabel("Continue watching").accessibilityAddTraits(.isHeader)
+                .shadow(color: .black.opacity(0.5), radius: 6, y: 1).accessibilityAddTraits(.isHeader)
             Button { openTitle() } label: {
                 Text(title.name).font(.app(size: 26, weight: .bold)).tracking(-0.52).foregroundStyle(Color(themed: "#f5f5f7"))
-                    .lineLimit(3).multilineTextAlignment(.leading).shadow(color: .black.opacity(0.55), radius: 8, y: 2)
+                    .lineLimit(1).multilineTextAlignment(.leading).shadow(color: .black.opacity(0.55), radius: 8, y: 2)
             }.buttonStyle(.plain).accessibilityIdentifier("progress-title-" + title.id)
             // Its row fades in once progress is known, instead of one row flashing into the other:
             // an empty card ("E0 of 0", episodes not read yet) counts as not known (at most 2 s).
@@ -909,14 +935,23 @@ struct ProgressCard: View {
                     } else {
                         GeometryReader { proxy in RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.28)).overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 3).fill(.tint).frame(width: proxy.size.width * fraction) } }.frame(width: 186, height: 5)
                     }
-                    // Held to the bar's width: a long label ("Time unknown") shortens with … instead of
-                    // pushing the − / count / + over, which wrapped the count onto two lines.
-                    HStack(spacing: 12) {
-                        // Share and episode count come from the same card, so they always agree.
-                        Text(card == nil ? "Checking progress…" : "\(Int((fraction * 100).rounded()))% complete").layoutPriority(1)
-                        Spacer(minLength: 0)
-                        if let left = cardText?.timeLeft { Text(left).monospacedDigit() }
-                    }.font(.app(size: 13)).foregroundStyle(Color(themed: "#d8d4e6")).lineLimit(1).frame(width: 186)
+                    // Preserve the stepper and give long durations their own compact variant.
+                    let action = card == nil ? "Checking progress…" : title.isSeries && card?.next != nil
+                        ? "Mark E\(card?.next?.number ?? 0) watched" : "\(Int((fraction * 100).rounded()))% complete"
+                    let left = cardText?.timeLeft
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text(action).fontWeight(.semibold)
+                            if let left { Text("· " + left).monospacedDigit() }
+                        }.fixedSize()
+                        if let left {
+                            Text(action.replacingOccurrences(of: " watched", with: "") + " · " + left).fixedSize()
+                            Text(left).minimumScaleFactor(0.9)
+                        } else { Text(action).minimumScaleFactor(0.9) }
+                    }.font(.app(size: 13)).foregroundStyle(Color(themed: "#d8d4e6")).lineLimit(1)
+                        .frame(width: 186, alignment: .leading)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel([action, left].compactMap { $0 }.joined(separator: ", "))
                 }
                 Spacer(minLength: 0)
                 controls
@@ -924,7 +959,7 @@ struct ProgressCard: View {
         }
     }
     /// Nothing watched yet: "Season 2 · 12 episodes · about 4h 48m", then a 48 pt gradient
-    /// "Start S2 · E1" button and a 48 pt frosted + that adds the show to the Queue (design).
+    /// watch log button and a separate queue toggle. Neither button starts playback.
     private var startRow: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(startLine).font(.app(size: 13)).foregroundStyle(Color(themed: "#b4b3c2")).lineLimit(1).frame(height: 18).padding(.top, 6)
@@ -941,14 +976,14 @@ struct ProgressCard: View {
             HStack(spacing: 10) {
                 Button { Task { await markWatch() } } label: {
                     HStack(spacing: 8) {
-                        actionIcon(.mark, symbol: "play.fill", size: 13)
-                        Text(startLabel).font(.app(size: 15, weight: .bold))
+                        actionIcon(.mark, symbol: markable ? "plus" : "checkmark", size: 15)
+                        Text(startLabel).font(.app(size: 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.8)
                     }.foregroundStyle(WatchStyle.ink).frame(maxWidth: .infinity).frame(height: 48)
                         .background(WatchStyle.fill, in: Capsule())
                         .contentShape(Capsule())
                 }.buttonStyle(.springPress).disabled(!markable).starBurst(trigger: sparks).accessibilityLabel(startLabel + ", " + title.name)
                 Button { guard !cardBusy, !store.needsMutationRefresh else { return }; Task { await store.patchCard(title.id, values: ["queued": title.queued != true]) } } label: {
-                    Image(systemName: title.queued == true ? "checkmark" : "plus").font(.app(size: 18, weight: .semibold)).foregroundStyle(Color(themed: "#f5f5f7"))
+                    Image(systemName: title.queued == true ? "bookmark.fill" : "bookmark").font(.app(size: 18, weight: .semibold)).foregroundStyle(Color(themed: "#f5f5f7"))
                         .frame(width: 48, height: 48)
                         .background(Color(red: 120 / 255, green: 122 / 255, blue: 132 / 255).opacity(0.32), in: Circle())
                         .background(.ultraThinMaterial, in: Circle())
@@ -959,9 +994,9 @@ struct ProgressCard: View {
         }
     }
     private var startLabel: String {
-        guard let card, let next = card.next else { return "Start" }
+        guard let card, let next = card.next else { return "Mark watched" }
         let season = card.season.map { $0.number == 0 ? "Specials" : "S\($0.number)" }
-        return "Start " + ([season, "E\(next.number)"].compactMap { $0 }.joined(separator: " · "))
+        return "Mark " + [season, "E\(next.number)"].compactMap { $0 }.joined(separator: " · ") + " watched"
     }
     /// "Season 2 · 12 episodes · about 4h 48m".
     private var startLine: String {
@@ -971,12 +1006,15 @@ struct ProgressCard: View {
         let time = remaining.flatMap { $0 > 0 ? "about " + DiaryDate.duration($0) : nil }
         return [season, count, time].compactMap { $0 }.joined(separator: " · ")
     }
-    /// "S2 · E3 of 8" for shows, "Movie · 1h 54m" for movies.
+    /// "Next · S2 E3" for shows, "Movie · 1h 54m" for movies.
     private var homeLine: String {
         guard title.isSeries else { return (["Movie"] + [title.runtimeMinutes.map(DiaryDate.duration)].compactMap { $0 }).joined(separator: " · ") }
         guard let card else { return title.categoryName }
         let season = card.season.map { $0.number == 0 ? "Specials" : "S\($0.number)" }
-        return [season, "E\(card.progress.watched) of \(card.progress.total)"].compactMap { $0 }.joined(separator: " · ")
+        if let next = card.next {
+            return "Next · " + [season, "E\(next.number)"].compactMap { $0 }.joined(separator: " ")
+        }
+        return season ?? title.categoryName
     }
     /// Glance's card: the poster, then the same four lines on every card: the title; what's next
     /// and how much is left; the episode; the count, the bar and the round button. Poster and card
@@ -986,14 +1024,14 @@ struct ProgressCard: View {
             HStack(alignment: .top, spacing: 14) {
                 Button { openTitle() } label: {
                     Artwork(path: title.poster, title: title.name, initialsOnly: false)
-                        .frame(width: Self.posterWidth, height: Self.posterHeight).clipShape(RoundedRectangle(cornerRadius: 10))
+                        .frame(width: Self.posterWidth, height: Self.posterHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                 }.buttonStyle(.plain)
                 VStack(alignment: .leading, spacing: 0) {
                     titleButton(size: 16).padding(.trailing, 30)
-                    nextLine(primary: HomeStyle.ink, secondary: HomeStyle.secondary).padding(.top, 3)
+                    nextLine(primary: HomeStyle.ink, secondary: HomeStyle.ink.opacity(0.78)).padding(.top, 3)
                     detailLine.padding(.top, 1)
                     Spacer(minLength: 4)
-                    glanceRow(accent: theme.accent, track: Color.primary.opacity(0.14))
+                    glanceRow(track: Color.primary.opacity(0.14))
                 }.frame(maxWidth: .infinity, alignment: .topLeading).frame(height: Self.posterHeight)
                     .overlay(alignment: .topTrailing) { cardMenu.offset(x: 10, y: -10) }
             }.padding(12)
@@ -1026,7 +1064,7 @@ struct ProgressCard: View {
                             }
                     }.frame(height: 4)
                         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: fraction)
-                    Text(studioLeftText).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).monospacedDigit().lineLimit(1).fixedSize()
+                    Text(studioLeftText).font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.ink.opacity(0.78)).monospacedDigit().lineLimit(1).fixedSize()
                         .contentTransition(.numericText()).animation(reduceMotion ? nil : .snappy(duration: 0.25), value: card?.progress.watched)
                 }.accessibilityElement(children: .ignore).accessibilityLabel(progressSpoken)
                     .accessibilityIdentifier("watch-progress-" + title.id)
@@ -1055,8 +1093,8 @@ struct ProgressCard: View {
             // One line each, ending in … when long, so every card in a row is the same height.
             titleButton(size: 16, lines: 1).padding(.trailing, 30).padding(.top, 8)
                 .overlay(alignment: .topTrailing) { cardMenu.offset(x: 10, y: -4) }
-            nextLine(primary: HomeStyle.ink, secondary: HomeStyle.secondary).padding(.top, 3)
-            glanceRow(accent: theme.accent, track: Color.primary.opacity(0.14)).padding(.top, 8)
+            nextLine(primary: HomeStyle.ink, secondary: HomeStyle.ink.opacity(0.78)).padding(.top, 3)
+            glanceRow(track: Color.primary.opacity(0.14)).padding(.top, 8)
         }.padding(10)
     }
     /// The backdrop fills the card and fades to black on the right; the lines sit over it, light.
@@ -1076,20 +1114,20 @@ struct ProgressCard: View {
                     roundButton
                 }.frame(height: 36).padding(.top, 10)
             } else {
-                glanceRow(accent: ThemeStore.current.native ? .white : HomeStyle.chipText, track: Color.white.opacity(0.25), onArtwork: true).padding(.top, 10)
+                glanceRow(track: Color.white.opacity(0.25), onArtwork: true).padding(.top, 10)
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).frame(height: 178)
             .overlay(alignment: .topTrailing) { cardMenu.background(.black.opacity(0.35), in: Circle()).padding(8) }
             // On the artwork: light text in light mode too (Native).
             .environment(\.colorScheme, .dark)
     }
-    /// − last watched episode + for shows; one Log watch button for movies. The circles are
+    /// Undo and mark watched for shows; one Log watch button for movies. The circles are
     /// 36 pt, as in the owner's design, inside 44 pt tap targets.
     @ViewBuilder private var controls: some View {
         if compact && title.isSeries { homeStepper } else { cardControls }
     }
     /// Home's stepper, to the design: a 35 pt solid #3a3a40 −, "4 / 12" in 16 pt semibold, and a
-    /// 36 pt accent +, 10 pt apart. Tap areas reach 44 pt without moving the circles.
+    /// 36 pt accent checkmark, 10 pt apart. Tap areas reach 44 pt without moving the circles.
     private var homeStepper: some View {
         HStack(spacing: 10) {
             Button { Task { await removeWatch() } } label: {
@@ -1101,10 +1139,10 @@ struct ProgressCard: View {
                 .monospacedDigit().lineLimit(1).fixedSize().contentTransition(.numericText()).animation(reduceMotion ? nil : .snappy(duration: 0.2), value: card?.progress.watched)
                 .accessibilityIdentifier("watch-count-" + title.id)
             Button { Task { await markWatch() } } label: {
-                actionIcon(.mark, symbol: "plus", size: 17).fontWeight(.bold).foregroundStyle(WatchStyle.ink)
+                actionIcon(.mark, symbol: markable ? "plus" : "checkmark", size: 17).fontWeight(.bold).foregroundStyle(WatchStyle.ink)
                     .frame(width: 36, height: 36).background(WatchStyle.fill, in: Circle())
                     .contentShape(Rectangle().inset(by: -4))
-            }.buttonStyle(.plain).disabled(!markable).starBurst(trigger: sparks).accessibilityLabel("Mark next watch for \(title.name)")
+            }.buttonStyle(.plain).disabled(!markable).starBurst(trigger: sparks).accessibilityLabel(card?.next.map { "Mark episode \($0.number) watched for \(title.name)" } ?? "Mark next watch for \(title.name)")
         }.frame(height: 44)
     }
     private var cardControls: some View {
@@ -1114,10 +1152,10 @@ struct ProgressCard: View {
                     Button { Task { await removeWatch() } } label: { actionIcon(.remove, symbol: "minus", size: 16).frame(width: 36, height: 36).modifier(CardCircle(glass: hero || compact, tint: nil)).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(.plain).disabled(card != nil && card?.previous == nil).accessibilityLabel("Remove latest watch for \(title.name)")
                     // The last watched episode ("E5"); the subtitle carries "of 8".
                     Text(cardText?.counter ?? "–").font(.app(size: 15, weight: .semibold)).monospacedDigit().contentTransition(.numericText()).animation(reduceMotion ? nil : .snappy(duration: 0.2), value: card?.progress.watched).frame(minWidth: 24).accessibilityIdentifier("watch-count-" + title.id)
-                    Button { Task { await markWatch() } } label: { actionIcon(.mark, symbol: "plus", size: 17).foregroundStyle(WatchStyle.ink).frame(width: 36, height: 36).background(WatchStyle.fill, in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(.plain).disabled(!markable).starBurst(trigger: sparks).accessibilityLabel("Mark next watch for \(title.name)")
+                    Button { Task { await markWatch() } } label: { actionIcon(.mark, symbol: markable ? "plus" : "checkmark", size: 17).foregroundStyle(WatchStyle.ink).frame(width: 36, height: 36).background(WatchStyle.fill, in: Circle()).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(.plain).disabled(!markable).starBurst(trigger: sparks).accessibilityLabel((card?.next.map { "Mark episode \($0.number) watched" } ?? "Mark watched") + ", " + title.name)
                 } else {
                     Button { Task { await markWatch() } } label: {
-                        HStack(spacing: 8) { actionIcon(.mark, symbol: "checkmark", size: 17); Text(fraction > 0 ? "Watched" : "Log watch") }
+                        HStack(spacing: 8) { actionIcon(.mark, symbol: markable ? "plus" : "checkmark", size: 17); Text(fraction > 0 ? "Watched" : "Log watch") }
                             .font(.app(size: 13, weight: .semibold)).frame(height: 34).padding(.horizontal, 14)
                             .foregroundStyle(WatchStyle.ink).background(WatchStyle.fill, in: Capsule()).contentShape(Capsule())
                     }.buttonStyle(.springPress).disabled(!markable).starBurst(trigger: sparks).accessibilityLabel((fraction > 0 ? "Watched " : "Log watch for ") + title.name)
@@ -1126,8 +1164,8 @@ struct ProgressCard: View {
     }
     private var cardMenu: some View {
         Menu {
-            Button(title.favorite ? "Remove favorite" : "Favorite", systemImage: title.favorite ? "heart.slash" : "heart") { Task { await store.patchCard(title.id, values: ["favorite": !title.favorite]) } }
-            Button(title.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: "text.badge.plus") { Task { await store.patchCard(title.id, values: ["queued": title.queued != true]) } }
+            Button(title.favorite ? "Remove favourite" : "Favourite", systemImage: title.favorite ? "heart.slash" : "heart") { Task { await store.patchCard(title.id, values: ["favorite": !title.favorite]) } }
+            Button(title.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: title.queued == true ? "bookmark.fill" : "bookmark") { Task { await store.patchCard(title.id, values: ["queued": title.queued != true]) } }
             if title.isSeries, let season = card?.season?.number {
                 // Name the season: this completes only the card's season, never the whole show.
                 Button(season == 0 ? "Complete Specials" : "Complete Season \(season)", systemImage: "checkmark.circle") { Task { await store.completeCardSeason(title.id, season: season) } }
@@ -1155,7 +1193,8 @@ struct ProgressCard: View {
     /// What's next in bold, then what's left: "S1 E2 · 11 left (12h 39m)", "Season 1 done", "Movie · 1h 54m".
     private func nextLine(primary: Color, secondary: Color) -> some View {
         let parts = nextParts
-        return Text("\(Text(parts.lead).fontWeight(.semibold).foregroundStyle(primary))\(Text(parts.rest.map { " · " + $0 } ?? "").foregroundStyle(secondary))")
+        let lead = title.isSeries && card?.next != nil ? "Next · " + parts.lead : parts.lead
+        return Text("\(Text(lead).fontWeight(.semibold).foregroundStyle(primary))\(Text(parts.rest.map { " · " + $0 } ?? "").foregroundStyle(secondary))")
             .font(.app(size: 13)).monospacedDigit().lineLimit(1)
     }
     private var nextParts: (lead: String, rest: String?) {
@@ -1178,7 +1217,7 @@ struct ProgressCard: View {
     }
     /// The next episode: its name when spoilers aren't hidden, else "Episode 2 · 58m". A movie: its year and genre.
     private var detailLine: some View {
-        Text(detailText).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+        Text(detailText).font(.app(size: 13)).foregroundStyle(HomeStyle.ink.opacity(0.78)).lineLimit(1)
     }
     private var detailText: String {
         guard title.isSeries else {
@@ -1195,11 +1234,11 @@ struct ProgressCard: View {
         let runtime = (episode?.runtimeMinutes ?? title.runtimeMinutes).flatMap { $0 > 0 ? DiaryDate.duration($0) : nil }
         return (["Episode \(next.number)"] + [runtime].compactMap { $0 }).joined(separator: " · ")
     }
-    /// "1/12" in the accent, the bar, and the round button.
-    private func glanceRow(accent: Color, track: Color, onArtwork: Bool = false) -> some View {
+    /// High-contrast watch count, progress bar and watch button.
+    private func glanceRow(track: Color, onArtwork: Bool = false) -> some View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
-                Text(countText).font(.app(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(accent)
+                Text(countText).font(.app(size: 14, weight: .bold)).monospacedDigit().foregroundStyle(onArtwork ? Color.white : HomeStyle.ink)
                     .lineLimit(1).fixedSize().modifier(TextShadow(on: onArtwork))
                 GeometryReader { proxy in
                     Capsule().fill(track)
@@ -1221,22 +1260,27 @@ struct ProgressCard: View {
         let season = card.season.map { $0.number == 0 ? "Specials" : "Season \($0.number)" }
         return [season, "\(card.progress.watched) of \(card.progress.total) watched"].compactMap { $0 }.joined(separator: ", ")
     }
-    /// + marks the next episode, ▶ starts a show, ✓ (dimmed) when there's nothing left to mark.
+    /// A check logs a watch. Playback and queue actions use separate symbols.
     private var roundButton: some View {
-        let starting = title.isSeries && card.map { $0.progress.watched == 0 && $0.next != nil } == true
-        let symbol = !markable ? "checkmark" : starting ? "play.fill" : title.isSeries ? "plus" : "checkmark"
         let label: String = {
             guard title.isSeries else { return fraction > 0 ? "Watched" : "Log watch" }
             guard let next = card?.next else { return "Nothing left to mark" }
-            return (starting ? "Start" : "Mark") + " episode \(next.number)"
+            return "Mark episode \(next.number) watched"
         }()
         // The rows' buttons are tinted, so the Last watched card's is the one filled button on screen.
         let tinted = !hero && !compact
         let accent = Studio.accent
         return Button { Task { await markWatch() } } label: {
-            actionIcon(.mark, symbol: symbol, size: starting ? 12 : 15).fontWeight(.bold)
-                .foregroundStyle(tinted ? AnyShapeStyle(accent) : AnyShapeStyle(WatchStyle.ink)).frame(width: 36, height: 36)
-                .background { if tinted { Circle().fill(accent.opacity(0.18)) } else { Circle().fill(WatchStyle.fill) } }
+            HStack(spacing: 4) {
+                actionIcon(.mark, symbol: markable ? "plus" : "checkmark", size: 15).fontWeight(.bold)
+                if title.isSeries, let next = card?.next {
+                    Text("E\(next.number)").font(.app(size: 13, weight: .semibold))
+                }
+            }
+                .foregroundStyle(tinted ? AnyShapeStyle(Studio.actionText) : AnyShapeStyle(WatchStyle.ink))
+                .fixedSize().padding(.horizontal, title.isSeries && card?.next != nil ? 9 : 0)
+                .frame(minWidth: hero && card?.next != nil ? 76 : 36, minHeight: 36)
+                .background { if tinted { Capsule().fill(accent.opacity(0.18)) } else { Capsule().fill(WatchStyle.fill) } }
                 .contentShape(Rectangle().inset(by: -4))
         }.buttonStyle(.springPress).disabled(!markable).opacity(markable ? 1 : 0.45).starBurst(trigger: sparks)
             .accessibilityLabel(label + ", " + title.name)
@@ -1249,7 +1293,7 @@ struct ProgressCard: View {
         return .series(season: card.season?.number, watched: card.progress.watched, total: card.progress.total,
                        next: card.next?.number, remainingMinutes: remaining)
     }
-    private var cornerRadius: CGFloat { hero ? 20 : compact ? 12 : 14 }
+    private var cornerRadius: CGFloat { hero ? 20 : compact ? 12 : Studio.corner(14) }
     private var scrim: LinearGradient {
         hero
             ? LinearGradient(stops: [.init(color: .black.opacity(0), location: 0), .init(color: .black.opacity(0.2), location: 0.3),
@@ -1302,8 +1346,7 @@ struct ProgressCard: View {
     private func openTitle() {
         guard Date.now >= suppressNavigationUntil else { return }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        // As a card from this card (Glance's tab keeps the slide: openFromPoster).
-        router.openFromPoster(title.id)
+        router.openFromPoster(title.id, source: progressSource)
     }
     private func markWatch() async {
         guard canMark else { return }
@@ -1317,4 +1360,8 @@ struct ProgressCard: View {
         await store.removeLatest(title, expected: card?.previous); await loadCard()
         if let previous, let current = card?.progress.watched, current < previous { watchFeedback += 1 }
     }
+}
+
+extension DiaryTheme {
+    var switchTint: Color { self == .native ? Color(uiColor: .systemGreen) : accent }
 }

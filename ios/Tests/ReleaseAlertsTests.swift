@@ -27,4 +27,33 @@ import TwilDiaryCore
         XCTAssertNil(ReleaseAlerts.showFound(["status": "Ended"]).day)
         XCTAssertEqual(ReleaseAlerts.days(from: "2026-11-20", to: "2027-01-20"), 61)
     }
+
+    private func show(_ status: String) -> MediaTitle {
+        .imported(id: "tv:1", name: "Severance", series: true, year: 2022, tmdbId: 1, status: status, score: nil, createdAt: "2026-12-01T00:00:00.000Z")
+    }
+    /// Until every title has been asked once, dates known all along are noted, not told.
+    func testAFirstRoundTellsNothingAndLaterOnesOnlyNewDates() {
+        let releases = (1...7).map {
+            ReleaseAlerts.Release(id: "release|\($0)", titleId: "\($0)", day: $0 == 1 ? "2026-12-23" : "2027-01-0\($0)", heading: "", body: "", heads: "", alertOnDay: true)
+        }
+        XCTAssertTrue(ReleaseAlerts.headsUps(releases, seen: [], quiet: true, today: "2026-12-23").isEmpty)
+        XCTAssertEqual(ReleaseAlerts.headsUps(releases, seen: ["release|2"], quiet: false, today: "2026-12-23").map(\.titleId), ["3", "4", "5", "6", "7"],
+                       "today's has its own alert, and one told of isn't told again")
+        XCTAssertEqual(ReleaseAlerts.headsUps(releases, seen: [], quiet: false, today: "2026-12-23").count, 5)
+    }
+    func testANewSeasonSaysWhatItIsToYou() throws {
+        let found = ReleaseAlerts.Found(day: "2027-03-14", season: 3, kind: "premiere", fetchedAt: .now)
+        func body(_ status: String) throws -> String { try XCTUnwrap(ReleaseAlerts.release(for: show(status), found, today: "2026-12-23", episodeAlerts: true)).body }
+        XCTAssertEqual(try body("completed"), "A show you finished is back.")
+        XCTAssertEqual(try body("planned"), "A new season starts today.")
+        XCTAssertEqual(try body("paused"), "A new season starts today.")
+    }
+    /// With new-episode alerts off, nothing else says it on the day.
+    func testAWatchedShowsDayAlertComesWhenEpisodeAlertsAreOff() throws {
+        for kind in ["premiere", "return"] {
+            let found = ReleaseAlerts.Found(day: "2027-03-14", season: 3, kind: kind, fetchedAt: .now)
+            XCTAssertFalse(try XCTUnwrap(ReleaseAlerts.release(for: show("watching"), found, today: "2026-12-23", episodeAlerts: true)).alertOnDay)
+            XCTAssertTrue(try XCTUnwrap(ReleaseAlerts.release(for: show("watching"), found, today: "2026-12-23", episodeAlerts: false)).alertOnDay)
+        }
+    }
 }

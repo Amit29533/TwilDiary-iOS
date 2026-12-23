@@ -35,7 +35,7 @@ The initial copy inside `.local` was incompatible with Vite's filesystem deny ru
 
 The 14 main local screens were also rendered at widths 320, 393 and 1280 px (42 visits). The only document-width overflow was mismatch review at 320 px; it was fixed and rechecked. Explore and cast layouts were separately exercised on narrow viewports. All six themes were checked at 320 px. Viewport testing uses desktop Chromium, not an iPhone emulator.
 
-Evidence: `screenshots/release-audit-stats.png` shows the final Year controls, chart and floating glass navigation using disposable history. The ignored `.local/audit-responsive-results.json` retains the initial measurement matrix, including the mismatch overflow before its fix.
+Evidence: `screenshots/release-audit-stats.jpg` shows the final Year controls, chart and floating glass navigation using disposable history. The ignored `.local/audit-responsive-results.json` retains the initial measurement matrix, including the mismatch overflow before its fix.
 
 ## Automated and live verification
 

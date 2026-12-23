@@ -103,23 +103,66 @@ struct SimklQueue: Codable, Equatable, Sendable {
     /// job that may go now and the later jobs of the same kind, up to 50 titles and 100 changes. A
     /// title's changes stay in order: once one of its jobs can't come along (another kind, or still
     /// waiting), its later jobs wait too, without holding up other titles.
-    func batch(now: Date) -> [SimklJob] {
+    func batch(now: Date, only: String? = nil) -> [SimklJob] {
+        if let only {
+            guard let job = jobs.first(where: { $0.id == only }),
+                  jobs.first(where: { $0.titleKey == job.titleKey })?.id == only,
+                  (job.notBefore ?? .distantPast) <= now else { return [] }
+            return [job]
+        }
         var held = Set<String>(), titles = Set<String>(), batch: [SimklJob] = []
         for job in jobs {
             if held.contains(job.titleKey) { continue }
             let due = job.notBefore.map { $0 <= now } ?? true
-            let fits = batch.isEmpty || (job.kind == batch[0].kind && batch.count < 100 && (titles.contains(job.titleKey) || titles.count < 50))
+            // One that keeps failing goes on its own, so it can't take the others down with it.
+            let fits = batch.isEmpty || (job.kind == batch[0].kind && batch.count < 100 && (titles.contains(job.titleKey) || titles.count < 50)
+                && job.attempts < Self.aloneAfter && batch[0].attempts < Self.aloneAfter)
             guard due, fits else { held.insert(job.titleKey); continue }
             batch.append(job); titles.insert(job.titleKey)
         }
         return batch
     }
-    /// When the first waiting job may go.
-    var nextWake: Date? { jobs.compactMap(\.notBefore).min() }
+    private static let aloneAfter = 3
+    /// Each title's first job. Its later ones wait for that, so their own times don't count (they
+    /// woke the queue every second with nothing to send).
+    private var firsts: [SimklJob] {
+        var titles = Set<String>()
+        return jobs.filter { titles.insert($0.titleKey).inserted }
+    }
+    /// The earliest wait set on a job.
+    var nextWake: Date? { firsts.compactMap(\.notBefore).min() }
+    /// When the first job may go: `now` when one can already.
+    func nextWake(after now: Date) -> Date? { firsts.map { max(now, $0.notBefore ?? now) }.min() }
     /// A title's waiting whole-title removal goes now (the trash sweep found the title still on Simkl).
     mutating func hurry(_ titleKey: String) {
         for index in jobs.indices where jobs[index].titleKey == titleKey && jobs[index].wholeTitle == true { jobs[index].notBefore = nil }
     }
+}
+
+/// When nothing at all goes to Simkl for a while: Simkl asked for a pause (it counts requests per
+/// account), or it didn't answer. Kept across launches.
+struct SimklPause: Codable, Equatable, Sendable {
+    private(set) var until: Date?
+    /// Simkl gave the time itself, so nothing goes sooner, by hand either.
+    private(set) var asked = false
+    private(set) var misses = 0
+
+    func blocks(_ now: Date) -> Bool { until.map { $0 > now } ?? false }
+    mutating func busy(_ seconds: TimeInterval, now: Date) {
+        let next = now.addingTimeInterval(max(1, seconds))
+        until = asked ? max(until ?? next, next) : next
+        asked = true
+    }
+    /// No answer: half a minute, doubling to a quarter of an hour.
+    mutating func unanswered(now: Date) {
+        misses += 1
+        guard !(asked && blocks(now)) else { return }
+        until = now.addingTimeInterval(min(30 * pow(2, Double(min(misses, 10) - 1)), 900))
+        asked = false
+    }
+    mutating func answered() { self = SimklPause() }
+    /// The app was opened, the connection came back, or you asked: only Simkl's own time stands.
+    mutating func lift() { if !asked { until = nil } }
 }
 
 /// Copies what you do in TwilDiary to Simkl when "Also save my activity to Simkl" is on.
@@ -156,11 +199,16 @@ struct SimklQueue: Codable, Equatable, Sendable {
     /// For TMDB's ids (your TMDB key); set by each edit and on opening the app.
     @ObservationIgnored private weak var store: DiaryStore?
     @ObservationIgnored private var wake: Task<Void, Never>?
+    private(set) var pause: SimklPause
+    /// The time, which tests set.
+    @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored var session: URLSession = .shared
 
     struct SimklMatchRecord: Codable, Equatable, Sendable { let match: SimklAPI.Match?; let at: Date }
 
-    init() {
+    init(clock: @escaping () -> Date = { .now }) {
+        self.clock = clock
+        pause = SimklStorage.load(SimklPause.self, "pause.json") ?? SimklPause()
         queue = SimklStorage.load(SimklQueue.self, "queue.json") ?? SimklQueue()
         notKept = SimklStorage.load([SimklNotKept].self, "not-kept.json") ?? []
         filedDifferently = SimklStorage.load([SimklNotKept].self, "filed.json") ?? []
@@ -258,17 +306,36 @@ struct SimklQueue: Codable, Equatable, Sendable {
     // MARK: Sending
 
     /// Sends what's waiting, one request at a time (Simkl takes one write per account at a time).
-    func resume(store: DiaryStore? = nil) async {
+    func retryOne(_ id: String, store: DiaryStore) async {
+        guard !sending, !store.isPreview, SimklAccount.shared.canSend else { return }
+        if let item = notKept.first(where: { $0.id == id }), let job = item.job {
+            guard !queue.jobs.contains(where: { $0.titleKey == job.titleKey }) else { return }
+            let restored = Self.restarting(job)
+            queue.add(restored)
+            save()
+            notKept.removeAll { $0.id == id }
+            SimklStorage.save(notKept, "not-kept.json")
+            await resume(store: store, only: restored.id)
+        } else {
+            await resume(store: store, only: id)
+        }
+    }
+
+    /// `fresh`: the app was opened, the connection came back, or you asked, so a wait TwilDiary set
+    /// itself is over.
+    func resume(store: DiaryStore? = nil, only: String? = nil, fresh: Bool = false) async {
         if let store, !store.isPreview { self.store = store; SimklAccount.shared.adopt(store) }
         guard !sending, SimklAccount.shared.canSend, !queue.jobs.isEmpty else { return }
+        if fresh || only != nil { setPause { $0.lift() } }
+        guard !pause.blocks(clock()) else { scheduleWake(); return }
         sending = true
         defer { sending = false; scheduleWake() }
         // The same Live Activity as the other services' sends ("Simkl · 5 of 40").
         var total = queue.jobs.count, done = 0
         let live = BackgroundSyncCoordinator.shared
         while true {
-            let batch = queue.batch(now: .now)
-            guard !batch.isEmpty, SimklAccount.shared.canSend else { return }
+            let batch = queue.batch(now: clock(), only: only)
+            guard !batch.isEmpty, SimklAccount.shared.canSend, !Task.isCancelled else { return }
             guard let token = await SimklAccount.shared.token(session: session) else { SimklAccount.shared.signInLapsed(); return }
             if done == 0 { live.updateForProviderBatch(provider: .simkl, completed: 0, total: total) }
             let before = queue.jobs.count
@@ -276,6 +343,7 @@ struct SimklQueue: Codable, Equatable, Sendable {
             // off the queue as "not tried" and dropped its own unwatch, then the request still put the
             // watch on Simkl, leaving it watched there with nothing left to send.
             let goingOut = Set(batch.map(\.id))
+            guard goingOut.isSubset(of: Set(queue.jobs.map(\.id))), SimklAccount.shared.canSend else { return }
             for index in queue.jobs.indices where goingOut.contains(queue.jobs[index].id) { queue.jobs[index].reserved = true }
             save()
             let carryOn = await send(batch, api: SimklAPI(token: token, session: session))
@@ -284,7 +352,7 @@ struct SimklQueue: Codable, Equatable, Sendable {
             total = max(total, done + queue.jobs.count)
             live.updateForProviderBatch(provider: .simkl, completed: min(done, total), total: total,
                                         phase: queue.jobs.isEmpty ? .completed : carryOn ? .flushingOutbox : .paused)
-            guard carryOn else { return }
+            guard carryOn, !Task.isCancelled, only == nil || queue.jobs.contains(where: { $0.id == only }) else { return }
             try? await Task.sleep(for: .milliseconds(800))
         }
     }
@@ -325,10 +393,16 @@ struct SimklQueue: Codable, Equatable, Sendable {
             }
             let groups = SimklBody.groups(batch, simkl: { SimklBody.pin($0, found[$0.titleKey] ?? nil) }, external: { ids[$0.titleKey] ?? nil })
             let reply = try await api.post(SimklBody.path(first.kind), body: SimklBody.body(groups))
+            setPause { $0.answered() }
             var missing = SimklBody.notFound(reply, groups: groups)
             if first.kind == .watch { missing.formUnion(try await readBack(reply, groups: groups, missing: missing, api: api)) }
             lastProblem = nil
-            remove(batch.filter { !missing.contains($0.id) })
+            let accepted = batch.filter { !missing.contains($0.id) }
+            let conflicts = Set(filedDifferently.compactMap { $0.job?.id })
+            for job in accepted where !conflicts.contains(job.id) && queue.jobs.contains(where: { $0.id == job.id }) {
+                SyncActivity.shared.completed("Simkl", job.label, job.kind.rawValue.capitalized)
+            }
+            remove(accepted)
             let refused = batch.filter { missing.contains($0.id) }
             if !refused.isEmpty {
                 let note = SimklBody.missingPart(reply)
@@ -346,18 +420,30 @@ struct SimklQueue: Codable, Equatable, Sendable {
                 lastProblem = "Simkl signed TwilDiary out. Sign in again to send what’s waiting."
                 return false
             case .busy(let seconds):
-                delay(batch, by: seconds, counting: false,
-                      problem: seconds > 600 ? "Simkl’s daily request limit for your account is used up; what’s waiting goes after it resets." : nil)
+                // Simkl's limit is the account's, so everything waits, not only these.
+                setPause { $0.busy(seconds, now: clock()) }
+                lastProblem = seconds > 600 ? "Simkl’s daily request limit for your account is used up; what’s waiting goes after it resets." : nil
                 return false
             case .unavailable(let message):
-                delay(batch, by: nil, counting: true, problem: message)
+                setPause { $0.unanswered(now: clock()) }
+                delay(batch, problem: message)
+                return false
+            case .unreached(let message):
+                // Offline isn't the edit's fault: it isn't counted, or a day without a signal gave it up.
+                setPause { $0.unanswered(now: clock()) }
+                lastProblem = message
                 return false
             case .refused(let status, let message):
+                setPause { $0.answered() }
                 finish(batch, reason: "Simkl refused it (HTTP \(status)): " + String(message.prefix(120)))
                 return true
             }
+        } catch is CancellationError {
+            // The app was put away: they go when it's back.
+            return false
         } catch {
-            delay(batch, by: nil, counting: true, problem: FriendlyError.message(error))
+            setPause { $0.unanswered(now: clock()) }
+            delay(batch, problem: FriendlyError.message(error))
             return false
         }
     }
@@ -1026,7 +1112,6 @@ struct SimklQueue: Codable, Equatable, Sendable {
         let keys = Set(jobs.map(Self.changeKey))
         notKept.removeAll { $0.job.map(Self.changeKey).map(keys.contains) == true }
         notKept.insert(contentsOf: jobs.map { SimklNotKept(label: Self.notKeptLabel($0), reason: reason, at: .now, reply: reply, job: $0) }, at: 0)
-        if notKept.count > 100 { notKept = Array(notKept.prefix(100)) }
         SimklStorage.save(notKept, "not-kept.json")
     }
     /// One change, in the diary's numbering ("rate|movie:760161", "watch|show:46004:1:11"): the
@@ -1046,26 +1131,43 @@ struct SimklQueue: Codable, Equatable, Sendable {
         case .list: job.label + " · List"
         }
     }
-    /// Tried again later: Simkl's wait, or longer after each failure; given up after 10 tries.
-    private func delay(_ jobs: [SimklJob], by seconds: TimeInterval?, counting: Bool, problem: String?) {
+    /// Tried again later, longer after each failure; given up after 10 tries.
+    private func delay(_ jobs: [SimklJob], problem: String) {
         lastProblem = problem
         for job in jobs {
             guard let index = queue.jobs.firstIndex(where: { $0.id == job.id }) else { continue }
-            if counting { queue.jobs[index].attempts += 1; queue.jobs[index].lastError = problem }
+            queue.jobs[index].attempts += 1; queue.jobs[index].lastError = problem
             let attempts = queue.jobs[index].attempts
-            if attempts >= 10 { finish([queue.jobs[index]], reason: "Gave up after 10 tries: " + (problem ?? "no answer")); continue }
-            queue.jobs[index].notBefore = Date().addingTimeInterval(seconds ?? min(30 * pow(2, Double(max(0, attempts - 1))), 6 * 3_600))
+            if attempts >= 10 { finish([queue.jobs[index]], reason: "Gave up after 10 tries: " + problem); continue }
+            queue.jobs[index].notBefore = clock().addingTimeInterval(min(30 * pow(2, Double(max(0, attempts - 1))), 6 * 3_600))
         }
     }
+    private func setPause(_ change: (inout SimklPause) -> Void) {
+        var next = pause; change(&next)
+        guard next != pause else { return }
+        pause = next
+        SimklStorage.save(pause, "pause.json")
+    }
+    /// When something may go next: now, or once a pause or its own wait is over. Nil: nothing waits.
+    var nextTry: Date? {
+        let now = clock()
+        return queue.nextWake(after: now).map { max($0, pause.until ?? now) }
+    }
+    /// When this one may go, if not yet.
+    func waits(_ job: SimklJob) -> Date? {
+        [job.notBefore, pause.until].compactMap { $0 }.max().flatMap { $0 > clock() ? $0 : nil }
+    }
+    /// How long to sleep before looking again. A long wait is taken in quarter-hours, so a changed
+    /// clock or a woken iPhone doesn't leave the queue asleep past its time.
+    nonisolated static func nap(until next: Date, now: Date) -> TimeInterval { min(max(2, next.timeIntervalSince(now)), 900) }
     private func scheduleWake() {
         wake?.cancel()
-        guard let next = queue.nextWake, SimklAccount.shared.canSend else { return }
-        let wait = max(1, next.timeIntervalSinceNow)
-        guard wait < 15 * 60 else { return }
+        guard let next = nextTry, SimklAccount.shared.canSend else { return }
+        let nap = Self.nap(until: next, now: clock())
         wake = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled else { return }
-            await self?.resume()
+            try? await Task.sleep(for: .seconds(nap))
+            guard !Task.isCancelled, let self else { return }
+            if let next = self.nextTry, next > self.clock() { self.scheduleWake() } else { await self.resume() }
         }
     }
     private func save() {
@@ -1097,7 +1199,7 @@ struct SimklQueue: Codable, Equatable, Sendable {
         if !SimklAccount.shared.signedIn { return (count + " · paused: sign in to Simkl again to send", true) }
         if !SimklAccount.shared.saving { return (count + " · paused: turn on “Also save my activity to Simkl” to send", true) }
         if sending { return ("Sending · " + count, false) }
-        if let wake = queue.nextWake, wake.timeIntervalSinceNow > 60 {
+        if let wake = nextTry, wake.timeIntervalSinceNow > 60 {
             let time = wake.diaryTime()
             let quota = ProviderQuota.daily(host: SimklAPI.quotaHost)
             let limit = SimklUsage.today().limitReachedAt != nil || (quota.map { $0.used >= $0.limit } ?? false)
@@ -1108,29 +1210,34 @@ struct SimklQueue: Codable, Equatable, Sendable {
     func sendNow() async {
         for index in queue.jobs.indices { queue.jobs[index].notBefore = nil }
         save()
-        await resume()
+        await resume(fresh: true)
     }
     func clearNotKept() { notKept = []; SimklStorage.save(notKept, "not-kept.json") }
     func clearFiledDifferently() { filedDifferently = []; SimklStorage.save(filedDifferently, "filed.json") }
     /// Sends what Simkl didn't take once more, as the diary had it (after an update that finds
     /// more on Simkl).
+    private static func restarting(_ original: SimklJob) -> SimklJob {
+        var job = original
+        if let season = job.diarySeason { job.season = season; job.number = job.diaryNumber }
+        job.id = UUID().uuidString; job.attempts = 0; job.lastError = nil; job.notBefore = nil
+        job.placedByDate = false; job.ownNumbering = false; job.diarySeason = nil; job.diaryNumber = nil; job.entry = nil; job.datesChecked = nil; job.entryIDs = nil
+        job.tvdbEpisode = nil; job.tvdbEpisodeTried = nil
+        return job
+    }
     func retryNotKept() async {
         for item in notKept.reversed() {
-            guard var job = item.job else { continue }
-            if let season = job.diarySeason { job.season = season; job.number = job.diaryNumber }
-            job.id = UUID().uuidString; job.attempts = 0; job.lastError = nil; job.notBefore = nil
-            job.placedByDate = false; job.ownNumbering = false; job.diarySeason = nil; job.diaryNumber = nil; job.entry = nil; job.datesChecked = nil; job.entryIDs = nil
-            job.tvdbEpisode = nil; job.tvdbEpisodeTried = nil
-            queue.add(job)
+            guard let job = item.job else { continue }
+            queue.add(Self.restarting(job))
         }
         notKept.removeAll { $0.job != nil }
         SimklStorage.save(notKept, "not-kept.json")
         save()
-        await resume()
+        await resume(fresh: true)
     }
     /// Forgets everything (the add-on is being removed).
     func forget() {
         wake?.cancel()
+        pause = SimklPause()
         queue = SimklQueue(); notKept = []; filedDifferently = []; matches = [:]; lookups = Lookups(); external = [:]; placements = [:]; lastProblem = nil
     }
 }

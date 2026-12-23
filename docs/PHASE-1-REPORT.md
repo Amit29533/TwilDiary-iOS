@@ -39,9 +39,9 @@ The six routes are Glance, Library, Frieren title detail, Files, Activity and Mo
 
 ## Screenshots
 
-![Phone Glance](screenshots/glance-phone.png)
+![Phone Glance](screenshots/glance-phone.jpg)
 
-![Desktop Glance](screenshots/glance-desktop.png)
+![Desktop Glance](screenshots/glance-desktop.jpg)
 
 ## Scope still outstanding
 

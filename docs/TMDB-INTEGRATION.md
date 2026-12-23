@@ -30,7 +30,7 @@ Two DNS-returned TMDB CDN addresses on this PC reset TLS connections during inve
 - Built client/server output was scanned privately against the configured token: **zero credential matches**. Production server output contains neither the development owner identity nor Node TMDB networking/setup code.
 - Browser checks use the actual live provider: Wednesday is recognized as an existing library entry; IMDb `tt5290382` resolves to MINDHUNTER; reviewing the result does not add it. Wednesday opens with stored season summaries and eight spoiler-hidden Season 1 episodes. Phone geometry is checked at 320/390/430px and desktop; this is Chromium viewport evidence, not physical iPhone Safari certification.
 - A transient live metadata failure displayed the Retry action and recovered to the complete review. Provider availability can still affect uncached searches; no instant network-response guarantee is made.
-- Live review proof: `screenshots/tmdb-review-phone.png`.
+- Live review proof: `screenshots/tmdb-review-phone.jpg`.
 
 ## Remaining work
 

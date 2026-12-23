@@ -9,11 +9,12 @@ No sibling checkout is required to build either the iOS client or backend.
 ## Current development and builds
 
 - `build/all-latest`: current development, merged into `main` by pull request.
-- iPhone builds run on Namespace. A `namespace-ipa-<short sha>` tag builds the unsigned IPA and runs
-  the core package tests ([ios-namespace-ipa.yml](.github/workflows/ios-namespace-ipa.yml)); a
-  `namespace-check-<short sha>` tag runs the app's unit and UI checks
-  ([ios-namespace-checks.yml](.github/workflows/ios-namespace-checks.yml)). Each run keeps its IPA
-  and SHA256 as artifacts.
+- Namespace builds an unsigned IPA for phone testing on a `namespace-ipa-<short sha>` tag.
+  The [IPA workflow](.github/workflows/ios-namespace-ipa.yml) saves the commit, resolved
+  Swift packages, toolchain and IPA checksum. Run it manually for a release candidate.
+  Manual runs require core and simulator unit tests and include the unit test result.
+- A `namespace-check-<short sha>` tag runs the [app and UI checks](.github/workflows/ios-namespace-checks.yml).
+  Verify that the evidence matches the candidate commit before distributing it.
 - History: the Codemagic native62–native64 candidates and earlier phone feedback are in
   [PROGRESS.md](PROGRESS.md) and [ROADMAP.md](ROADMAP.md). Both repositories' histories are
   preserved; the old root-level Swift project is reachable from the
@@ -59,10 +60,14 @@ fixture-backed tests and must never be committed. See
 `wrangler.production.jsonc` and `workers/trakt-incoming/wrangler.production.jsonc`
 identify the **existing** hosted D1/Workers. The consolidation creates no database,
 clones no hosted data, changes no Access policy, deploys nothing and copies no
-credentials. All migration SQL and metadata are present through 0027. Which of them
+credentials. The [migration journal](drizzle/meta/_journal.json) covers 0000 through 0027. Which of them
 hosted D1 has applied is checked there, not assumed from this list; follow
 [the rollout runbook](ios/docs/BACKEND-ROLLOUT.md). Keep this project on Free and
 verify actual account usage; local test results do not certify production costs.
+
+The phone extras API now requires the revision returned by the last read, including
+an explicit null for a new row. Update the iPhone client before enforcing this API
+change on the server. Older clients will receive a conflict instead of overwriting data.
 
 ## Pipelines and repository cutover
 
@@ -73,7 +78,7 @@ verify actual account usage; local test results do not certify production costs.
 - `ios.yml`: independent macOS verification, triggered on `ios-native` or manually
   on a fully Codemagic-qualified SHA. Official checks must belong to this repository;
   historical checks from the original repository cannot qualify a new commit.
-- No CI workflow deploys Cloudflare, signs an app or uses hosted diary credentials.
+- The Namespace candidate is for private testing. Packaging applies an ad hoc signature.
 
 The import commit uses `[skip ci]` to preserve the requested next-build hold.
 The latest development is not automatically promoted to `ios-native`.

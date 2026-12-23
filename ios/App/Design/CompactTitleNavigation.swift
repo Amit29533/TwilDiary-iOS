@@ -31,7 +31,7 @@ struct CompactTitleNavigation: View {
             Text(name).font(.app(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.tail)
         }.frame(height: 28)
             .frame(maxWidth: pageWidth > 0 ? max(120, pageWidth - 160) : nil)
-            .opacity(Double(progress))
+            .opacity(CompactHeaderTransition.toolbarOpacity(progress))
             .offset(y: reduceMotion ? 0 : (1 - progress) * 6)
             .accessibilityElement(children: .ignore).accessibilityLabel(name).accessibilityIdentifier("compact-title-navigation")
             .accessibilityHidden(progress < 0.5)
@@ -44,16 +44,30 @@ struct ScrollLinkedBarTitle: View {
     let resting: String
     let scrolled: String
     let state: CompactHeaderState
+    /// The page's width. The title keeps clear of the bar's buttons, and its room is there from the
+    /// start: the bar measures it once.
+    let pageWidth: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let progress = state.progress
         ZStack {
+            Color.clear.frame(width: max(120, pageWidth - 160), height: 28)
             Text(resting).opacity(Double(1 - progress)).offset(y: reduceMotion ? 0 : -progress * 6)
                 .accessibilityHidden(progress >= 0.5)
-            Text(scrolled).opacity(Double(progress)).offset(y: reduceMotion ? 0 : (1 - progress) * 6)
-                .accessibilityHidden(progress < 0.5)
+            // Only once the heading reaches the bar: a bar doesn't honour accessibilityHidden, so the
+            // invisible title was still there as a second heading.
+            if progress > 0 {
+                Text(scrolled).opacity(Double(progress)).offset(y: reduceMotion ? 0 : (1 - progress) * 6)
+                    .accessibilityIdentifier("bar-scrolled-title")
+            }
         }.font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
             .accessibilityAddTraits(.isHeader)
+    }
+    /// The browse title is fully visible once its large counterpart passes behind the bar.
+    static func browseProgress(titleBottom: CGFloat, barBottom: CGFloat) -> CGFloat {
+        guard titleBottom.isFinite, barBottom.isFinite else { return 0 }
+        let progress = min(1, max(0, 1 - (titleBottom - barBottom) / 28))
+        return (progress * 32).rounded() / 32
     }
     /// From the heading's bottom edge on screen: 0 while it's in view, 1 once it's under the bar.
     static func progress(headingBottom: CGFloat) -> CGFloat {
@@ -66,6 +80,10 @@ struct ScrollLinkedBarTitle: View {
 /// Ignore the crossing band: toolbar layout and a reversing scroll must not
 /// repeatedly insert/remove the title at the same single-pixel threshold.
 enum CompactHeaderTransition {
+    // Finish fading the artwork title before the toolbar title can appear.
+    static func heroOpacity(_ progress: CGFloat) -> Double { Double(max(0, 1 - 2 * progress)) }
+    static func toolbarOpacity(_ progress: CGFloat) -> Double { Double(max(0, 2 * progress - 1)) }
+
     static func progress(nameBottom: CGFloat) -> CGFloat {
         guard nameBottom.isFinite else { return 0 }
         // Fade over 80 points of real scroll. Quantization limits body work;
@@ -93,8 +111,9 @@ struct TitleMoreButtonLabel: View {
         let icon = Image(systemName: "ellipsis").font(.app(size: 17, weight: .bold)).foregroundStyle(.white)
             .frame(width: 44, height: 44).contentShape(Circle())
         if glass {
-            // In the bar, the system's glass (same as the back button) draws around it.
-            Image(systemName: "ellipsis").font(.app(size: 17, weight: .bold)).foregroundStyle(.white)
+            // In the bar, the system's glass (same as the back button) draws around it. White dots, and dark
+            // ones where that glass turns light (over a pale picture they were white on white).
+            Image(systemName: "ellipsis").font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary)
         } else {
             icon.background(Color(themed: "#2b2b30").opacity(0.94), in: Circle())
                 .overlay(Circle().strokeBorder(HomeStyle.outline(0.14), lineWidth: 0.67))

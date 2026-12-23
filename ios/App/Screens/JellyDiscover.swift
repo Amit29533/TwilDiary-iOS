@@ -61,14 +61,16 @@ struct JellyDiscover: Sendable, Codable {
         let gemMap = await gemLists, genreMap = await genreLists
         found.gems = Array(unique(rich.flatMap { gemMap[$0.id] ?? [] }).shuffled().prefix(14))
         var seenGenres = Set<String>()
-        found.genres = Array(rich.flatMap { genreMap[$0.id] ?? [] }
-            .filter { ($0.Name.map { seenGenres.insert($0.lowercased()).inserted }) ?? false }.shuffled().prefix(12))
+        // Every genre, A to Z (Categories showed twelve of them at random).
+        found.genres = rich.flatMap { genreMap[$0.id] ?? [] }
+            .filter { ($0.Name.map { !$0.isEmpty && seenGenres.insert($0.lowercased()).inserted }) ?? false }
+            .sorted { ($0.Name ?? "").localizedCaseInsensitiveCompare($1.Name ?? "") == .orderedAscending }
         if let topLibrary {
             let items = await topItems
             if !items.isEmpty { found.top = JellyShelf(id: "top-" + topLibrary.id, title: "Top 10 in " + topLibrary.name, items: items, library: topLibrary) }
         }
         // Tonight: the first of the shuffled genres with enough titles that have a backdrop.
-        for genre in found.genres.prefix(3) {
+        for genre in found.genres.shuffled().prefix(3) {
             guard let name = genre.Name else { continue }
             let lists = await gather(rich) { library in
                 (try? await client.discover(query(library, sort: "Random", limit: 8) + [

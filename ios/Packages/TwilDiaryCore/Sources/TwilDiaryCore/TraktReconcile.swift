@@ -50,9 +50,21 @@ public struct TraktWritePlan: Equatable, Sendable {
     public var diaryFavourites: [String] = []
     /// Diary watches that can't be sent: no date (Trakt needs one), or a title without a TMDB id.
     public var skippedPlays = 0
+    public var skippedDates = 0
+    public var skippedSpecials = 0
+    public var localUndated: [TraktPlay] = []
+    public var skipReport: String {
+        guard skippedPlays > 0 else { return "" }
+        var reasons: [String] = []
+        if skippedDates > 0 { reasons.append("\(skippedDates) without a usable date") }
+        if skippedSpecials > 0 { reasons.append("\(skippedSpecials) unsupported specials") }
+        let unmatched = skippedPlays - skippedDates - skippedSpecials
+        if unmatched > 0 { reasons.append("\(unmatched) without a valid title or episode match") }
+        return " Skipped \(skippedPlays) watch\(skippedPlays == 1 ? "" : "es") (\(reasons.joined(separator: ", ")))."
+    }
     public var isEmpty: Bool {
         plays.isEmpty && ratings.isEmpty && watchlistAdd.isEmpty && watchlistRemove.isEmpty && favouritesAdd.isEmpty && dropped.isEmpty
-            && diaryFavourites.isEmpty
+            && diaryFavourites.isEmpty && localUndated.isEmpty
     }
 
     /// What the diary has that Trakt doesn't (with the rules above).
@@ -63,7 +75,7 @@ public struct TraktWritePlan: Equatable, Sendable {
     /// off, and nothing is written back to the server. `except` holds `tokens` already sent once,
     /// so a thing you later took off Trakt isn't offered again.
     public static func make(library: TraktLibrary, workspace: Workspace, tracker: MainTracker = .trakt,
-                            fillOnly: Bool = false, except: Set<String> = []) -> TraktWritePlan {
+                            fillOnly: Bool = false, except: Set<String> = [], localRestore: Bool = false) -> TraktWritePlan {
         var plan = TraktWritePlan()
         plan.tracker = tracker
         let can = tracker.capabilities
@@ -83,20 +95,34 @@ public struct TraktWritePlan: Equatable, Sendable {
         var traktTimes: [String: [Date]] = [:], diaryMoments: [String: [Date]] = [:]
         var unmatched: [String: [Play]] = [:], slotOrder: [String] = []
         var allServiceSlots: [String: Int] = [:]
+        var undatedCounts: [String: Int] = [:]
         for play in library.plays {
             guard let diaryKey = play.title.diaryKey else { continue }
             let slot = diaryKey + (play.season.map { "|s\($0)e\(play.episode ?? 0)" } ?? "")
+            if localRestore, play.watchedAt == nil {
+                undatedCounts[slot, default: 0] += 1
+                continue
+            }
             traktTimes[slot, default: []].append(play.watchedAt.flatMap(DiaryDate.parse) ?? .distantPast)
             allServiceSlots[slot, default: 0] += 1
         }
         for event in workspace.activeEvents.sorted(by: { ($0.watchedAt ?? "") < ($1.watchedAt ?? "") }) {
             guard let title = byID[event.titleId], let titleRef = ref(title) else { plan.skippedPlays += 1; continue }
             let episode = event.episodeId.flatMap { episodes[$0] }
-            if title.isSeries && episode == nil { plan.skippedPlays += 1; continue }
-            if episode?.season == 0, !can.keepsSpecials { continue }
+            if titleRef.tmdbId <= 0 || (title.isSeries ? episode?.titleId != title.id : event.episodeId != nil) {
+                plan.skippedPlays += 1; continue
+            }
+            if episode?.season == 0, !can.keepsSpecials, !localRestore { plan.skippedPlays += 1; plan.skippedSpecials += 1; continue }
             let slot = key(titleRef.movie, titleRef.tmdbId) + (episode.map { "|s\($0.season)e\($0.number)" } ?? "")
             if except.contains("play|" + slot) { continue }
-            guard let when = DiaryDate.parse(event.watchedAt) else { plan.skippedPlays += 1; continue }
+            if localRestore, event.watchedAt == nil {
+                if undatedCounts[slot, default: 0] > 0 { undatedCounts[slot, default: 0] -= 1; continue }
+                let ref = TraktTitleRef(kind: title.isSeries ? .show : .movie, traktId: nil, tmdbId: titleRef.tmdbId, name: title.name)
+                plan.localUndated.append(TraktPlay(historyId: -TrackerDecode.playID("undated|" + slot + "|" + event.id),
+                                                 title: ref, season: episode?.season, episode: episode?.number, watchedAt: nil))
+                continue
+            }
+            guard let when = DiaryDate.parse(event.watchedAt) else { plan.skippedPlays += 1; plan.skippedDates += 1; continue }
             // A second diary watch at the same moment: the service keeps one ("Already added!"), so it isn't sent.
             if !can.keepsSamePlayTwice {
                 if (diaryMoments[slot] ?? []).contains(where: { abs($0.timeIntervalSince(when)) <= 60 }) { continue }

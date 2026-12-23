@@ -43,10 +43,10 @@ struct ProfileFacts: View {
         HStack(spacing: 5) {
             Image(systemName: fact.icon).imageScale(.small).accessibilityHidden(true)
             Text(fact.label).fixedSize(horizontal: false, vertical: true)
-        }.font(.caption).foregroundStyle(ThemeStore.current.native ? Color(uiColor: .secondaryLabel) : Color(themed: "#a9a7b6"))
+        }.font(.app(size: 13)).foregroundStyle(ThemeStore.current.native ? Color(uiColor: .secondaryLabel) : Color(themed: "#a9a7b6"))
     }
     private func value(_ fact: ProfileFact) -> Text {
-        Text(AniListText.formatted(fact.value, hideSpoilers: false)).font(.subheadline.weight(.semibold))
+        Text(AniListText.formatted(fact.value, hideSpoilers: false)).font(.app(size: 16, weight: .semibold))
     }
     private func stat(_ fact: ProfileFact) -> some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -124,7 +124,7 @@ private struct ProfileStatGrid: Layout {
 struct ProfileSourceNote: View {
     let source: String
     var body: some View {
-        Text("Source: " + source).font(.caption).foregroundStyle(.tertiary).accessibilityIdentifier("profile-biography-source")
+        Text("Source: " + source).font(.app(size: 13)).foregroundStyle(.secondary).accessibilityIdentifier("profile-biography-source")
     }
 }
 
@@ -166,13 +166,13 @@ struct ProfileAliases: View {
             VStack(alignment: .leading, spacing: 10) {
                 if ThemeStore.current.native {
                     // Native: a plain heading, as the sections of an Apple Music artist page.
-                    Text("Also known as").font(.headline).foregroundStyle(Color(uiColor: .label))
+                    Text("Also known as").font(.app(size: 17, weight: .semibold)).foregroundStyle(Color(uiColor: .label))
                 } else {
                     Text("ALSO KNOWN AS").font(.app(size: 11, weight: .bold)).tracking(0.6).foregroundStyle(Color(themed: "#a9a7b6"))
                 }
                 InlineFlowLayout(spacing: 8, rowSpacing: 8) {
                     ForEach(visible, id: \.self) { name in
-                        Text(name).font(.subheadline).foregroundStyle(HomeStyle.primary).lineLimit(2)
+                        Text(name).font(.app(size: 16)).foregroundStyle(HomeStyle.primary).fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .modifier(ProfileChipSurface())
                             .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = name } }
@@ -180,7 +180,7 @@ struct ProfileAliases: View {
                     if aliases.count > Self.shown {
                         Button(expanded ? "Fewer" : "+\(aliases.count - Self.shown) more") {
                             withAnimation(.snappy) { expanded.toggle() }
-                        }.font(.subheadline.weight(.semibold)).foregroundStyle(HomeStyle.chipText)
+                        }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
                             .padding(.horizontal, 12).padding(.vertical, 6).background(HomeStyle.chip, in: Capsule())
                             .buttonStyle(.plain).accessibilityIdentifier("profile-aliases-more")
                     }
@@ -199,10 +199,15 @@ struct ProfileCardCaption: View {
     var secondary = false
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        Text(title).font(secondary ? .caption : .subheadline.weight(.semibold))
-            .foregroundStyle(secondary ? Color.secondary : Color.primary)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-            .fixedSize(horizontal: false, vertical: true).accessibilityLabel(title)
+        Group {
+            if secondary {
+                Text(title).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            } else {
+                Text.shelfTitle(title).font(.app(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary).shelfNameLines()
+            }
+        }.fixedSize(horizontal: false, vertical: true).accessibilityLabel(title)
     }
 }
 
@@ -227,10 +232,16 @@ struct ProfileMediaRow: View {
         HStack(alignment: .top, spacing: 12) {
             Artwork(path: image, title: name).frame(width: 64, height: 96).clipShape(RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 6) {
-                ProfileCardCaption(title: name)
-                if let detail = ProfileText.line(detail) { ProfileCardCaption(title: detail, secondary: true) }
+                Text(name).font(.app(size: 18, weight: .semibold)).lineLimit(1).accessibilityLabel(name)
+                if let detail = ProfileText.line(detail) {
+                    Text(detail).font(.app(size: 15)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 if let score, score > 0 {
-                    RatingBadge(score: score, source: provider)
+                    Label {
+                        Text(score, format: .number.precision(.fractionLength(1)))
+                    } icon: { Image(systemName: "star.fill").foregroundStyle(.yellow) }
+                    .font(.app(size: 15, weight: .medium))
+                    .accessibilityLabel(Text("\(provider ?? "Community") rating \(score, format: .number.precision(.fractionLength(1))) out of 10"))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(.primary)
@@ -270,7 +281,7 @@ struct ProfileAbout: View {
             ForEach(content.sections) { section in ProfileSectionCard(section: section) }
             if !sites.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("LINKS").font(.app(size: 13, weight: .bold)).foregroundStyle(Color(themed: "#a9a7b6"))
+                    Text("LINKS").font(.app(size: 14, weight: .bold)).foregroundStyle(Color(themed: "#a9a7b6"))
                     ProfileWebsiteButtons(links: sites)
                 }.accessibilityElement(children: .contain).accessibilityIdentifier("profile-links-section")
             }
@@ -279,7 +290,8 @@ struct ProfileAbout: View {
                     Text("RELATED PROFILES AND TITLES").font(.app(size: 13, weight: .bold)).foregroundStyle(Color(themed: "#a9a7b6"))
                     InlineFlowLayout(spacing: 12, rowSpacing: 4) {
                         ForEach(content.references) { link in
-                            Link(destination: link.url) { Text(link.title).underline().font(.subheadline).frame(minHeight: 44) }
+                            Link(destination: link.url) { Text(link.title).font(.body.weight(.medium)).underline()
+                                    .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                                 .buttonStyle(.plain).foregroundStyle(Color(themed: "#e6e2ec"))
                                 .accessibilityIdentifier("profile-reference-" + link.id)
                         }
@@ -373,7 +385,7 @@ private struct ProfileRelations: View {
                         .frame(width: 32, height: 32).background(HomeStyle.round, in: Circle()).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(AniListText.formatted(name, hideSpoilers: false)).font(.app(size: 15, weight: .semibold))
-                            .foregroundStyle(HomeStyle.primary).tint(HomeStyle.primary).lineLimit(2)
+                            .foregroundStyle(HomeStyle.primary).tint(HomeStyle.primary).lineLimit(1)
                         if let relation { Text(relation).font(.app(size: 12)).foregroundStyle(Color(themed: "#a9a7b6")).lineLimit(2) }
                     }
                     Spacer(minLength: 0)
@@ -478,13 +490,13 @@ struct ProfileSourceRow: View {
                     .frame(width: 36, height: 36).background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 3) {
                     Text("From").font(.app(size: 12, weight: .medium)).foregroundStyle(HomeStyle.secondary)
-                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(HomeStyle.primary)
-                        .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                        .lineLimit(1).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     if let parts {
                         HStack(spacing: 6) {
-                            Text("as " + parts.name).font(.caption).foregroundStyle(Color(themed: "#a9a7b6")).lineLimit(1)
+                            Text("as " + parts.name).font(.app(size: 13)).foregroundStyle(Color(themed: "#a9a7b6")).lineLimit(1)
                             if parts.voice {
-                                Text("Voice").font(.app(size: 10, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
+                                Text("Voice").font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
                                     .padding(.horizontal, 6).padding(.vertical, 2).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                             }
                         }

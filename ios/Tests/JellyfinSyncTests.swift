@@ -27,6 +27,27 @@ import TwilDiaryCore
     private func entry(_ id: String, movie: Bool, tmdb: Int?, diaryID: String? = nil) -> JellyfinEntry {
         JellyfinEntry(id: id, name: id, year: nil, movie: movie, tmdb: tmdb, path: "E:\\" + id, drive: "E:", poster: nil, diaryID: diaryID)
     }
+    func testManualMatchIsLocalReversibleAndRespectsMediaType() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let shelf = JellyfinShelf(file: file)
+        let item = entry("local", movie: false, tmdb: nil)
+        let film = try title("film", "movie", tmdb: nil)
+        let show = try title("series", "show", tmdb: 32)
+        shelf.replace([item], personal: 0)
+        let digest = JellyfinShelf.digest(shelf.entries, personal: 0)
+        XCTAssertFalse(shelf.link(item, to: film))
+        XCTAssertTrue(shelf.link(item, to: show))
+        XCTAssertEqual(JellyfinShelf.digest(shelf.entries, personal: 0), digest)
+        let restored = JellyfinShelf(file: file)
+        restored.replace([item], personal: 0)
+        XCTAssertEqual(restored.titleIDs(diary: [show]), [show.id])
+        XCTAssertTrue(restored.link(item, to: nil))
+        XCTAssertTrue(restored.titleIDs(diary: [show]).isEmpty)
+        restored.replace([entry("local", movie: false, tmdb: 32)], personal: 0)
+        XCTAssertFalse(restored.link(item, to: show))
+    }
+
     func testTheSavedListIsMatchedAgainstTheDiaryAsItIsNow() throws {
         let diary = try [title("dune", "movie", tmdb: 438631), title("show", "show", tmdb: 438631), title("kept", "anime", tmdb: nil)]
         let matched = JellyfinShelf.matched([

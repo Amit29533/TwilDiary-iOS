@@ -14,6 +14,21 @@ import UIKit
         }
     }
 
+    /// Said just before the player closes: the pages under it are upright only, so the screen turns as part of
+    /// the closing (told afterwards, they showed sideways first, then turned).
+    static func leaving() {
+        mask = .portrait
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                var controller = window.rootViewController
+                while let current = controller, let over = current.presentedViewController {
+                    current.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    controller = over
+                }
+            }
+        }
+    }
+
     static func set(_ mask: UIInterfaceOrientationMask, turnTo orientation: UIInterfaceOrientationMask) {
         self.mask = mask
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }

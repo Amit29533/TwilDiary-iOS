@@ -44,12 +44,24 @@ final class HistoryImportTests: XCTestCase {
 
     func testTVTimeEpisodesByShow() {
         let entries = HistoryImport.tvTime([
-            file("seen_episode.csv", "episode_id,tv_show_name,episode_season_number,episode_number,created_at,tv_show_id\n1,Lost,1,1,2019-03-02 21:33:12,73739\n2,Lost,1,2,2019-03-03 20:00:00,73739\n3,Lost,1,2,2019-03-04 20:00:00,73739\n"),
+            file("seen_episode.csv", "episode_id,tv_show_name,episode_season_number,episode_number,created_at,tv_show_id\n1,Lost,1,1,2019-03-02 21:33:12,73739\n2,Lost,1,2,2019-03-03 20:00:00,73739\n3,Lost,1,2,2019-03-04 20:00:00,73739\n4,Lost,1,2,2019-03-04 20:00:00,73739\n"),
         ])
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(entries[0].tvdb, 73739)
-        XCTAssertEqual(entries[0].plays.count, 2, "each episode once")
+        XCTAssertEqual(entries[0].plays.count, 3, "preserve rewatches with different times")
+        XCTAssertEqual(HistoryImport.isoTime("2019-03-02T21:00:00.125+05:30"), "2019-03-02T15:30:00.125Z")
         XCTAssertEqual(entries[0].plays.first?.watchedAt, "2019-03-02T21:33:12.000Z")
+    }
+
+    func testSelectionFailsWhenOneFileCannotBeRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try Data("name,year\nDune,2021".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let missing = file.appendingPathExtension("missing")
+        XCTAssertThrowsError(try HistoryImport.readFiles([file, missing])) { error in
+            XCTAssertTrue(error.localizedDescription.contains(missing.lastPathComponent))
+        }
+        XCTAssertThrowsError(try HistoryImport.csvFiles([("invalid.csv", Data([0xff]))]))
     }
 
     func testZipFromTheExportIsOpened() throws {
@@ -67,7 +79,10 @@ final class HistoryImportTests: XCTestCase {
         let size = zip.count - directory
         let end: [Data] = [le32(0x06054b50), le16(0), le16(0), le16(1), le16(1), le32(size), le32(directory), le16(0)]
         zip += end.reduce(Data(), +)
-        let files = HistoryImport.csvFiles([("export.zip", zip)])
+        var budget = body.count - 1
+        XCTAssertThrowsError(try ZipReader.entries(zip, name: "export.zip", remaining: &budget))
+        XCTAssertThrowsError(try HistoryImport.csvFiles([("broken.zip", Data(zip.dropLast()))]))
+        let files = try HistoryImport.csvFiles([("export.zip", zip)])
         XCTAssertEqual(files.map(\.name), ["diary.csv"])
         XCTAssertEqual(files.first?.data, body)
     }

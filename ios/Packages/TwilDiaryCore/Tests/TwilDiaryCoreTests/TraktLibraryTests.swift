@@ -439,3 +439,22 @@ private func diary() throws -> Workspace {
     diary = TraktDiary.build(library: library, server: Workspace(titles: [server]))
     #expect(diary.titles.first { $0.id == "m1" }?.notes == String(long.prefix(500)), "a different note on Trakt is the newer word")
 }
+
+@Test func restoreDistinguishesUndatedWatchesFromBrokenMatches() throws {
+    var workspace = try diary()
+    workspace.events = [
+        WatchEvent(id: "one", operationId: "a", titleId: "spooky", episodeId: "e11", watchedAt: nil, recordedAt: "2026-01-01T00:00:00Z"),
+        WatchEvent(id: "two", operationId: "b", titleId: "spooky", episodeId: "e11", watchedAt: nil, recordedAt: "2026-01-02T00:00:00Z"),
+        WatchEvent(id: "bad", operationId: "c", titleId: "spooky", episodeId: "unknown", watchedAt: nil, recordedAt: "2026-01-03T00:00:00Z")
+    ]
+    let local = TraktWritePlan.make(library: TraktLibrary(), workspace: workspace, fillOnly: true, localRestore: true)
+    #expect(local.localUndated.count == 2)
+    #expect(Set(local.localUndated.map(\.historyId)).count == 2)
+    #expect(local.skippedPlays == 1 && local.skippedDates == 0)
+    let restored = TraktLibrary(plays: local.localUndated)
+    #expect(TraktWritePlan.make(library: restored, workspace: workspace, fillOnly: true, localRestore: true).localUndated.isEmpty)
+    let remote = TraktWritePlan.make(library: TraktLibrary(), workspace: workspace, fillOnly: true)
+    #expect(remote.skippedPlays == 3 && remote.skippedDates == 2)
+    #expect(remote.skipReport.contains("2 without a usable date"))
+    #expect(remote.skipReport.contains("1 without a valid title or episode match"))
+}

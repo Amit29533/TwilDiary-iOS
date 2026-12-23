@@ -37,7 +37,7 @@ struct JellyShelfPage: View {
         .navigationTitle(route.title).navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
         .safeAreaInset(edge: .bottom) { JellyMiniPlayer().padding(.bottom, 4) }
         .task(id: hiddenRaw) { await load() }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { JellyPlayerView(playback: $0) }
+        .steadyCover(item: $playing, onDismiss: { Task { await load() } }) { JellyPlayerView(playback: $0) }
     }
 
     /// The titles as the server has them now (watched marks and progress up to date), a few dozen at a

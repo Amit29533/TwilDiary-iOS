@@ -546,6 +546,20 @@ import TwilDiaryCore
         if !apiKey { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         return request
     }
+    /// The configuration URL is shared by bearer tokens. Never reuse a cached success.
+    nonisolated static func verifyConnection(token: String) async throws {
+        var probe = try request("configuration", query: [:], token: token)
+        probe.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await URLSession.shared.data(for: probe)
+        try validateConfiguration(data, response)
+    }
+
+    nonisolated static func validateConfiguration(_ data: Data, _ response: URLResponse?) throws {
+        let payload = try checked(data, response)
+        guard let config = try JSONSerialization.jsonObject(with: payload) as? [String: Any],
+              config["images"] is [String: Any] else { throw APIError.message("Unexpected TMDB response.") }
+    }
+
     /// TMDB's reply, or the reason it refused.
     nonisolated static func checked(_ data: Data, _ response: URLResponse?) throws -> Data {
         guard let http = response as? HTTPURLResponse else { throw APIError.message("TMDB didn't answer.") }

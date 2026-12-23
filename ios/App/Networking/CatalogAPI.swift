@@ -132,14 +132,26 @@ extension DiaryStore {
         guard force || SeasonMetadata.needsPreparation(title: title, workspace: workspace, season: number, now: now) else { return }
         // The phone's catalog reads the show's seasons from TMDB and the diary is rebuilt.
         guard phoneOnly, let tmdb = title.tmdbId, title.isSeries else { return }
-        await PhoneCatalog.shared.fillEpisodes(["tv:\(tmdb)"], store: self)
+        // A read already under way for other shows is waited for; this one would be left out of it.
+        while PhoneCatalog.shared.fillingEpisodes { try await Task.sleep(for: .milliseconds(120)) }
+        await PhoneCatalog.shared.fillEpisodes(["tv:\(tmdb)"], store: self, force: force)
+        try Task.checkCancellation()
+        // The read keeps its failures to itself; a season left empty by one isn't an empty season.
+        let expected = title.seasons?.first { $0.number == number }?.expectedEpisodes ?? 0
+        if expected > 0, episodesForSeason(title.id, season: number).isEmpty {
+            throw APIError.message(TMDBDirect.token(self) == nil ? Self.needsTMDB : "Couldn’t load this season. Try again.")
+        }
     }
     func catalogEpisodes(_ route: CatalogRoute, season: Int, reveal: Bool) async throws -> CatalogEpisodesPage {
         guard route.kind == .tv, (0...999).contains(season) else { throw APIError.message("Choose a valid series season.") }
         if isPreview {
             return CatalogEpisodesPage(items: (1...12).map { CatalogEpisode(number: $0, name: reveal ? "Chapter \($0)" : "", overview: reveal ? "Reference episode summary." : "", airedOn: "2024-01-01", stillPath: reveal ? "/reference_backdrop.jpg" : nil, communityScore: 8.1) })
         }
-        if let token = TMDBDirect.token(self), let direct = try? await TMDBDirect.season(route.id, number: season, reveal: reveal, token: token) { return direct }
+        if let token = TMDBDirect.token(self) {
+            do { return try await TMDBDirect.season(route.id, number: season, reveal: reveal, token: token) }
+            // Offline or timed out says so; with no server to ask instead, "needs a server" was wrong.
+            catch { if Task.isCancelled || !ExtrasStorage.server { throw error } }
+        }
         return try await read(CatalogTools.apiPath("/api/metadata/season", query: ["type": route.kind.rawValue, "id": String(route.id), "season": String(season), "reveal": reveal ? "1" : "0"]))
     }
     /// The title in the phone's Trash for this page, when the diary has no server.
@@ -151,6 +163,9 @@ extension DiaryStore {
     /// this phone), with its details kept on the phone.
     func importTitle(_ details: CatalogDetails, category: String) async -> String? {
         guard phoneOnly else { return nil }
+        if let trashed = PhoneTrash.shared.titles.first(where: { $0.tmdbId == details.id && $0.isSeries == (details.mediaType == .tv) }) {
+            return await restore(trashed) ? trashed.id : nil
+        }
         let title = PhoneCatalog.shared.add(details, category: category)
         do {
             try await servicePatch(title, values: ["status": "planned"])

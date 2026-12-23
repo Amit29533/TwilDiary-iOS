@@ -17,129 +17,45 @@ struct SettingsView: View {
     @AppStorage(AniListMostWatched.userKey) private var anilistUser = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @State private var search = ""
+    @State private var revealed: String?
+    @FocusState private var editingSearch: Bool
     @State private var confirmSignOut = false
     @State private var showExport = false
     @State private var showImport = false
     @State private var backupNotice: String?
     @State private var exportDocument = DiaryJSONDocument(data: Data())
     var body: some View {
-        VStack(spacing: 0) {
+        ScrollViewReader { proxy in
             EdgeToEdgeScroll {
                 VStack(alignment: .leading, spacing: 16) {
                     PageHeader(name: "Profile").padding(.horizontal, -16).padding(.bottom, -14)
-                    NavigationLink(value: AppDestination.profile) {
-                        HStack(spacing: 14) {
-                            PersonalAvatar().frame(width: 56, height: 56)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(PersonalProfile.shared.name).font(.app(size: 18, weight: .bold)).foregroundStyle(HomeStyle.primary)
-                                Text(accountHandle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
-                            }
-                            Spacer(); chevron
-                        }.padding(15).modifier(SettingsCard()).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("settings-personal-profile")
-                    diaryCard
-                    // Owner's reorganisation (Nov 2026): how it looks; your library and tracking;
-                    // shortcuts to screens; sync and data; then general settings.
-                    settingsSection("LOOK AND LAYOUT") {
-                        // A row like the others (the themes' colours are chosen on the Theme page).
-                        NavigationLink(value: AppDestination.appearance) {
-                            settingsRow("paintpalette.fill", .pink, "Theme", value: theme.name, disclosure: true)
-                        }.accessibilityIdentifier("settings-theme")
-                        divider
-                        // Design Lab: how each part of the app looks, in any theme.
-                        NavigationLink { DesignLabView() } label: {
-                            settingsRow("slider.horizontal.3", .teal, "Design Lab", subtitle: "How each part of the app looks", value: StudioLab.shared.preset.title, disclosure: true)
-                        }.accessibilityIdentifier("settings-design-lab")
-                        divider
-                        NavigationLink(value: CustomiseRoute()) {
-                            settingsRow("rectangle.3.group", .indigo, "Layout", subtitle: "Home, Explore and tabs", disclosure: true)
-                        }.accessibilityIdentifier("settings-customise")
-                        divider
-                        NavigationLink { PosterSettingsView() } label: {
-                            settingsRow("photo.on.rectangle", .orange, "Posters", subtitle: "Size, rating and name", value: "\(posterSize.columns) across", disclosure: true)
-                        }.accessibilityIdentifier("settings-posters")
-                        divider
-                        // Text size: iPhone's, or your own on a slider. A route (not a pushed view), so the
-                        // page stays open while the app redraws at the new size.
-                        NavigationLink(value: AppDestination.textSize) {
-                            settingsRow("textformat.size", .blue, "Text size", subtitle: "Follow iPhone or set your own",
-                                        value: textFollowsSystem ? "iPhone" : TextSizeView.percent(textCustom), disclosure: true)
-                        }.accessibilityIdentifier("settings-text-size")
+                    searchField
+                    if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        settingsContent
+                    } else {
+                        SettingsMatches(query: search, dismissKeyboard: { editingSearch = false }) { title in
+                            editingSearch = false
+                            search = ""
+                            revealed = title
+                        }
                     }
-                    settingsSection("LIBRARY AND TRACKING") {
-                        HStack(spacing: 12) {
-                            tile("star.fill", .purple)
-                            SettingsRowTitle("Public ratings", "Community scores, not your rating")
-                            Spacer(minLength: 0)
-                            Menu { Picker("Library ratings", selection: $ratingSource) { ForEach(PublicRatingSource.allCases) { Text($0.label).tag($0) } } }
-                                label: { FilterPill(label: ratingSource.label) }.fixedSize().accessibilityLabel("Library ratings").accessibilityValue(ratingSource.label).accessibilityIdentifier("settings-rating-source")
-                        }.settingsRowFrame()
-                        divider
-                        HStack(spacing: 12) {
-                            tile("eye.slash.fill", .indigo)
-                            Toggle(isOn: $hideSpoilers) {
-                                SettingsRowTitle("Hide spoilers", "Names and stills until watched")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }.tint(theme.accent)
-                        }.frame(maxWidth: .infinity, alignment: .leading).settingsRowFrame()
-                        divider
-                        NavigationLink(value: AppDestination.files) { settingsRow("externaldrive.fill", .green, "Files & drives", value: driveCount == 0 ? nil : String(driveCount), disclosure: true) }.accessibilityIdentifier("settings-files")
-                        divider
-                        NavigationLink(value: AppDestination.jellyspaceSettings) {
-                            settingsRow(leading: jellyfinTile, "JellySpace", subtitle: nil, value: nil, disclosure: true, padded: true)
-                        }.accessibilityIdentifier("settings-jellyspace")
-                        divider
-                        NavigationLink(value: AppDestination.trash) { settingsRow("trash.fill", .red, "Trash", value: trashCount == 0 ? "Empty" : String(trashCount), disclosure: true) }
-                    }
-                    settingsSection("SHORTCUTS") {
-                        NavigationLink(value: AppDestination.history) { settingsRow("clock.arrow.circlepath", .blue, "Watch history", subtitle: "Recently watched, dates and filters", disclosure: true) }.accessibilityIdentifier("settings-history")
-                        divider
-                        NavigationLink(value: AppDestination.calendar) { settingsRow("calendar", .indigo, "Airing calendar", subtitle: "Upcoming and catch-up episodes", disclosure: true) }.accessibilityIdentifier("settings-calendar")
-                    }
-                    settingsSection("SYNC AND DATA") {
-                        NavigationLink(value: AppDestination.connections) {
-                            settingsRow("link", .purple, "Connections", subtitle: "Trakt, MDBList, WeTrakr, AniList and more", value: connectionsSummary, disclosure: true)
-                        }.accessibilityIdentifier("settings-connections")
-                        divider
-                        NavigationLink(value: AppDestination.syncBackup) { settingsRow("archivebox.fill", .teal, "Sync & backup", subtitle: "Background sync and backups", disclosure: true) }.accessibilityIdentifier("settings-backups")
-                        divider
-                        Button { exportDiary() } label: { settingsRow("square.and.arrow.up.fill", .mint, "Export diary", subtitle: "Titles, progress and notes", disclosure: true) }
-                        divider
-                        Button { showImport = true } label: { settingsRow("square.and.arrow.down.fill", .mint, "Import diary", subtitle: "From a TwilDiary backup (.json)", value: backupNotice, disclosure: true) }.accessibilityIdentifier("settings-import-diary")
-                    }
-                    settingsSection("GENERAL") {
-                        NavigationLink(value: AppDestination.notifications) { settingsRow("bell.badge.fill", .red, "Notifications", subtitle: "New episodes and releases", disclosure: true) }.accessibilityIdentifier("settings-notifications")
-                        divider
-                        HStack(spacing: 12) {
-                            tile("rectangle.portrait.and.arrow.forward", .orange)
-                            SettingsRowTitle("Opens on", "The screen TwilDiary starts on")
-                            Spacer(minLength: 0)
-                            Menu { Picker("Opens on", selection: $launchTab) { ForEach(TabLayout.layout(tabText).visible.compactMap(AppTab.init(rawValue:)), id: \.self) { Text($0.label).tag($0) } } }
-                                label: { FilterPill(label: launchTab.label) }.fixedSize().accessibilityLabel("Opens on").accessibilityValue(launchTab.label).accessibilityIdentifier("settings-launch-tab")
-                        }.settingsRowFrame()
-                        divider
-                        NavigationLink(value: AppDestination.languageRegion) { settingsRow("character.bubble.fill", .blue, "Language & region", value: languageRegionSummary, disclosure: true) }
-                            .accessibilityIdentifier("settings-language-region")
-                        divider
-                        settingsRow("globe.asia.australia.fill", .cyan, "Time zone", value: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " "))
-                        divider
-                        settingsRow("circle.dotted.circle", .teal, "Reduce motion", value: reduceMotion ? "On · device" : "Follows device")
-                    }
-                    VStack(spacing: 10) {
-                        NavigationLink(value: AppDestination.about) {
-                            Text("\(Text("TwilDiary \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0") · ").foregroundStyle(HomeStyle.secondary))\(Text("About and licenses").fontWeight(.semibold).foregroundStyle(HomeStyle.chipText))")
-                                .font(.app(size: 13)).frame(maxWidth: .infinity, minHeight: 44)
-                        }.accessibilityIdentifier("settings-about")
-                        Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.center)
-                        Button { confirmSignOut = true } label: {
-                            Text("Sign out").font(.app(size: 15, weight: .bold)).foregroundStyle(Color(themed: "#ffb3c0"))
-                                .frame(maxWidth: .infinity, minHeight: 52).pillSurface(border: nil)
-                        }.disabled(store.busy).padding(.top, 8).accessibilityIdentifier("settings-sign-out")
-                    }.frame(maxWidth: .infinity).padding(.horizontal, 12).padding(.top, 8)
                 }.buttonStyle(.plain).toggleStyle(SettingsToggleStyle()).padding(.horizontal, 16).padding(.bottom, 24)
             }.refreshable { await store.refresh() }
+                .onDisappear { editingSearch = false }
+                .scrollDismissesKeyboard(.interactively)
+                .task(id: revealed) {
+                    guard let revealed else { return }
+                    await Task.yield()
+                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(revealed, anchor: .center) }
+                    try? await Task.sleep(for: .seconds(2))
+                    if !Task.isCancelled { self.revealed = nil }
+                }
         }
-        .alert(signOutTitle, isPresented: $confirmSignOut) { Button("Sign out", role: .destructive) { store.signOut() }; Button("Cancel", role: .cancel) {} }
+            .alert("Import report", isPresented: Binding(get: { backupNotice != nil }, set: { if !$0 { backupNotice = nil } })) {
+                Button("OK") { backupNotice = nil }
+            } message: { Text(backupNotice ?? "") }
+            .alert(signOutTitle, isPresented: $confirmSignOut) { Button("Sign out", role: .destructive) { store.signOut() }; Button("Cancel", role: .cancel) {} }
             .fileExporter(isPresented: $showExport, document: exportDocument, contentType: .json, defaultFilename: "TwilDiary-\(DiaryDate.day(store.now))") { result in if case .failure(let error) = result { store.error = FriendlyError.message(error) } }
             .fileImporter(isPresented: $showImport, allowedContentTypes: [.json]) { result in
                 switch result {
@@ -153,9 +69,8 @@ struct SettingsView: View {
                                 // No server: a TwilDiary backup goes where the diary lives, its phone extras onto the phone.
                                 struct Copy: Decodable { let phone: PhoneExtras.Backup? }
                                 let archive = try DiaryExport.decoded(from: data)
-                                let phone = (try? JSONDecoder().decode(Copy.self, from: data))?.phone
-                                _ = try await ServerBackups.restore(archive, phone: phone, store: store)
-                                backupNotice = "Restored"
+                                let phone = try JSONDecoder().decode(Copy.self, from: data).phone
+                                backupNotice = try await ServerBackups.restore(archive, phone: phone, store: store)
                                 return
                             }
                             throw APIError.message("Import a TwilDiary backup (.json).")
@@ -168,14 +83,165 @@ struct SettingsView: View {
                 }
             }
     }
+    private var searchField: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(HomeStyle.secondary)
+            TextField("Search settings", text: $search, prompt: Text("Search settings").foregroundColor(HomeStyle.secondary))
+                .focused($editingSearch).autocorrectionDisabled().textInputAutocapitalization(.never)
+                .submitLabel(.search).accessibilityIdentifier("settings-search")
+            if !search.isEmpty {
+                Button { search = "" } label: { Image(systemName: "xmark.circle.fill").contentShape(Rectangle().inset(by: -10)) }
+                    .accessibilityLabel("Clear search")
+            }
+            // The app's own text size, as every row below (iPhone's largest made it twice theirs).
+        }.font(.app(size: 17)).padding(.horizontal, 14).frame(minHeight: 46).modifier(SettingsCard())
+    }
+    private func highlight(_ title: String) -> some View {
+        RoundedRectangle(cornerRadius: 14).stroke(revealed == title ? theme.accent : .clear, lineWidth: 2)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private var settingsContent: some View {
+        NavigationLink(value: AppDestination.profile) {
+            HStack(spacing: 14) {
+                PersonalAvatar().frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(PersonalProfile.shared.name).font(.app(size: 18, weight: .bold)).foregroundStyle(HomeStyle.primary)
+                    Text(accountHandle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                }
+                Spacer(); chevron
+            }.padding(15).modifier(SettingsCard()).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("settings-personal-profile")
+        diaryCard
+        // Owner's reorganisation (Nov 2026): how it looks; your library and tracking;
+        // shortcuts to screens; sync and data; then general settings.
+        settingsSection("LOOK AND LAYOUT") {
+            // A row like the others (the themes' colours are chosen on the Theme page).
+            NavigationLink(value: AppDestination.appearance) {
+                settingsRow("paintpalette.fill", .pink, "Theme", value: theme.name, disclosure: true)
+            }.accessibilityIdentifier("settings-theme")
+            divider
+            // Design Lab: how each part of the app looks, in any theme.
+            NavigationLink { DesignLabView() } label: {
+                settingsRow("slider.horizontal.3", .teal, "Design Lab", subtitle: "Screen styles", value: StudioLab.shared.preset.title, disclosure: true)
+            }.accessibilityIdentifier("settings-design-lab")
+            divider
+            NavigationLink(value: CustomiseRoute()) {
+                settingsRow("rectangle.3.group", .indigo, "Layout", subtitle: "Home, Explore and tabs", disclosure: true)
+            }.accessibilityIdentifier("settings-customise")
+            divider
+            NavigationLink { PosterSettingsView() } label: {
+                settingsRow("photo.on.rectangle", .orange, "Posters", subtitle: "Size, rating and name", value: "\(posterSize.columns) across", disclosure: true)
+            }.accessibilityIdentifier("settings-posters")
+            divider
+            // Text size: iPhone's, or your own on a slider. A route (not a pushed view), so the
+            // page stays open while the app redraws at the new size.
+            NavigationLink(value: AppDestination.textSize) {
+                settingsRow("textformat.size", .blue, "Text size", subtitle: "iPhone or custom",
+                            value: textFollowsSystem ? "iPhone" : TextSizeView.percent(textCustom), disclosure: true)
+            }.accessibilityIdentifier("settings-text-size")
+        }
+        settingsSection("LIBRARY AND TRACKING") {
+            HStack(spacing: 12) {
+                tile("star.fill", .purple)
+                SettingsRowTitle("Public ratings", "Community scores")
+                Spacer(minLength: 0)
+                Menu { Picker("Library ratings", selection: $ratingSource) { ForEach(PublicRatingSource.allCases) { Text($0.label).tag($0) } } }
+                    label: { FilterPill(label: ratingSource.label) }.fixedSize().accessibilityLabel("Library ratings").accessibilityValue(ratingSource.label).accessibilityIdentifier("settings-rating-source")
+            }.settingsRowFrame().id("Public ratings").overlay { highlight("Public ratings") }
+            divider
+            HStack(spacing: 12) {
+                tile("eye.slash.fill", .indigo)
+                Toggle(isOn: $hideSpoilers) {
+                    SettingsRowTitle("Hide spoilers", "Names and stills until watched")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.tint(theme.switchTint)
+            }.frame(maxWidth: .infinity, alignment: .leading).settingsRowFrame().id("Hide spoilers").overlay { highlight("Hide spoilers") }
+            divider
+            NavigationLink(value: AppDestination.files) { settingsRow("externaldrive.fill", .green, "Files & drives", value: driveCount == 0 ? nil : String(driveCount), disclosure: true) }.accessibilityIdentifier("settings-files")
+            divider
+            NavigationLink(value: AppDestination.jellyspaceSettings) {
+                settingsRow(leading: jellyfinTile, "JellySpace", subtitle: nil, value: nil, disclosure: true, padded: true)
+            }.accessibilityIdentifier("settings-jellyspace")
+            divider
+            NavigationLink(value: AppDestination.trash) { settingsRow("trash.fill", .red, "Trash", value: trashCount == 0 ? "Empty" : String(trashCount), disclosure: true) }
+        }
+        settingsSection("SHORTCUTS") {
+            NavigationLink(value: AppDestination.history) { settingsRow("clock.arrow.circlepath", .blue, "Watch history", subtitle: "Recently watched, dates and filters", disclosure: true) }.accessibilityIdentifier("settings-history")
+            divider
+            NavigationLink(value: AppDestination.calendar) { settingsRow("calendar", .indigo, "Airing calendar", subtitle: "Upcoming and catch-up episodes", disclosure: true) }.accessibilityIdentifier("settings-calendar")
+        }
+        settingsSection("SYNC AND DATA") {
+            NavigationLink(value: SettingRoute(page: .centre, section: nil)) {
+                settingsRow("arrow.triangle.2.circlepath", .purple, "Sync Centre", subtitle: "Tracker activity and retries", disclosure: true)
+            }.accessibilityIdentifier("settings-sync-centre")
+            divider
+            NavigationLink(value: AppDestination.connections) {
+                settingsRow("link", .purple, "Connections", subtitle: "Trackers and services", value: connectionsSummary, disclosure: true)
+            }.accessibilityIdentifier("settings-connections")
+            divider
+            NavigationLink(value: AppDestination.syncBackup) { settingsRow("archivebox.fill", .teal, "Sync & backup", subtitle: "Background sync and backups", disclosure: true) }.accessibilityIdentifier("settings-backups")
+            divider
+            Button { exportDiary() } label: { settingsRow("square.and.arrow.up.fill", .mint, "Export diary", subtitle: "Titles, progress and notes", disclosure: true) }.id("Export diary").overlay { highlight("Export diary") }
+            divider
+            Button { showImport = true } label: { settingsRow("square.and.arrow.down.fill", .mint, "Import diary", subtitle: "From a TwilDiary backup (.json)", value: nil, disclosure: true) }.accessibilityIdentifier("settings-import-diary").id("Import diary").overlay { highlight("Import diary") }
+        }
+        settingsSection("GENERAL") {
+            NavigationLink(value: AppDestination.notifications) { settingsRow("bell.badge.fill", .red, "Notifications", subtitle: "New episodes and releases", disclosure: true) }.accessibilityIdentifier("settings-notifications")
+            divider
+            HStack(spacing: 12) {
+                tile("rectangle.portrait.and.arrow.forward", .orange)
+                SettingsRowTitle("Opens on", "")
+                Spacer(minLength: 0)
+                Menu { Picker("Opens on", selection: $launchTab) { ForEach(TabLayout.layout(tabText).visible.compactMap(AppTab.init(rawValue:)), id: \.self) { Text($0.label).tag($0) } } }
+                    label: { FilterPill(label: launchTab.label) }.fixedSize().accessibilityLabel("Opens on").accessibilityValue(launchTab.label).accessibilityIdentifier("settings-launch-tab")
+            }.settingsRowFrame().id("Opens on").overlay { highlight("Opens on") }
+            divider
+            NavigationLink(value: AppDestination.languageRegion) { settingsRow("character.bubble.fill", .blue, "Language & region", value: languageRegionSummary, disclosure: true) }
+                .accessibilityIdentifier("settings-language-region")
+            divider
+            settingsRow("globe.asia.australia.fill", .cyan, "Time zone", value: TimeZone.current.identifier.replacingOccurrences(of: "_", with: " ")).id("Time zone").overlay { highlight("Time zone") }
+            divider
+            settingsRow("circle.dotted.circle", .teal, "Reduce motion", value: reduceMotion ? "On · device" : "Follows device").id("Reduce motion").overlay { highlight("Reduce motion") }
+        }
+        VStack(spacing: 10) {
+            NavigationLink(value: AppDestination.about) {
+                Text("\(Text("TwilDiary \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0") · ").foregroundStyle(HomeStyle.secondary))\(Text("About and licenses").fontWeight(.semibold).foregroundStyle(HomeStyle.chipText))")
+                    .font(.app(size: 13)).frame(maxWidth: .infinity, minHeight: 44)
+            }.accessibilityIdentifier("settings-about")
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.center)
+            Button { confirmSignOut = true } label: {
+                Text("Sign out").font(.app(size: 15, weight: .bold)).foregroundStyle(Color(themed: "#ffb3c0"))
+                    .frame(maxWidth: .infinity, minHeight: 52).pillSurface(border: nil)
+            }.disabled(store.busy).padding(.top, 8).accessibilityIdentifier("settings-sign-out").id("Sign out").overlay { highlight("Sign out") }
+        }.frame(maxWidth: .infinity).padding(.horizontal, 12).padding(.top, 8)
+    }
     /// Signing out drops the edits not sent yet, whichever service they're for.
     private var signOutTitle: String {
         let waiting = store.servicesWithWaitingEdits
         return waiting.isEmpty ? "Sign out on this device?"
-            : "Sign out? Edits still waiting for \(waiting.formatted(.list(type: .and))) on this device will be removed."
+            : "Sign out? Pending and failed edits for \(waiting.formatted(.list(type: .and))) on this device will be removed."
     }
     /// With no server sign-in, the diary is the service's: reading it, sending your edits, or synced.
-    private var phoneDiaryState: String {
+    private var diarySyncState: String {
+        if !store.isPreview {
+            let activity = SyncActivity.shared
+            let anime = AniListSync.shared
+            let phase = SyncPhase.current(store)
+            if activity.storageError != nil || JellyDiaryQueue.shared.storageError != nil || phase == .attention { return "Needs attention" }
+            if (AniListSyncAccount.shared.signedIn && anime.comparison?.matches == false) ||
+                MainTracker.allCases.contains(where: { tracker in
+                    guard store.providerSettings.config(for: tracker.provider).isAuthenticated else { return false }
+                    let report = tracker == .trakt ? TraktDirectStore.shared.report : TrackerPreviewStore.shared.reports[tracker]
+                    return report?.comparison.matches == false
+                }) { return "Needs attention" }
+            switch phase {
+            case .syncing where !store.loading && !store.busy: return "Syncing…"
+            case .waiting: return "Edits pending"
+            default: break
+            }
+        }
+        if !store.phoneOnly { return store.loading ? "Refreshing…" : store.busy ? "Saving…" : "Synced" }
         if store.onThisPhone { return "On this phone" }
         guard let service = store.diaryService else { return "Synced" }
         let reading = service == .trakt ? TraktDirectStore.shared.running : TrackerPreviewStore.shared.running == service
@@ -186,25 +252,31 @@ struct SettingsView: View {
     /// connected to. Tapping refreshes it from the server.
     private var diaryCard: some View {
         let titles = store.activeTitles.count, watches = store.activeEvents.count
-        let state = store.phoneOnly ? phoneDiaryState : store.loading ? "Refreshing…" : store.busy ? "Saving…" : "Synced"
-        let tint: Color = state == "Synced" || state == "On this phone" ? Color(themed: "#7fe0b5") : state == "Paused" || state == "Saved copy" ? .orange : HomeStyle.dateChipText
+        let queueState = diarySyncState
+        let state = queueState == "Synced" && store.connectedTrackerNames.isEmpty ? "No trackers connected" : queueState
+        let tint: Color = state == "Synced" || state == "On this phone" ? Color(themed: "#7fe0b5") : state == "Needs attention" || state == "Edits pending" ? .orange : HomeStyle.dateChipText
         return VStack(alignment: .leading, spacing: 0) {
-            Button { Task { if store.phoneOnly { await store.readDiaryServiceIfDue(olderThan: 0) } else { await store.refresh() } } } label: {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("Your diary").font(.app(size: 18, weight: .bold))
-                        Spacer(minLength: 8)
-                        HStack(spacing: 5) { Circle().fill(tint).frame(width: 6, height: 6); Text(state) }
-                            .font(.app(size: 12, weight: .bold)).foregroundStyle(tint).padding(.horizontal, 10).frame(height: 22)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("Your diary").font(.app(size: 18, weight: .bold))
+                    Spacer(minLength: 0)
+                    NavigationLink(value: SettingRoute(page: .centre, section: nil)) {
+                        HStack(spacing: 5) { Circle().fill(tint).frame(width: 6, height: 6); Text(state == "Synced" ? "No pending edits" : state); Image(systemName: "chevron.right").imageScale(.small).accessibilityHidden(true) }
+                            .font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).padding(.horizontal, 10).frame(minHeight: 34)
                             .background(state == "Synced" || state == "On this phone" ? Color(themed: "#1b2b25") : tint.opacity(0.14), in: Capsule())
-                    }
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("diary-sync-status").accessibilityHint("Open Sync Centre")
+                }
+                Button { Task { if store.phoneOnly { await store.readDiaryServiceIfDue(olderThan: 0) } else { await store.refresh() } } } label: {
                     HStack(spacing: 8) {
                         statTile(titles, "titles")
                         statTile(watches, "watches")
                         statTile(driveCount, driveCount == 1 ? "drive" : "drives")
                     }
-                }.foregroundStyle(HomeStyle.primary).padding(17).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.disabled(store.loading || store.busy).accessibilityIdentifier("settings-refresh-diary").accessibilityHint("Refresh your diary from the server")
+                }.foregroundStyle(HomeStyle.primary).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                .disabled(store.loading || store.busy).accessibilityIdentifier("settings-refresh-diary")
+                .id("Refresh your diary").overlay { highlight("Refresh your diary") }.accessibilityHint("Refresh your diary from the server")
+            }.padding(.horizontal, 17).padding(.top, 8).padding(.bottom, 17)
             divider
             NavigationLink(value: AppDestination.statistics) {
                 settingsRow("chart.bar.fill", .purple, "Statistics", subtitle: "Watch time and trends", disclosure: true)
@@ -382,7 +454,7 @@ struct TMDBConnectionView: View {
             VStack(alignment: .leading, spacing: 14) {
                 let custom = store.providerSettings.customTmdbToken != nil
                 SettingsServiceHeader(logo: .tmdb, title: "TMDB", subtitle: "",
-                                      badge: verified ? ("Connected", .good) : checking ? ("Checking…", .plain) : ("Not connected", .missing)) {
+                                      badge: checking ? ("Checking…", .plain) : verified ? ("Connected", .good) : ("Not connected", .missing)) {
                     HStack(spacing: 10) {
                         Button(checking ? "Checking…" : "Check connection") { Task { await check() } }
                             .buttonStyle(SettingsWideButtonStyle()).disabled(checking)
@@ -406,7 +478,8 @@ struct TMDBConnectionView: View {
                                 Button("Save") {
                                     guard store.updateCustomTmdbToken(tokenInput) else { savedMessage = store.error; return }
                                     savedMessage = "Your TMDB token is saved."
-                                    verified = true
+                                    verified = false
+                                    Task { await check() }
                                     editingApi = false
                                 }.buttonStyle(SettingsWideButtonStyle())
                                     .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -415,13 +488,15 @@ struct TMDBConnectionView: View {
                                     Button("Use server key") {
                                         tokenInput = ""
                                         guard store.updateCustomTmdbToken(nil) else { savedMessage = store.error; return }
-                                        savedMessage = "Back to your server’s TMDB key."
+                                        savedMessage = "Using the default key."
+                                        verified = false
+                                        Task { await check() }
                                         editingApi = false
                                     }.buttonStyle(SettingsWideButtonStyle(outlined: true)).accessibilityIdentifier("tmdb-api-reset")
                                 }
                             }
                         }.padding(15)
-                    }.accessibilityIdentifier("tmdb-api-panel")
+                    }.disabled(checking)
                 }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
         }
@@ -433,18 +508,19 @@ struct TMDBConnectionView: View {
     }
 
     private func check() async {
+        guard !checking else { return }
         checking = true; error = nil
         defer { checking = false }
-        if let custom = store.providerSettings.customTmdbToken, !custom.isEmpty {
-            verified = true
-            return
-        }
         do {
-            if store.isPreview {
+            if let custom = store.providerSettings.customTmdbToken, !custom.isEmpty {
+                try await TMDBDirect.verifyConnection(token: custom)
+            } else if store.isPreview {
+                verified = true
+                return
             } else if store.phoneOnly {
                 // No server: the key built into the app is checked with TMDB itself.
                 guard let token = TMDBDirect.builtIn else { throw APIError.message("Add your own TMDB key below.") }
-                _ = try await TMDBDirect.object("configuration", query: [:], token: token)
+                try await TMDBDirect.verifyConnection(token: token)
             } else {
                 let _: EmptyResponse = try await store.read("/api/metadata/status")
             }
@@ -476,6 +552,7 @@ struct ExternalProviderConnectionView: View {
     @State private var apps: ProviderApps?
     @State private var signingIn = false
     @State private var confirmTraktSignOut = false
+    @State private var legacyReview: (ids: Set<String>, direct: Set<String>, destination: String)?
     /// MDBList's code to approve on mdblist.com, while waiting for approval.
     @State private var approval: ProviderDeviceSignIn.Authorization?
     @Environment(\.openURL) private var openURL
@@ -513,7 +590,7 @@ struct ExternalProviderConnectionView: View {
     }
 
     private var pendingOutboxCount: Int {
-        store.outbox.pending(for: provider).count
+        store.outbox.pending(for: provider).count + (tracker.flatMap { TrackerPreviewStore.shared.pending[$0]?.count } ?? 0)
     }
 
     var body: some View {
@@ -550,8 +627,8 @@ struct ExternalProviderConnectionView: View {
         .onAppear { loadFromStore() }
         .task { await loadApps() }
         .onDisappear { signInTask?.cancel(); signInTask = nil }
-        .alert("Sign out of Trakt on this iPhone? Edits still waiting for Trakt stay queued until you sign in again.", isPresented: $confirmTraktSignOut) {
-            Button("Sign out", role: .destructive) { Task { await store.signOutTraktOnPhone(); loadFromStore(); statusMessage = "Signed out of Trakt." } }
+        .alert("Sign out of Trakt on this iPhone? Pending edits stay queued until you sign in again.", isPresented: $confirmTraktSignOut) {
+            Button("Sign out", role: .destructive) { Task { if await store.signOutTraktOnPhone() { loadFromStore(); statusMessage = "Signed out of Trakt." } else { errorMessage = store.error } } }
             Button("Cancel", role: .cancel) {}
         }
     }
@@ -572,6 +649,36 @@ struct ExternalProviderConnectionView: View {
                 .onChange(of: enabled) { _, on in if on { loggingMethod = .serverAndDirectAPI }; persistDraft() }
                 .accessibilityIdentifier("\(provider.rawValue)-enable-toggle")
             if pendingOutboxCount > 0 {
+                let waiting = store.outbox.pending(for: provider)
+                let legacy = waiting.filter { $0.destinations?[provider.rawValue] == nil }
+                let direct = (tracker.flatMap { TrackerPreviewStore.shared.pending[$0] } ?? []).filter { $0.destination == nil }.compactMap(\.id)
+                let count = legacy.count + direct.count
+                if let destination = DiaryStore.destination(currentConfig) {
+                    if count > 0 {
+                        Button("Review \(count) older edits") {
+                            legacyReview = (Set(legacy.map(\.id)), Set(direct), destination)
+                        }
+                        .alert("Send these \(count) older edits to the current \(displayName) account?",
+                               isPresented: Binding(get: { legacyReview != nil }, set: { if !$0 { legacyReview = nil } }), presenting: legacyReview) { review in
+                            Button("Send") {
+                                do {
+                                    if !review.ids.isEmpty { try store.confirmLegacyEdits(review.ids, for: provider, destination: review.destination) }
+                                    if let tracker, !review.direct.isEmpty {
+                                        try TrackerPreviewStore.shared.confirmLegacy(tracker, ids: review.direct, destination: review.destination, store: store)
+                                    }
+                                    Task { await store.flushDirectProviders() }
+                                } catch { errorMessage = FriendlyError.message(error) }
+                            }
+                            Button("Cancel", role: .cancel) {}
+                        } message: { _ in Text("These edits predate account tracking. Send only if they belong to this account.") }
+                    }
+                    if waiting.contains(where: { entry in
+                        guard let saved = entry.destinations?[provider.rawValue] else { return false }
+                        return saved != destination
+                    }) {
+                        Text("Some edits are waiting for the original connection.").font(.footnote)
+                    }
+                }
                 SettingsDivider()
                 HStack {
                     Text("\(pendingOutboxCount) waiting to send").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
@@ -581,10 +688,13 @@ struct ExternalProviderConnectionView: View {
                         Task {
                             syncing = true; defer { syncing = false }
                             errorMessage = nil; statusMessage = nil
+                            if let tracker, !(TrackerPreviewStore.shared.pending[tracker] ?? []).isEmpty {
+                                TrackerPreviewStore.shared.flush(tracker, store: store)
+                            }
                             await store.flushDirectProviders()
                             let pending = store.outbox.pending(for: provider)
-                            if pending.isEmpty { statusMessage = "Everything reached \(displayName)." }
-                            else { errorMessage = "\(pending.count) still waiting. " + (pending.first?.lastError ?? "") }
+                            if pendingOutboxCount == 0 { statusMessage = "Everything reached \(displayName)." }
+                            else { errorMessage = "\(pendingOutboxCount) still waiting. " + (pending.first?.lastError ?? "") }
                         }
                     }.buttonStyle(SettingsPillButtonStyle()).disabled(syncing || !currentConfig.isAuthenticated).accessibilityIdentifier("\(provider.rawValue)-sync-now")
                 }.padding(.horizontal, 15).padding(.vertical, 10)
@@ -623,22 +733,22 @@ struct ExternalProviderConnectionView: View {
         let needsSetup = appClientId == nil
         let developer = isTrakt ? "https://trakt.tv/oauth/applications" : provider == .wetrakr ? "https://api.wetrakr.com/" : provider == .simkl ? "https://simkl.com/settings/developer/" : "https://mdblist.com/developer/"
         let setupInfo: String? = !needsSetup ? nil : isTrakt
-            ? "On trakt.tv/oauth/applications, open your app and add \(ProviderWebSignIn.redirect(for: .trakt)) as a redirect URI, then paste its client ID here."
+            ? "At trakt.tv/oauth/applications, add \(ProviderWebSignIn.redirect(for: .trakt)) as a redirect URI. Paste your client ID here."
             : provider == .mdblist
-            ? "Create a free “Device Code” app on MDBList’s developer page (no redirect needed), then paste its client ID here or under Connections → All keys."
+            ? "Create a Device Code app on MDBList’s developer page. No redirect needed. Paste the client ID here or in All keys."
             : provider == .wetrakr
-            ? "In WeTrakr, open Settings → API, create an app with the redirect \(ProviderWebSignIn.redirect(for: provider)), then paste its client ID (the app key) here."
-            : "Create a free V2 mobile app on \(displayName) with the redirect \(ProviderWebSignIn.redirect(for: provider)), then paste its client ID here or under Connections → All keys."
+            ? "In WeTrakr → Settings → API, create an app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the app key here."
+            : "Create a \(displayName) V2 mobile app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the client ID here or in All keys."
         return VStack(alignment: .leading, spacing: 8) {
             SettingsGroup(label: "Account", info: setupInfo) {
                 SettingsRow(title: signedIn ? (currentConfig.username.map { "@" + $0 } ?? "Signed in") : "Not signed in") {
                     Button(signingIn ? "Signing in…" : signedIn ? "Sign in again" : "Sign in") {
                         if let appId { startSignIn(appId) } else {
-                            errorMessage = "First, paste your \(displayName) app’s client ID below (one-time setup)."
+                            errorMessage = "Paste your \(displayName) client ID below."
                             appIDFocused = true
                         }
                     }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingIn).accessibilityIdentifier("\(provider.rawValue)-sign-in")
-                }.accessibilityIdentifier(isTrakt ? "trakt-sign-in-state" : "\(provider.rawValue)-account")
+                }.accessibilityElement(children: .contain).accessibilityIdentifier(isTrakt ? "trakt-sign-in-state" : "\(provider.rawValue)-account")
                 if let approval {
                     SettingsDivider()
                     VStack(alignment: .leading, spacing: 8) {
@@ -696,7 +806,7 @@ struct ExternalProviderConnectionView: View {
                         .accessibilityIdentifier("trakt-sign-in-state")
                     Button {
                         if let appId { startSignIn(appId) } else {
-                            errorMessage = "First, paste your Trakt app’s client ID below (one-time setup)."
+                            errorMessage = "Paste your Trakt client ID below."
                             appIDFocused = true
                         }
                     } label: {
@@ -717,7 +827,7 @@ struct ExternalProviderConnectionView: View {
                         HStack {
                             Text("One-time setup").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                             Spacer(minLength: 8)
-                            SettingsInfoButton(text: "On trakt.tv/oauth/applications, open your app and add \(ProviderWebSignIn.redirect(for: .trakt)) as a redirect URI (one per line, next to any you have).")
+                            SettingsInfoButton(text: "At trakt.tv/oauth/applications, add \(ProviderWebSignIn.redirect(for: .trakt)) on a new redirect URI line.")
                         }
                         Text("Your Trakt app needs the redirect \(ProviderWebSignIn.redirect(for: .trakt)).")
                             .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
@@ -735,7 +845,7 @@ struct ExternalProviderConnectionView: View {
                     let appId = appClientId ?? ProfileText.line(signInAppID)
                     Button {
                         if let appId { startSignIn(appId) } else {
-                            errorMessage = "First, paste your \(displayName) app ID below (one-time setup)."
+                            errorMessage = "Paste your \(displayName) app ID below."
                             appIDFocused = true
                         }
                     } label: {
@@ -755,7 +865,7 @@ struct ExternalProviderConnectionView: View {
                                 Button("Cancel", role: .cancel) { signInTask?.cancel(); self.approval = nil; signingIn = false }
                                     .buttonStyle(.diarySecondary)
                             }.font(.subheadline)
-                            Text("Waiting for approval… come back here afterwards; it finishes on its own.").font(.caption).foregroundStyle(.secondary)
+                            Text("Return here after approval to finish signing in.").font(.caption).foregroundStyle(.secondary)
                         }.padding(12).background(HomeStyle.round, in: RoundedRectangle(cornerRadius: 14))
                     }
                     if appClientId == nil {
@@ -765,10 +875,10 @@ struct ExternalProviderConnectionView: View {
                                 Text("One-time setup").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                 Spacer(minLength: 8)
                                 SettingsInfoButton(text: provider == .mdblist
-                                    ? "Create a free “Device Code” app on MDBList’s developer page (no redirect needed), then paste its client ID here or under Connections → All keys."
+                                    ? "Create a Device Code app on MDBList’s developer page. No redirect needed. Paste the client ID here or in All keys."
                                     : provider == .wetrakr
-                                    ? "In WeTrakr, open Settings → API, create an app with the redirect \(ProviderWebSignIn.redirect(for: provider)), then paste its client ID (the app key) here."
-                                    : "Create a free V2 mobile app on \(displayName) with the redirect \(ProviderWebSignIn.redirect(for: provider)), then paste its client ID here or under Connections → All keys.")
+                                    ? "In WeTrakr → Settings → API, create an app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the app key here."
+                                    : "Create a \(displayName) V2 mobile app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the client ID here or in All keys.")
                             }
                             Text(apps == nil ? "Checking for TwilDiary’s \(displayName) app…" : "Paste your \(displayName) client ID.")
                                 .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
@@ -897,7 +1007,7 @@ struct ExternalProviderConnectionView: View {
         let badge = currentConfig.statusBadge
         let tone: SettingsTone = badge == "Connected" ? .good : badge == "Configured" ? .configured : .plain
         return SettingsServiceHeader(logo: brand, title: displayName, subtitle: currentConfig.username.map { "@" + $0 } ?? "",
-                                     badge: (badge, tone)) {
+                                     badge: provider == .trakt && !store.traktSignedInOnPhone ? nil : (badge, tone)) {
             if let lastSync = currentConfig.lastSyncedAt, let date = DiaryDate.parse(lastSync) {
                 Text("Last sent \(date.diaryTime(date: .abbreviated))").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
             }
@@ -1109,7 +1219,7 @@ struct AboutView: View {
     var body: some View {
         EdgeToEdgeScroll { VStack(alignment: .leading, spacing: 24) {
             VStack(spacing: 12) { BrandMark().fill(.tint).frame(width: 54, height: 54); Text("TwilDiary").font(.title.bold()); Text("Your stories, at your pace.").foregroundStyle(.secondary); Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0") · Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")").font(.caption) }.frame(maxWidth: .infinity).diaryPanel()
-            VStack(alignment: .leading, spacing: 16) { Text("Attribution & licenses").font(.title2.bold()); Text("Movie & television data").font(.headline); Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.subheadline).foregroundStyle(.secondary); Link("The Movie Database ↗", destination: URL(string: "https://www.themoviedb.org")!); Text("Trakt").font(.headline); Text("Trakt connects your watch history, ratings and watchlist when you authorize it. Scanning prepares a review before changes are applied.").font(.subheadline).foregroundStyle(.secondary); Link("Trakt ↗", destination: URL(string: "https://trakt.tv")!); Text("Icons").font(.headline); Text("Lucide icons are provided under the ISC license.").font(.subheadline).foregroundStyle(.secondary) }.diaryPanel()
+            VStack(alignment: .leading, spacing: 16) { Text("Attribution & licenses").font(.title2.bold()); Text("Movie & television data").font(.headline); Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.subheadline).foregroundStyle(.secondary); Link("The Movie Database ↗", destination: URL(string: "https://www.themoviedb.org")!); Text("Trakt").font(.headline); Text("Trakt syncs watches, ratings and watchlists with your permission. Review changes before applying them.").font(.subheadline).foregroundStyle(.secondary); Link("Trakt ↗", destination: URL(string: "https://trakt.tv")!); Text("Icons").font(.headline); Text("Lucide icons are provided under the ISC license.").font(.subheadline).foregroundStyle(.secondary) }.diaryPanel()
             if let url = Bundle.main.url(forResource: "Lucide-LICENSE", withExtension: "txt"), let license = try? String(contentsOf: url, encoding: .utf8) { DisclosureGroup("Lucide ISC license") { Text(license).font(.caption).textSelection(.enabled).padding(.top, 12) }.diaryPanel() }
         }.padding(16) }.diaryScreenBackground().navigationTitle("About").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
     }

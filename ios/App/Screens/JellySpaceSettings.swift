@@ -73,6 +73,12 @@ enum JellyPrefs {
     static let subtitleRaiseKey = "jellyspace.subtitle.raise"
     /// "Are you still watching?" after this many episodes played on their own in a row (0: never).
     static let stillWatchingKey = "jellyspace.stillWatching"
+    /// "How was it?" as a film or a season ends.
+    static let endRatingKey = "jellyspace.playback.endRating"
+    /// AI motion (new frames in between), HDR boost and the ambient glow (AetherEngine; off to begin with).
+    static let aiMotionKey = "jellyspace.picture.aiMotion"
+    static let hdrBoostKey = "jellyspace.picture.hdrBoost"
+    static let glowKey = "jellyspace.picture.glow"
 }
 
 /// The choices the player's menu and Settings offer for sound and subtitles.
@@ -88,13 +94,16 @@ enum JellySound {
 
 /// The home's rows, in the order you set; any you turned off are left out.
 enum JellyHomeRow: String, CaseIterable, Identifiable {
-    case hero, resume, media, genres, tags, top10, libraries, gems, tonight, forYou, themes, random, favourites, collections
+    case hero, resume, media, because, planned, almost, genres, tags, top10, libraries, gems, tonight, forYou, themes, random, favourites, collections
     var id: String { rawValue }
     var title: String {
         switch self {
         case .hero: "Top poster"
         case .media: "My Media"
         case .resume: "Continue Watching"
+        case .because: "Because you rated"
+        case .planned: "Planned, ready to play"
+        case .almost: "Almost finished"
         case .favourites: "Favourites"
         case .libraries: "Library rows"
         case .genres: "Genres"
@@ -269,13 +278,17 @@ enum JellySecrets {
         guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    static func write(_ account: String, _ value: String?) {
-        SecItemDelete(query(account) as CFDictionary)
-        guard let value, !value.isEmpty else { return }
-        var add = query(account)
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+    @discardableResult static func write(_ account: String, _ value: String?) -> Bool {
+        let item = query(account)
+        guard let value, !value.isEmpty else {
+            let status = SecItemDelete(item as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let changes: [String: Any] = [kSecValueData as String: Data(value.utf8),
+                                      kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+        let status = SecItemUpdate(item as CFDictionary, changes as CFDictionary)
+        guard status == errSecItemNotFound else { return status == errSecSuccess }
+        return SecItemAdd(item.merging(changes) { _, new in new } as CFDictionary, nil) == errSecSuccess
     }
 }
 
@@ -284,7 +297,7 @@ enum JellySecrets {
 @MainActor enum JellyAccount {
     private static let userKey = "jellyspace.account.user", nameKey = "jellyspace.account.name", serverKey = "jellyspace.account.server"
     static var token: String? {
-        guard let server = JellyfinSettings.address?.absoluteString, UserDefaults.standard.string(forKey: serverKey) == server else { return nil }
+        guard let server = JellyfinSettings.home?.absoluteString, UserDefaults.standard.string(forKey: serverKey) == server else { return nil }
         // Read from the Keychain once (asked often: playback reports, the client).
         if cachedToken == nil { cachedToken = .some(JellySecrets.read("user-token")) }
         return cachedToken ?? nil
@@ -293,11 +306,25 @@ enum JellySecrets {
     static var userID: String? { token == nil ? nil : UserDefaults.standard.string(forKey: userKey) }
     static var userName: String? { token == nil ? nil : UserDefaults.standard.string(forKey: nameKey) }
     static func save(_ session: JellyAuth.Session) {
-        guard let server = JellyfinSettings.address?.absoluteString else { return }
+        guard let server = JellyfinSettings.home?.absoluteString else { return }
         UserDefaults.standard.set(server, forKey: serverKey)
         UserDefaults.standard.set(session.User.Id, forKey: userKey)
         UserDefaults.standard.set(session.User.Name, forKey: nameKey)
         JellySecrets.write("user-token", session.AccessToken)
+        cachedToken = nil
+        JellySpace.resetKey()
+    }
+    /// The sign-in as it's kept, and one put back (switching servers).
+    static var kept: (token: String, user: String, name: String)? {
+        guard let token, let user = userID else { return nil }
+        return (token, user, userName ?? "")
+    }
+    static func keep(token: String?, user: String?, name: String?) {
+        let defaults = UserDefaults.standard
+        defaults.set(token == nil ? nil : JellyfinSettings.home?.absoluteString, forKey: serverKey)
+        defaults.set(user, forKey: userKey)
+        defaults.set(name, forKey: nameKey)
+        JellySecrets.write("user-token", token)
         cachedToken = nil
         JellySpace.resetKey()
     }
@@ -310,6 +337,8 @@ enum JellySecrets {
         JellySpace.resetKey()
         // Nothing of the server kept on the phone.
         JellyDiskCache.clear()
+        JellyPickStore.shared.forget()
+        JellyPeopleLikes.forget()
     }
 }
 
@@ -317,13 +346,14 @@ enum JellySecrets {
 
 /// The pages under Settings → JellySpace, each holding one kind of setting.
 enum JellySettingsPage: String, Hashable, CaseIterable {
-    case preferences, home, libraries, engines, playback, skipping, subtitles, gestures, requests, musicDiary, server
+    case preferences, home, libraries, connection, engines, playback, skipping, subtitles, gestures, requests, musicDiary, server
     var title: String {
         switch self {
         case .server: "Server"
         case .preferences: "Preferences"
         case .home: "Home"
         case .libraries: "Libraries"
+        case .connection: "Connection"
         case .playback: "Playback"
         case .skipping: "Skipping"
         case .subtitles: "Subtitles"
@@ -338,6 +368,7 @@ enum JellySettingsPage: String, Hashable, CaseIterable {
         case .preferences: "slider.horizontal.3"
         case .home: "house.fill"
         case .libraries: "books.vertical.fill"
+        case .connection: "network"
         case .playback: "play.rectangle.fill"
         case .skipping: "forward.end.fill"
         case .subtitles: "captions.bubble.fill"
@@ -353,6 +384,7 @@ enum JellySettingsPage: String, Hashable, CaseIterable {
         case .preferences: .cyan
         case .home: .blue
         case .libraries: .indigo
+        case .connection: .green
         case .playback: .red
         case .skipping: .orange
         case .subtitles: .yellow
@@ -403,6 +435,8 @@ struct JellySpaceSettingsView: View {
                     JellySettingsLink(page: .home)
                     SettingsDivider()
                     JellySettingsLink(page: .libraries, value: libraries.isEmpty ? nil : "\(shownCount) of \(libraries.count) shown")
+                    SettingsDivider()
+                    JellySettingsLink(page: .connection)
                 }
                 SettingsGroup(label: "Player") {
                     JellyPreferencesLink()
@@ -486,6 +520,8 @@ private struct JellySettingsLink: View {
 /// One page under Settings → JellySpace, in sections.
 struct JellySettingsPageView: View {
     let page: JellySettingsPage
+    @State private var librarySignIn: JellySignInSheet.Mode?
+    @State private var libraryAccount = JellyAccount.userName
     @AppStorage(JellyPrefs.hiddenKey) private var hiddenRaw = "{}"
     @State private var libraries: [JellyfinLibrary] = JellySettingsLibraries.cached
 
@@ -502,21 +538,37 @@ struct JellySettingsPageView: View {
         }
         .jellyFaceLock()
         .jellyPage()
-        .task {
+        .sheet(item: $librarySignIn, onDismiss: { libraryAccount = JellyAccount.userName }) { JellySignInSheet(mode: $0) }
+        .task(id: libraryAccount) {
             guard page == .home || page == .libraries else { return }
             let found = await JellySettingsLibraries.load()
             if found != libraries { libraries = found }
         }
     }
+    private func connectToJellyfin(_ label: String, message: String) -> some View {
+        SettingsGroup(label: label) {
+            SettingsFootnote(text: message).padding(16)
+            JellySettingsRows.button("Sign in with Quick Connect", accent: ThemeStore.accent) { librarySignIn = .quick }
+            SettingsDivider()
+            JellySettingsRows.button("Sign in with password", accent: ThemeStore.accent) { librarySignIn = .password }
+        }
+    }
     private func pageScroll(_ hiddenItems: [String: String]) -> some View {
-        EdgeToEdgeScroll {
-            LazyVStack(alignment: .leading, spacing: 22) {
+        EdgeToEdgeScroll(opaqueHeader: true) {
+            // A search result can target a section far below the first screen.
+            // Register every section before ScrollViewReader makes the initial jump.
+            VStack(alignment: .leading, spacing: 22) {
                 switch page {
                 case .home:
                     EmptyView()
                 case .libraries:
-                    JellyLibrariesGroup(libraries: libraries, hiddenItems: hiddenItems, hiddenRaw: $hiddenRaw)
+                    if libraryAccount == nil && libraries.isEmpty {
+                        connectToJellyfin("Libraries", message: "Sign in to choose which libraries to show.")
+                    } else {
+                        JellyLibrariesGroup(libraries: libraries, hiddenItems: hiddenItems, hiddenRaw: $hiddenRaw)
+                    }
                 case .preferences: JellyPreferencesGroups()
+                case .connection: JellyConnectionGroups()
                 case .playback: JellyPlaybackGroups()
                 case .skipping: JellySkippingGroups()
                 case .subtitles: JellySubtitlesGroups()
@@ -524,7 +576,12 @@ struct JellySettingsPageView: View {
                 case .gestures: JellyGesturesGroup()
                 case .requests: JellyRequestsGroup()
                 case .musicDiary: JellyMusicDiaryGroups()
-                case .server: JellyServerGroups()
+                case .server:
+                    if libraryAccount == nil && JellyAdmin.client == nil {
+                        connectToJellyfin("Server", message: "Sign in as a Jellyfin admin to manage this server.")
+                    } else {
+                        JellyServerGroups().id(libraryAccount)
+                    }
                 }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 40)
         }
@@ -533,9 +590,9 @@ struct JellySettingsPageView: View {
 }
 
 /// The rows the settings groups are made of.
-@MainActor private enum JellySettingsRows {
+@MainActor enum JellySettingsRows {
     static func toggle(_ title: String, _ value: Binding<Bool>, accent: Color) -> some View {
-        SettingsLine(title: title) { Toggle("", isOn: value).labelsHidden().tint(accent).accessibilityLabel(title) }
+        SettingsLine(title: title) { Toggle("", isOn: value).labelsHidden().tint(ThemeStore.current.native ? Color(uiColor: .systemGreen) : accent).accessibilityLabel(title) }
     }
     static func choice<Value: Hashable>(_ title: String, _ value: Binding<Value>, _ options: [(String, Value)]) -> some View {
         SettingsLine(title: title) {
@@ -585,7 +642,7 @@ private struct JellyAccountGroup: View {
                         Menu {
                             ForEach(profiles) { profile in
                                 Button {
-                                    if let server = JellyfinSettings.address?.absoluteString { JellyfinUser.choose(profile.Id, server: server) }
+                                    if let server = JellyfinSettings.home?.absoluteString { JellyfinUser.choose(profile.Id, server: server) }
                                     watchingAs = profile.Id
                                 } label: { Label(profile.Name ?? "User", systemImage: watchingAs == profile.Id ? "checkmark" : "person") }
                             }
@@ -642,12 +699,14 @@ private struct JellyLibrariesGroup: View {
 
 /// Playback: the next episode, watching, and the picture.
 private struct JellyPlaybackGroups: View {
+    @Environment(\.settingsFocus) private var focus
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @AppStorage(JellyPrefs.autoplayKey) private var autoplay = true
     @AppStorage(JellyPrefs.countdownKey) private var countdown = 5
     @AppStorage(JellyPrefs.stillWatchingKey) private var stillWatching = 3
     @AppStorage(JellyPrefs.resumeKey) private var resume = true
     @AppStorage(JellyPrefs.ratingCardKey) private var ratingCard = true
+    @AppStorage(JellyPrefs.endRatingKey) private var endRating = true
     @AppStorage(JellyPrefs.timeModeKey) private var timeMode = "left"
     @AppStorage(JellyPrefs.batteryKey) private var battery = true
     @AppStorage(JellyPrefs.seekPreviewsKey) private var seekPreviews = true
@@ -664,6 +723,8 @@ private struct JellyPlaybackGroups: View {
                     JellySettingsRows.choice("Countdown", $countdown, [("5 seconds", 5), ("10 seconds", 10), ("15 seconds", 15)])
                     SettingsDivider()
                     JellySettingsRows.choice("Ask if still watching", $stillWatching, JellySound.stillWatching)
+                } else if focus == "Next episode" {
+                    Text("Turn on Play next episode to set Countdown and Ask if still watching.").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
                 }
             }
             SettingsGroup(label: "Watching") {
@@ -671,11 +732,13 @@ private struct JellyPlaybackGroups: View {
                 SettingsDivider()
                 JellySettingsRows.toggle("Rating at the start", $ratingCard, accent: accent)
                 SettingsDivider()
+                JellySettingsRows.toggle("Rate at the end", $endRating, accent: accent)
+                SettingsDivider()
                 JellySettingsRows.choice("Time shown", $timeMode, [("Time left", "left"), ("Total time", "total")])
                 SettingsDivider()
                 JellySettingsRows.toggle("Seek previews", $seekPreviews, accent: accent)
                 SettingsDivider()
-                JellySettingsRows.toggle("Battery", $battery, accent: accent)
+                JellySettingsRows.toggle("Show battery level", $battery, accent: accent)
             }
             SettingsGroup(label: "Buttons") {
                 JellySettingsRows.toggle("Cast", $castButton, accent: accent)
@@ -698,7 +761,7 @@ private struct JellySkippingGroups: View {
     @AppStorage(JellyPrefs.introDBKey) private var introDB = true
     @AppStorage(JellyPrefs.skipSecondsKey) private var skipSeconds = 15
 
-    private static let skipModes = JellySkipMode.allCases.map { ($0.rawValue, $0.rawValue) }
+    private static let skipModes = JellySkipMode.allCases.map { ($0 == .button ? "Show skip button" : $0.rawValue, $0.rawValue) }
 
     var body: some View {
         Group {
@@ -730,7 +793,7 @@ private struct JellyPreferencesLink: View {
     @AppStorage(JellyPrefs.fillKey) private var fill = JellyFill.fit.rawValue
     var body: some View {
         let language = JellySubtitleChoices.languages.first { $0.1 == audio && !audio.isEmpty }?.0
-        JellySettingsLink(page: .preferences, value: [language, fill].compactMap { $0 }.joined(separator: " · "))
+        JellySettingsLink(page: .preferences, value: [language, "Aspect · " + fill].compactMap { $0 }.joined(separator: " · "))
     }
 }
 
@@ -762,12 +825,13 @@ private struct JellyAudioLanguageGroup: View {
                 JellySettingsRows.choice("Second choice", $second, languages.map { $0.1.isEmpty ? ("None", "") : $0 })
             }
         }
-        JellyDecoderNote(text: "File's choice plays the track the file marks as its default.")
+        JellyDecoderNote(text: "“File’s choice” plays the default track.")
     }
 }
 
 /// Privacy: JellySpace behind Face ID, and how soon it locks again.
 private struct JellyPrivacyGroup: View {
+    @Environment(\.settingsFocus) private var focus
     @AppStorage(JellyPrefs.faceLockKey) private var on = false
     @AppStorage(JellyPrefs.faceLockAfterKey) private var after = 0
     @AppStorage("theme") private var theme = DiaryTheme.twilight
@@ -785,12 +849,15 @@ private struct JellyPrivacyGroup: View {
             if on {
                 SettingsDivider()
                 JellySettingsRows.choice("Lock again", $after, JellyPrefs.faceLockAfterChoices)
+            } else if focus == "Privacy" {
+                Text("Turn on Face ID lock to choose when to lock again.").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
             }
         }
-        JellyDecoderNote(text: "Face ID (or your passcode) each time you open JellySpace, and again when you come back to the app after the time above. Hidden in the app switcher.")
+        if let problem = JellyFaceLock.shared.problem { JellyDecoderNote(text: problem) }
+        JellyDecoderNote(text: "When locked, JellySpace requires Face ID or a passcode on entry and after the delay. App switcher previews are hidden.")
             .alert("Set a passcode first", isPresented: $needsPasscode) {
                 Button("OK", role: .cancel) {}
-            } message: { Text("The lock uses Face ID or your iPhone’s passcode. Turn on a passcode in iOS Settings → Face ID & Passcode, then try again.") }
+            } message: { Text("Set a passcode in Settings → Face ID & Passcode, then try again.") }
     }
 }
 
@@ -806,6 +873,7 @@ private struct JellyAspectGroup: View {
 }
 
 private struct JellyRememberGroup: View {
+    @Environment(\.settingsFocus) private var focus
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @AppStorage(JellyPrefs.rememberTracksKey) private var rememberTracks = true
     @AppStorage(JellyPreferences.perShowKey) private var perShow = true
@@ -818,13 +886,15 @@ private struct JellyRememberGroup: View {
             if rememberTracks {
                 SettingsDivider()
                 JellySettingsRows.toggle("Carry across a show's episodes", $perShow, accent: accent)
+            } else if focus == "Remembering" {
+                Text("Turn on Remember audio and subtitles to carry choices across episodes.").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
             }
             SettingsDivider()
             JellySettingsRows.toggle("Remember aspect ratio per show", $fillPerShow, accent: accent)
         }
         JellyDecoderNote(text: rememberTracks && perShow
-            ? "Each show keeps its own: Japanese audio for an anime, English for a sitcom. Then your defaults, then the file's own."
-            : rememberTracks ? "Your last choice anywhere, then your defaults, then the file's own." : "Your defaults, then the file's own.")
+            ? "Last choice per show → your defaults → file defaults."
+            : rememberTracks ? "Last choice overall → your defaults → file defaults." : "Your defaults → file defaults.")
     }
 }
 
@@ -870,7 +940,7 @@ private struct JellySubtitlePreviewCard: View {
             ZStack(alignment: .bottom) {
                 LinearGradient(colors: [Color(red: 0.42, green: 0.62, blue: 0.78), Color(red: 0.26, green: 0.42, blue: 0.3)], startPoint: .top, endPoint: .bottom)
                 Color(red: 0.17, green: 0.25, blue: 0.17).frame(height: height * 0.36)
-                JellyPlainSubtitle(text: "That's the third one this week.", look: look, points: max(9, JellySubtitleLook.points(screenHeight: height, size: size)))
+                JellyPlainSubtitle(text: "That's the third one this week.", look: look, points: max(11, 16 * CGFloat(size)))
                     .padding(.horizontal, 12)
                     .padding(.bottom, height * 0.08 + height * raise)
             }
@@ -879,7 +949,7 @@ private struct JellySubtitlePreviewCard: View {
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(alignment: .topLeading) {
-            Text("Preview").font(.app(size: 11, weight: .semibold)).foregroundStyle(.white)
+            Text("Preview").font(.app(size: 13, weight: .semibold)).foregroundStyle(.white)
                 .padding(.horizontal, 8).frame(height: 22).background(.black.opacity(0.45), in: Capsule()).padding(10)
         }
         .animation(.easeOut(duration: 0.15), value: look)
@@ -982,6 +1052,7 @@ private struct JellySubtitleEdgeGroup: View {
 }
 
 private struct JellySubtitleBoxGroup: View {
+    @Environment(\.settingsFocus) private var focus
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @AppStorage(JellyPrefs.subtitleBoxKey) private var box = false
     @AppStorage(JellySubtitlePrefs.boxOpacityKey) private var boxOpacity = 0.6
@@ -993,6 +1064,8 @@ private struct JellySubtitleBoxGroup: View {
                 SettingsDivider()
                 JellySliderRow(title: "Box opacity", shown: "\(Int((boxOpacity * 100).rounded()))%", value: $boxOpacity,
                                range: 0.1...1, step: 0.05, accent: theme.accent)
+            } else if focus == "Background" {
+                Text("Turn on Box behind the text to change Box opacity.").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
             }
         }
     }
@@ -1040,19 +1113,22 @@ private struct JellySubtitleLanguageGroup: View {
 }
 
 private struct JellySubtitleStyledGroup: View {
+    @Environment(\.settingsFocus) private var focus
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @AppStorage(JellySubtitlePrefs.styledKey) private var styled = "full"
     @AppStorage(JellySubtitlePrefs.styledSizeKey) private var styledSize = true
 
     var body: some View {
         SettingsGroup(label: "Styled subtitles (anime)") {
-            JellySettingsRows.choice("Draw them", $styled, JellySubtitleChoices.styled)
+            JellySettingsRows.choice("Styled subtitle rendering", $styled, JellySubtitleChoices.styled)
             if styled == "full" {
                 SettingsDivider()
-                JellySettingsRows.toggle("Apply my size to them", $styledSize, accent: theme.accent)
+                JellySettingsRows.toggle("Use my subtitle size", $styledSize, accent: theme.accent)
+            } else if focus == "Styled subtitles (anime)" {
+                Text("Choose As made to apply your size to styled subtitles.").font(.footnote).foregroundStyle(.secondary).padding(.vertical, 8)
             }
         }
-        Text(styled == "full" ? "As made: their own fonts, colours and places, as Infuse shows them." : "Mine: as plain text, in the look set above.")
+        Text(styled == "full" ? "Keep the original fonts, colours and placement." : "Use the text style chosen above.")
             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4).padding(.top, -14)
     }
 }
@@ -1062,7 +1138,7 @@ private struct JellySubtitlePictureGroup: View {
     @AppStorage(JellySubtitlePrefs.picturesKey) private var pictures = "full"
     var body: some View {
         SettingsGroup(label: "Picture subtitles (PGS)") {
-            JellySettingsRows.choice("Draw them", $pictures, JellySubtitleChoices.styled)
+            JellySettingsRows.choice("Picture subtitle rendering", $pictures, JellySubtitleChoices.styled)
         }
     }
 }
@@ -1092,12 +1168,21 @@ struct JellyEnginesGroups: View {
     @AppStorage(JellyPrefs.dialogueKey) private var dialogue = 0
     @AppStorage(JellyPrefs.nightKey) private var night = false
     @AppStorage(JellyPrefs.boostKey) private var boost = 0
+    @AppStorage(JellyPrefs.aiMotionKey) private var aiMotion = false
+    @AppStorage(JellyPrefs.hdrBoostKey) private var hdrBoost = false
+    @AppStorage(JellyPrefs.glowKey) private var glow = false
     @AppStorage(JellyPrefs.mpvSuperResolutionKey) private var superResolution = "off"
     @AppStorage(JellyPrefs.mpvSmoothKey) private var smooth = 0
     @AppStorage(JellyPrefs.gpuZoomKey) private var gpuZoom = false
     @AppStorage(JellyPrefs.mpvCompositeKey) private var composite = JellyMPV.compositesByDefault
     @State private var moved = JellyMPVChoice.count
     private static let upscales = JellyUpscale.allCases.map { ($0.title, $0) }
+    static func enhanceNote(smooth: Bool, hdr: Bool) -> String {
+        let what = "AI motion draws new frames for SDR video up to 1080p and 30 fps. HDR boost brightens SDR highlights. AetherEngine only, and paused by heat or Low Power Mode."
+        if !smooth, !hdr { return what + " This iPhone supports neither." }
+        if !smooth { return what + " This iPhone doesn’t support AI motion." }
+        return hdr ? what : what + " This iPhone has no HDR screen."
+    }
     private static let smoothRates: [(String, Int)] = [("Off", 0), ("60 Hz", 60), ("120 Hz", 120)]
 
     var body: some View {
@@ -1112,7 +1197,7 @@ struct JellyEnginesGroups: View {
                 .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 12)
                 .accessibilityIdentifier("jellyspace-default-engine")
             }
-            JellyDecoderNote(text: "Auto: AetherEngine with the phone's hardware decoder where it can. AetherEngine: its own decoder for everything. A video you moved to the other engine in the player stays on it.")
+            JellyDecoderNote(text: "Auto prefers hardware decoding. Try mpv for format or subtitle issues. Saved video choices override this setting.")
             SettingsGroup(label: "AetherEngine") {
                 JellySettingsRows.choice("Upscaling", $upscale, Self.upscales)
                 SettingsDivider()
@@ -1122,17 +1207,26 @@ struct JellyEnginesGroups: View {
                 SettingsDivider()
                 JellySettingsRows.choice("Volume boost", $boost, JellySound.boost)
             }
-            JellyDecoderNote(text: "Upscaling uses Apple's super resolution and MetalFX on video below 1080p. mpv plays the sound as the file has it.")
+            JellyDecoderNote(text: "Auto upscales low-fps video below 1080p. “Always” also covers 1080p. Audio controls are AetherEngine only.")
+            SettingsGroup(label: "Picture enhancements") {
+                JellySettingsRows.toggle("AI motion", $aiMotion, accent: accent).disabled(!JellyEnhancer.canSmooth)
+                SettingsDivider()
+                JellySettingsRows.toggle("HDR boost", $hdrBoost, accent: accent).disabled(!JellyEnhancer.canHDR)
+                SettingsDivider()
+                JellySettingsRows.toggle("Ambient glow", $glow, accent: accent)
+            }
+            JellyDecoderNote(text: Self.enhanceNote(smooth: JellyEnhancer.canSmooth, hdr: JellyEnhancer.canHDR))
             SettingsGroup(label: "mpv") {
                 JellySettingsRows.choice("Super resolution", $superResolution, JellyPlayerView.superResolutions)
                 SettingsDivider()
                 JellySettingsRows.choice("Smooth motion", $smooth, Self.smoothRates)
                 SettingsDivider()
-                JellySettingsRows.toggle("GPU Enabled Zoom", $gpuZoom, accent: accent)
+                JellySettingsRows.toggle("Use GPU for zoom", $gpuZoom, accent: accent)
+                Text("Keeps subtitle styles in Fill. Switching may briefly blank the screen. Original uses the GPU.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).padding(.horizontal, 16).padding(.bottom, 10)
                 SettingsDivider()
                 JellySettingsRows.toggle("Subtitles in the picture", $composite, accent: accent)
             }
-            JellyDecoderNote(text: "Super resolution and smooth motion pause while the phone is hot or in Low Power Mode. GPU Enabled Zoom: Fill keeps styled subtitles as made, with a second of black as you switch; off (as it starts), Fill is instant and cooler. Original always uses the GPU. Subtitles in the picture: mpv draws them into each frame; off, they're drawn over it.")
+            JellyDecoderNote(text: "Low Power Mode or heat pauses super resolution and smooth motion. In-picture subtitles render in each frame.")
             SettingsGroup(label: "Videos") {
                 Button(role: .destructive) {
                     JellyMPVChoice.forgetAll()
@@ -1152,7 +1246,7 @@ struct JellyEnginesGroups: View {
 private struct JellyDecoderNote: View {
     let text: String
     var body: some View {
-        Text(text).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4).padding(.top, -14)
+        Text(text).font(.subheadline).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4).padding(.top, -10)
     }
 }
 
@@ -1166,11 +1260,13 @@ private struct JellyGesturesGroup: View {
 
     var body: some View {
         SettingsGroup(label: "Gestures") {
-            JellySettingsRows.toggle("Swipe to move through", $swipeSeek, accent: theme.accent)
+            JellySettingsRows.toggle("Swipe horizontally to seek", $swipeSeek, accent: theme.accent)
             SettingsDivider()
-            JellySettingsRows.toggle("Brightness and volume swipes", $swipeLevels, accent: theme.accent)
+            SettingsLine(title: "Swipe up or down", subtitle: "Left: brightness · Right: volume") {
+                Toggle("Swipe up or down", isOn: $swipeLevels).labelsHidden().tint(theme.switchTint).accessibilityLabel("Swipe up or down")
+            }
             SettingsDivider()
-            JellySettingsRows.toggle("Hold for 2x", $hold, accent: theme.accent)
+            JellySettingsRows.toggle("Hold for 2× speed", $hold, accent: theme.accent)
         }
     }
 }
@@ -1205,19 +1301,35 @@ private struct JellyRequestsGroup: View {
     /// Read from the Keychain once the group is up.
     @State private var seerrKey = ""
     @State private var seerrNotice: String?
+    @State private var saving = false
+    @State private var confirmRemoval = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsGroup(label: "Requests") {
-                TextField("Jellyseerr address", text: $seerrAddress)
+                Text("Jellyseerr address").font(.app(size: 14, weight: .medium)).foregroundStyle(HomeStyle.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 12).accessibilityHidden(true)
+                TextField("Jellyseerr address", text: $seerrAddress, prompt: Text(verbatim: "https://server.example").foregroundColor(.secondary))
                     .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                     .font(.app(size: 15)).padding(.horizontal, 16).frame(minHeight: 48).accessibilityIdentifier("jellyspace-seerr-address")
                 SettingsDivider()
-                SecureField("API key", text: $seerrKey)
+                Text("API key").font(.app(size: 14, weight: .medium)).foregroundStyle(HomeStyle.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.top, 12).accessibilityHidden(true)
+                SecureField("API key", text: $seerrKey, prompt: Text("Enter your key").foregroundColor(HomeStyle.secondary))
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .font(.app(size: 15)).padding(.horizontal, 16).frame(minHeight: 48).accessibilityIdentifier("jellyspace-seerr-key")
                 SettingsDivider()
                 JellySettingsRows.button("Save", accent: theme.accent) { Task { await saveSeerr() } }
+                if !savedAddress.isEmpty {
+                    SettingsDivider()
+                    JellySettingsRows.button("Remove connection", accent: .red) { confirmRemoval = true }
+                }
+            }
+            .disabled(saving)
+            .confirmationDialog("Remove Jellyseerr?", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                Button("Remove", role: .destructive) { removeSeerr() }
             }
             if let seerrNotice { Text(seerrNotice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
         }
@@ -1227,28 +1339,32 @@ private struct JellyRequestsGroup: View {
         }
     }
     private func saveSeerr() async {
-        let address = seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines), key = seerrKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        // No address: removed, its key with it (which stayed in the Keychain).
-        guard !address.isEmpty else {
-            JellySecrets.write("seerr-key", nil)
-            savedAddress = ""; seerrKey = ""; seerrOn = true
-            seerrNotice = "Removed"
-            return
-        }
-        guard JellyfinSettings.normalized(address) != nil else { seerrNotice = "Check the address"; return }
+        guard !saving else { return }
+        let address = seerrAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = seerrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty, let base = JellyfinSettings.normalized(address) else { seerrNotice = "Check the address"; return }
         guard !key.isEmpty else { seerrNotice = "Enter the API key"; return }
-        savedAddress = address
-        JellySecrets.write("seerr-key", key)
-        guard let seerr = JellySpace.seerr else { seerrNotice = "Check the address"; return }
+        saving = true
+        defer { saving = false }
         seerrNotice = "Checking…"
         do {
-            try await seerr.check()
+            try await JellySeerr(base: base, key: key).check()
+            try Task.checkCancellation()
+            guard JellySecrets.write("seerr-key", key) else { seerrNotice = "Couldn’t save the key"; return }
+            savedAddress = address
             seerrOn = true
             seerrNotice = "Connected"
         } catch {
-            seerrOn = false
-            seerrNotice = FriendlyError.message(error)
+            seerrNotice = savedAddress.isEmpty ? "Connection failed" : "Connection failed. Previous settings kept."
         }
+    }
+    private func removeSeerr() {
+        guard JellySecrets.write("seerr-key", nil) else { seerrNotice = "Couldn’t remove the key"; return }
+        savedAddress = ""
+        seerrAddress = ""
+        seerrKey = ""
+        seerrOn = true
+        seerrNotice = "Removed"
     }
 }
 
@@ -1296,7 +1412,7 @@ struct JellySignInSheet: View {
                     if let code {
                         Text(code).font(.app(size: 44, weight: .bold, design: .monospaced)).tracking(6)
                             .foregroundStyle(HomeStyle.primary).frame(maxWidth: .infinity).accessibilityIdentifier("jellyspace-quick-code")
-                        Text("Enter this code under Quick Connect in another Jellyfin app you're signed in to.")
+                        Text("Enter this code in Quick Connect on a signed-in Jellyfin device.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity)
                         ProgressView().frame(maxWidth: .infinity)
                     } else if failure == nil {

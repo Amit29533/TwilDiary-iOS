@@ -56,11 +56,22 @@ import TwilDiaryCore
         let diary = Workspace(titles: [up, other], episodes: [],
                               events: [WatchEvent(id: "trakt-1", operationId: "a", titleId: "movie:14160", episodeId: nil, watchedAt: "2026-11-01T10:00:00.000Z", recordedAt: "2026-11-01T10:00:00.000Z"),
                                        WatchEvent(id: "trakt-2", operationId: "b", titleId: "movie:603", episodeId: nil, watchedAt: "2026-11-02T10:00:00.000Z", recordedAt: "2026-11-02T10:00:00.000Z")],
-                              locations: [])
+                              locations: [.jellyfin(titleId: up.id, folder: "/Up", season: nil, fileCount: 1, checkedAt: "x")])
         let shown = DiaryStore.hidingTrashed(diary, ["movie:14160"])
+        XCTAssertTrue(shown.locations.isEmpty)
+        XCTAssertNoThrow(try DiaryExport(workspace: shown).toWorkspace())
         XCTAssertEqual(shown.titles.map(\.id), ["movie:603"])
         XCTAssertEqual(shown.events.map(\.titleId), ["movie:603"])
         XCTAssertEqual(DiaryStore.hidingTrashed(diary, []).titles.count, 2, "nothing trashed: nothing hidden")
+    }
+
+    func testConflictKeepsConcurrentAdditionsAndDoesNotReviveRemovedFolders() {
+        func folder(_ name: String) -> FileLocation {
+            .jellyfin(titleId: "tv:1", folder: name, season: nil, fileCount: 1, checkedAt: "x")
+        }
+        let a = folder("/a"), b = folder("/b"), c = folder("/c"), d = folder("/d")
+        let result = PhoneExtras.reconcile([a, b], local: [a, c], remote: [b, d])
+        XCTAssertEqual(result, [c, d])
     }
 
     func testClearedEntryIsKeptButLeavesNoTrace() {

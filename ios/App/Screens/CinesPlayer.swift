@@ -42,8 +42,22 @@ import WebKit
 
     @ObservationIgnored private var ready = false
     @ObservationIgnored private var started = false
+    /// Kept here: a web view holds its delegate weakly.
+    @ObservationIgnored private lazy var watcher = CinesPageWatcher(owner: self)
     @ObservationIgnored private var away = false
     @ObservationIgnored private var made: WKWebView?
+    /// Loads the page again when it doesn't get ready (see waitForPage).
+    @ObservationIgnored private var waiting: Task<Void, Never>?
+    @ObservationIgnored private var tries = 0
+    /// Reloads of a clip that hasn't played since.
+    @ObservationIgnored private var stuck = 0
+    /// Where the clip was as iOS closed the page, in seconds.
+    @ObservationIgnored private var resumeAt = 0.0
+    /// How long each load of the page may take to get ready, in seconds. After the last, it goes on
+    /// only for a clip that's wanted now.
+    @ObservationIgnored var patience: [Double] = [6, 10, 20]
+    /// The page (a test gives its own).
+    @ObservationIgnored var page: () -> String = { CinesPlayer.html }
     /// Made on first use, then kept for the whole feed.
     var web: WKWebView {
         if let made { return made }
@@ -61,6 +75,8 @@ import WebKit
     func play(_ id: String) {
         guard id != current else { if !away { resume() }; return }
         current = id
+        stuck = 0
+        resumeAt = 0
         progress = 0
         duration = 0
         playing = false
@@ -76,6 +92,10 @@ import WebKit
     func reload() {
         guard let current else { return }
         ended = false
+        guard ready else { start(); return }
+        // Loaded again twice and still not playing: the page itself anew, not the same player once more.
+        stuck += 1
+        guard stuck < 3 else { stuck = 0; freshPage(); return }
         load(current)
         run("player.playVideo()")
     }
@@ -101,17 +121,21 @@ import WebKit
     }
     func stop() {
         run("player.stopVideo()")
+
         current = nil
         progress = 0
         playing = false
     }
     private func resume() {
         paused = false
+        // The page went meanwhile (see pageClosed): loaded again, it plays the clip by itself.
+        guard ready else { if current != nil { start() }; return }
         run("player.playVideo()")
     }
-    private func load(_ id: String) {
+    private func load(_ id: String, at seconds: Double = 0) {
+        resumeAt = 0
         // The id was checked against YouTube's id characters when the feed read it.
-        run("player.loadVideoById('\(id)');" + (muted ? "player.mute();" : "player.unMute();"))
+        run("player.loadVideoById('\(id)',\(max(0, seconds)));" + (muted ? "player.mute();" : "player.unMute();"))
         if away { run("player.pauseVideo()") }
     }
     private func run(_ script: String) {
@@ -122,20 +146,47 @@ import WebKit
     // MARK: The page
 
     private func start() {
-        guard !started else { return }
+        guard !started, !ready else { return }
         started = true
-        web.loadHTMLString(Self.html, baseURL: URL(string: Self.origin))
+        web.loadHTMLString(page(), baseURL: URL(string: Self.origin))
+        waitForPage(patience[min(tries, patience.count - 1)])
+    }
+    /// The page isn't always ready in the end: YouTube's script didn't load, or its player never
+    /// answered. Every retry asked a page that wasn't there, so no trailer started until the app was
+    /// opened again. It's loaded again instead, with longer to get ready each time.
+    private func waitForPage(_ seconds: Double) {
+        waiting?.cancel()
+        waiting = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, !self.ready else { return }
+            self.started = false
+            self.tries += 1
+            if self.tries < self.patience.count || (self.current != nil && !self.away) { self.start() } else { self.tries = 0 }
+        }
+    }
+    /// iOS closed the web page (it does, for memory, mostly in the background). The player went on as
+    /// if it were there, and nothing played again.
+    fileprivate func pageClosed() {
+        resumeAt = progress * duration
+        playing = false
+        freshPage(wanted: current != nil && !paused && !away)
+    }
+    private func freshPage(wanted: Bool = true) {
+        waiting?.cancel()
+        ready = false; started = false; tries = 0
+        if wanted { start() }
     }
     fileprivate func received(_ body: Any) {
         guard let message = body as? [String: Any], let event = message["e"] as? String else { return }
         switch event {
         case "ready":
             ready = true
-            if let current { load(current) }
+            waiting?.cancel(); waiting = nil; tries = 0
+            if let current { load(current, at: resumeAt) }
         case "state":
             let state = message["v"] as? Int ?? -1
             if state == 1 { // playing
-                playing = true; paused = false
+                playing = true; paused = false; stuck = 0
                 if unmutesOnStart { unmutesOnStart = false; muted = false }
             }
             if state == 2 { paused = true } // paused (YouTube's own button, or leaving the page)
@@ -153,8 +204,9 @@ import WebKit
         case "error":
             if let current { refused.insert(current); CinesFeed.markFailed(current) }
         case "apiFailed":
-            started = false
-            if let current { refused.insert(current) }
+            // No connection, not a refusal (that sent a title's trailer to YouTube's site, and Cines
+            // through its clips one after the other): asked for again shortly.
+            if !ready { waitForPage(min(2 * Double(tries + 1), patience[min(tries, patience.count - 1)])) }
         default: break
         }
     }
@@ -169,6 +221,7 @@ import WebKit
         configuration.userContentController.add(CinesMessages(owner: self), name: "cines")
         configuration.userContentController.addUserScript(WKUserScript(source: Self.frameScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let web = WKWebView(frame: .zero, configuration: configuration)
+        web.navigationDelegate = watcher
         web.isOpaque = false
         // Clear, so the title's picture shows round the video where YouTube leaves it bare.
         web.backgroundColor = .clear
@@ -266,6 +319,13 @@ import WebKit
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         owner?.received(message.body)
     }
+}
+
+/// Hears that iOS closed the web page's process.
+@MainActor private final class CinesPageWatcher: NSObject, WKNavigationDelegate {
+    weak var owner: CinesPlayer?
+    init(owner: CinesPlayer) { self.owner = owner }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { owner?.pageClosed() }
 }
 
 /// Where the player shows: the page on screen holds the one web view.

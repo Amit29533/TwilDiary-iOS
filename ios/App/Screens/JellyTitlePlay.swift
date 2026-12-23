@@ -29,6 +29,9 @@ struct JellyPlayButton: View {
 
     /// The title in the Jellyfin list this iPhone keeps (matched by TMDB id and type).
     private var entry: JellyfinEntry? {
+        if let titleID, let linked = JellyfinShelf.shared.entries.first(where: {
+            $0.tmdb == nil && $0.diaryID == titleID && $0.movie == movie
+        }) { return linked }
         guard let tmdb else { return nil }
         return JellyfinShelf.shared.entries.first { $0.tmdb == tmdb && $0.movie == movie }
     }
@@ -50,7 +53,7 @@ struct JellyPlayButton: View {
                     .frame(maxWidth: .infinity).frame(height: 48).background(WatchStyle.fill, in: Capsule()).contentShape(Capsule())
                 }
                 .buttonStyle(.springPress).disabled(target == nil && problem == nil).accessibilityIdentifier("title-jellyspace-play")
-                Button { router.paths[router.selectedTab, default: NavigationPath()].append(JellyDetailRoute(id: entry.id, name: entry.name)) } label: {
+                Button { router.push(JellyDetailRoute(id: entry.id, name: entry.name), tab: router.selectedTab) } label: {
                     Image("jellyfin-mark").resizable().scaledToFit().frame(width: 22, height: 22)
                         .frame(width: 48, height: 48).background(Color.primary.opacity(0.09), in: Circle()).contentShape(Circle())
                 }
@@ -59,7 +62,7 @@ struct JellyPlayButton: View {
             .padding(.top, -8)
             // Again when the diary's progress changes, and after watching.
             .task(id: titleID.map { store.watchedEpisodeIDs($0).count } ?? 0) { await find(entry) }
-            .fullScreenCover(item: $playing, onDismiss: {
+            .steadyCover(item: $playing, onDismiss: {
                 JellyFaceLock.shared.leftPlayer()
                 Task { await find(entry) }
             }) { JellyPlayerView(playback: $0) }

@@ -78,16 +78,23 @@ struct ThemePalette: Equatable, Sendable {
     /// fills are iOS's semantic colours, so the app follows the iPhone's light or dark setting;
     /// the accent is the system blue; controls are Liquid Glass. Colours typed into screens are
     /// mapped onto the same system roles (`ThemePalette.native(hex:)`).
+    // Separate solid button backgrounds from small accent text in Native Dark.
+    static let nativeFill = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0, green: 0.39, blue: 0.79, alpha: 1) : .systemBlue
+    })
+    static let nativeText = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.42, green: 0.78, blue: 1, alpha: 1) : .systemBlue
+    })
     static let native = ThemePalette(
         primary: Color(uiColor: .label), secondary: Color(uiColor: .secondaryLabel), muted: Color(uiColor: .tertiaryLabel),
         soft: adaptive(dark: 0.9, light: 0.22),
         card: Color(uiColor: .secondarySystemBackground), cardBorder: .clear,
         round: Color(uiColor: .tertiarySystemFill),
-        chip: Color(uiColor: .systemBlue).opacity(0.15), chipText: Color(uiColor: .systemBlue),
+        chip: Color(uiColor: .systemBlue).opacity(0.15), chipText: nativeText,
         dateChipBorder: Color(uiColor: .separator), dateChipText: Color(uiColor: .secondaryLabel),
         shortcut: Color(uiColor: .secondarySystemBackground), shortcutBorder: .clear,
-        accentTop: Color(uiColor: .systemBlue), accentBottom: Color(uiColor: .systemBlue), accentInk: .white, chipInk: .white,
-        watchTop: Color(uiColor: .systemBlue), watchBottom: Color(uiColor: .systemBlue), watchInk: .white,
+        accentTop: nativeFill, accentBottom: nativeFill, accentInk: .white, chipInk: .white,
+        watchTop: nativeFill, watchBottom: nativeFill, watchInk: .white,
         canvas: Color(uiColor: .systemBackground), ambientArtwork: false, usesGlass: true, neutralizesViolet: false,
         followsSystemAppearance: true, native: true)
 

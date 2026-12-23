@@ -677,7 +677,7 @@ struct JellyAdminAnalyticsPage: View {
     /// One library's id (unique to its server), or all of a server's libraries: by its address (the
     /// key was "all" for every server, so another server's chart could show).
     private func formatsKey(_ client: JellyfinClient) -> String {
-        library?.id ?? ("all|" + client.base.absoluteString)
+        library?.id ?? ("all|" + client.place)
     }
     static func codec(_ raw: String) -> String {
         switch raw.lowercased() {

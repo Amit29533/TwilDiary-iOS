@@ -144,10 +144,25 @@ struct RatingSourceMark: View {
 @MainActor enum CriticScores {
     private static var cache: [String: (at: Date, scores: [MDBListSyncEngine.SourceScore])] = [:]
 
+    static func canLoad(_ store: DiaryStore) -> Bool {
+        #if DEBUG
+        if store.isPreview && ProcessInfo.processInfo.arguments.contains("--ui-delayed-critics") { return true }
+        #endif
+        return store.providerSettings.mdblist.isAuthenticated
+    }
+
     static func load(store: DiaryStore, tmdbId: Int, isSeries: Bool) async -> [MDBListSyncEngine.SourceScore] {
+        guard canLoad(store) else { return [] }
+        #if DEBUG
+        if store.isPreview && ProcessInfo.processInfo.arguments.contains("--ui-delayed-critics") {
+            try? await Task.sleep(for: .seconds(5))
+            return [("imdb", 8.3), ("tomatoes", 97.0), ("metacritic", 82.0), ("letterboxd", 4.1)].map {
+                .init(source: $0.0, value: $0.1, score: nil, votes: nil)
+            }
+        }
+        #endif
         let key = (isSeries ? "tv:" : "movie:") + String(tmdbId)
         if let entry = cache[key], Date.now.timeIntervalSince(entry.at) < 6 * 3600 { return entry.scores }
-        guard store.providerSettings.mdblist.isAuthenticated else { return [] }
         let config = await store.freshProviderConfig(.mdblist)
         guard let summary = try? await store.directClient.fetchMDBListRatings(config: config, tmdbId: tmdbId, isSeries: isSeries) else { return [] }
         let scores = summary.ratings.filter { ($0.score ?? 0) > 0 || ($0.value ?? 0) > 0 }

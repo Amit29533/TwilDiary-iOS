@@ -268,7 +268,10 @@ final class JellyMPVFeed: @unchecked Sendable {
         let handle = JellyMPVHandle(raw: raw, layer: layer, feed: feed)
         self.handle = handle
         videoOn = true
-        Self.readEvents(handle) { [weak self] change in self?.apply(change) }
+        Self.readEvents(handle) { [weak self] change in
+            guard let self, self.handle?.feed === feed else { return }
+            self.apply(change)
+        }
         if let pending {
             self.pending = nil
             load(pending.url, start: pending.start, subtitles: pending.subtitles, settings: pending.settings)
@@ -286,6 +289,10 @@ final class JellyMPVFeed: @unchecked Sendable {
         }
     }
 
+    /// A file on the phone mpv opens itself; the server's go through the app's own reader.
+    nonisolated static func path(_ url: URL) -> String {
+        url.isFileURL ? url.path(percentEncoded: false) : JellyMPVStream.scheme + url.absoluteString
+    }
     private func load(_ url: URL, start: Double?, subtitles: [ExternalSubtitleTrack], settings: [(String, String)]) {
         loaded = false; ended = false; paused = false; failure = nil; cannotOpen = false; log = []
         handle?.feed.lost = false
@@ -299,14 +306,15 @@ final class JellyMPVFeed: @unchecked Sendable {
         }
         // The last file's shape isn't this one's.
         releaseAspect()
+        subtitleText = ""; buffering = false
         time = start ?? 0; duration = 0; audioTracks = []; subtitleTracks = []; audioID = nil; subtitleID = nil
         pendingSubtitles = subtitles
         updateState()
         for (name, value) in settings { set(name, value) }
         layerZooms()
-        set("pause", "no")
-        var command = ["loadfile", JellyMPVStream.scheme + url.absoluteString, "replace"]
-        if let start, start > 1 { command += ["-1", "start=\(start)"] }
+        if !settings.contains(where: { $0.0 == "pause" }) { set("pause", "no") }
+        var command = ["loadfile", Self.path(url), "replace"]
+        if let start, start.isFinite, start > 0 { command += ["-1", "start=\(start)"] }
         self.command(command)
     }
 
@@ -460,11 +468,16 @@ final class JellyMPVFeed: @unchecked Sendable {
     func setVolume(_ value: Float) { set("volume", String(Int((max(0, min(1, value)) * 100).rounded()))) }
     func selectAudio(_ id: Int) { set("aid", String(id)) }
     func selectSubtitle(_ id: Int?) { set("sid", id.map(String.init) ?? "no") }
+    /// A second language's line, which mpv puts at the top.
+    func selectSecondSubtitle(_ id: Int?) { set("secondary-sid", id.map(String.init) ?? "no") }
+    /// The layer its frames are shown in through AVFoundation, for Picture in Picture (nil on the GPU output).
+    var pictureLayer: AVSampleBufferDisplayLayer? { sampleLayer }
     func setAudioDelay(_ seconds: Double) { set("audio-delay", String(seconds)) }
     func setSubtitleDelay(_ seconds: Double) { set("sub-delay", String(seconds)) }
     /// A subtitle file found later (downloaded), added and shown.
     func addSubtitle(_ url: URL, name: String?, language: String?) {
-        command(["sub-add", JellyMPVStream.scheme + url.absoluteString, "select", name ?? "Subtitles", language ?? ""])
+        // (A file of your own is on the phone: mpv opens it itself.)
+        command(["sub-add", Self.path(url), "select", name ?? "Subtitles", language ?? ""])
     }
     /// Fit, Fill (cropped to the screen) or Original (one video pixel per screen pixel).
     func setFill(_ fill: JellyFill) {
@@ -614,8 +627,8 @@ final class JellyMPVFeed: @unchecked Sendable {
 
     private func apply(_ change: JellyMPVChange) {
         switch change {
-        case .time(let value): time = value
-        case .duration(let value): duration = value
+        case .time(let value): if value.isFinite && value >= 0 { time = value }
+        case .duration(let value): if value.isFinite && value >= 0 { duration = value }
         case .paused(let value): paused = value; updateState()
         case .buffering(let value): buffering = value
         case .ended(let value): ended = value; updateState()
@@ -874,6 +887,20 @@ final class JellyMPVStream: @unchecked Sendable {
         wake.signal()
     }
 
+    static func validRange(_ response: HTTPURLResponse, start: Int64, limit: Int) -> (count: Int, total: Int64?)? {
+        guard response.statusCode == 206, start >= 0, response.expectedContentLength <= Int64(limit),
+              let range = response.value(forHTTPHeaderField: "Content-Range"),
+              range.lowercased().hasPrefix("bytes ") else { return nil }
+        let parts = range.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let bounds = parts[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2, Int64(bounds[0]) == start, let end = Int64(bounds[1]),
+              end >= start, end - start < Int64(limit) else { return nil }
+        let total = Int64(parts[1])
+        guard parts[1] == "*" || (total ?? 0) > end else { return nil }
+        return (Int(end - start) + 1, total)
+    }
+
     /// The piece starting here (empty past the end); nil when it couldn't be had. While it plays
     /// (`patient`) a dropped connection, or a server busy or restarting, is tried again, a little longer
     /// apart each time.
@@ -885,7 +912,7 @@ final class JellyMPVStream: @unchecked Sendable {
             case .piece(let data): return data
             case .refused: return nil
             case .dropped:
-                guard patient, !isCancelled, Date.now < until else { return nil }
+                guard !isCancelled, Date.now < until, patient || (!whole && pause <= 1) else { return nil }
                 _ = wake.wait(timeout: .now() + pause)
                 pause = min(pause * 2, 8)
             }
@@ -896,9 +923,13 @@ final class JellyMPVStream: @unchecked Sendable {
     private func ask(from start: Int64) -> Answer {
         if isCancelled { return .refused }
         var request = URLRequest(url: url)
-        if !whole { request.setValue("bytes=\(start)-\(start + Self.chunk - 1)", forHTTPHeaderField: "Range") }
+        if !whole {
+            guard start <= Int64.max - Self.chunk else { return .refused }
+            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            request.setValue("bytes=\(start)-\(start + Self.chunk - 1)", forHTTPHeaderField: "Range")
+        }
         // A range is the piece asked for and no more; a subtitle file comes whole (a few MB at most).
-        let result = JellyMPVFetch(range: !whole, limit: whole ? 32 << 20 : Int(Self.chunk) + 65_536)
+        let result = JellyMPVFetch(start: whole ? nil : start, limit: whole ? 32 << 20 : Int(Self.chunk))
         let task = JellyMPVLoader.shared.start(request, result)
         // A cancel that came between the check above and this was missed (there was no task to cancel
         // yet), and the reader waited out the whole request: applied now.
@@ -908,7 +939,7 @@ final class JellyMPVStream: @unchecked Sendable {
         lock.lock(); self.task = nil; lock.unlock()
         guard let response = result.response, !result.failed else { return .dropped }
         // Busy, or restarting behind a proxy: worth asking again.
-        if [408, 429, 502, 503, 504].contains(response.statusCode) { return .dropped }
+        if [408, 429, 500, 502, 503, 504].contains(response.statusCode) { return .dropped }
         // More than was asked for (stopped as it came): not a piece to play from.
         if result.oversized { return .refused }
         let body: Data? = result.data
@@ -918,11 +949,18 @@ final class JellyMPVStream: @unchecked Sendable {
             // All of it is the first piece; nothing follows it.
             return .piece(start == 0 ? data : Data())
         }
-        // Only a range answer (anything else was stopped at its headers, see JellyMPVLoader).
-        guard response.statusCode == 206, let data = body else {
-            return response.statusCode == 416 ? .piece(Data()) : .refused
+        if response.statusCode == 416 {
+            guard let header = response.value(forHTTPHeaderField: "Content-Range"),
+                  header.lowercased().hasPrefix("bytes */"), let total = Int64(header.dropFirst(8)),
+                  total >= 0, start >= total, length < 0 || length == total else { return .refused }
+            length = total
+            return .piece(Data())
         }
-        if let range = response.value(forHTTPHeaderField: "Content-Range"), let total = range.split(separator: "/").last.flatMap({ Int64($0) }) {
+        guard let range = Self.validRange(response, start: start, limit: Int(Self.chunk)),
+              let data = body else { return .refused }
+        guard data.count == range.count else { return data.count < range.count ? .dropped : .refused }
+        if let total = range.total {
+            guard length < 0 || length == total else { return .refused }
             length = total
         }
         return .piece(data)
@@ -933,7 +971,7 @@ final class JellyMPVStream: @unchecked Sendable {
 /// `done`).
 private final class JellyMPVFetch: @unchecked Sendable {
     /// A range was asked for: only a 206 is let in.
-    let range: Bool
+    let start: Int64?
     /// The most bytes it may bring.
     let limit: Int
     var data = Data()
@@ -943,7 +981,7 @@ private final class JellyMPVFetch: @unchecked Sendable {
     var stopped = false
     var oversized = false
     let done = DispatchSemaphore(value: 0)
-    init(range: Bool, limit: Int) { self.range = range; self.limit = limit }
+    init(start: Int64?, limit: Int) { self.start = start; self.limit = limit }
 }
 
 /// The reader's requests, checked as their answers come instead of once they've arrived whole. A range
@@ -977,17 +1015,21 @@ private final class JellyMPVLoader: NSObject, URLSessionDataDelegate, @unchecked
         let http = response as? HTTPURLResponse
         fetch.response = http
         let promised = response.expectedContentLength
-        if fetch.range, http?.statusCode != 206 { fetch.stopped = true; return .cancel }
+        if let start = fetch.start {
+            guard let http, let range = JellyMPVStream.validRange(http, start: start, limit: fetch.limit),
+                  promised < 0 || promised == Int64(range.count) else { fetch.stopped = true; return .cancel }
+        }
         if promised > Int64(fetch.limit) { fetch.stopped = true; fetch.oversized = true; return .cancel }
         return .allow
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let fetch = fetch(for: dataTask) else { return }
-        fetch.data.append(data)
-        if fetch.data.count > fetch.limit {
+        guard !fetch.stopped, data.count <= fetch.limit - fetch.data.count else {
             fetch.stopped = true; fetch.oversized = true
             dataTask.cancel()
+            return
         }
+        fetch.data.append(data)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         guard let fetch = lock.withLock({ fetches.removeValue(forKey: task.taskIdentifier) }) else { return }

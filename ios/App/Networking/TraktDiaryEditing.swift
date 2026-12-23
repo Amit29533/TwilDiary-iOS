@@ -40,9 +40,9 @@ extension DiaryStore {
         case .simkl: break // Simkl is never the diary's service (MainTracker(main:) never returns it).
         }
     }
-    private func updateCopy(_ change: (inout TraktLibrary) -> Void) {
+    private func updateCopy(_ change: (inout TraktLibrary) -> Void) throws {
         switch service {
-        case .trakt: TraktDirectStore.shared.update(store: self, change)
+        case .trakt: try TraktDirectStore.shared.update(store: self, change)
         case .mdblist, .wetrakr: TrackerPreviewStore.shared.update(service, store: self, change)
         case .simkl: break
         }
@@ -79,7 +79,7 @@ extension DiaryStore {
         if !shows.isEmpty { body["shows"] = try shows.map { try entry($0) } }
         try send(path, body)
         let refs = planned.map { titleRef($0) }, keys = Set(refs.map(\.diaryKey))
-        updateCopy { library in
+        try updateCopy { library in
             library.watchlist.removeAll { keys.contains($0.title.diaryKey) }
             if listed { library.watchlist += refs.map { TraktListed(title: $0, listedAt: nil) } }
         }
@@ -109,7 +109,7 @@ extension DiaryStore {
 
     /// Adds plays (movie, or episodes of one show) at the given time, which it returns (it names
     /// these very plays for Undo).
-    @discardableResult func serviceAddPlays(_ title: MediaTitle, episodes: [(season: Int, number: Int)], at date: Date) async throws -> String {
+    @discardableResult func serviceAddPlays(_ title: MediaTitle, episodes: [(season: Int, number: Int)], at date: Date, onQueued: () -> Void = {}) async throws -> String {
         var item = try serviceRef(title)
         let when = stamp(date)
         let path = service == .mdblist ? "/sync/watched" : service == .wetrakr ? "/sync/tracking" : "/sync/history"
@@ -142,10 +142,12 @@ extension DiaryStore {
             item["watched_at"] = when
             try send(path, ["movies": [shaped(item, rewatch: watchedBefore.contains("movie"))]])
         }
+        // A failure updating the local copy must not cause a second history submission.
+        if service != .trakt || !TraktDirectStore.shared.localOnly { onQueued() }
         let ref = titleRef(title)
         let oneEach = !service.capabilities.keepsRewatches
         let key = ref.diaryKey
-        updateCopy { library in
+        try updateCopy { library in
             if title.isSeries {
                 for episode in episodes {
                     // MDBList keeps one watch per episode: the new time replaces the old.
@@ -255,7 +257,7 @@ extension DiaryStore {
         }
         mirrorRemovals(events, replaced: replaced)
         let going = Set(ids)
-        updateCopy { library in library.plays.removeAll { going.contains($0.historyId) } }
+        try updateCopy { library in library.plays.removeAll { going.contains($0.historyId) } }
         refreshCopySoon()
     }
     /// The mirrors lose the same plays. Called before the phone's copy changes: the diary is rebuilt
@@ -339,7 +341,7 @@ extension DiaryStore {
         }
         let ids = Set(plays.compactMap(servicePlayID)), key = titleRef(title).diaryKey
         mirrorRemovals(plays)
-        updateCopy { library in library.plays.removeAll { ids.contains($0.historyId) || (key != nil && $0.title.diaryKey == key) } }
+        try updateCopy { library in library.plays.removeAll { ids.contains($0.historyId) || (key != nil && $0.title.diaryKey == key) } }
         refreshCopySoon()
     }
     /// Moved to Trash: off the service's watchlist and dropped list whatever the title's status was.
@@ -363,7 +365,7 @@ extension DiaryStore {
         case .simkl: return
         }
         let key = titleRef(title).diaryKey
-        updateCopy { library in
+        try updateCopy { library in
             library.watchlist.removeAll { $0.title.diaryKey == key }
             library.dropped.removeAll { $0.title.diaryKey == key }
         }
@@ -486,7 +488,7 @@ extension DiaryStore {
         }
         let ref = titleRef(title)
         let dropsHere = title.isSeries || service == .wetrakr
-        updateCopy { library in
+        try updateCopy { library in
             let key = ref.diaryKey
             if let score = values["score"] as? Double {
                 library.ratings.removeAll { $0.title.diaryKey == key }
@@ -522,7 +524,7 @@ extension DiaryStore {
         // A status the service holds clears the phone's.
         if status != nil, rest["status"] == nil { rest["status"] = NSNull() }
         if !rest.isEmpty {
-            PhoneExtras.shared.update(title, rest)
+            try PhoneExtras.shared.update(title, rest)
             applyDiarySource()
         }
     }

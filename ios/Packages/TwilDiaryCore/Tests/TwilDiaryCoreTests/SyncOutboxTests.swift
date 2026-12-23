@@ -301,3 +301,27 @@ import TwilDiaryTestSupport
     #expect(queue.entries[0].pendingProviders == [.cloudflare])
     #expect(queue.entries[0].mutation == entry.mutation)
 }
+
+@Test func acknowledgementCannotEraseANewerRatingOrMoveItToAnotherAccount() throws {
+    func rating(_ id: String, score: Double) -> SyncOutboxEntry {
+        SyncOutboxEntry(id: id, operationId: id, createdAt: "2026-11-27T12:00:00Z",
+            mutation: .patchTitle(titleId: "again", expectedVersion: 1, status: nil, score: score,
+                                  clearScore: false, favorite: nil, queued: nil, notes: nil),
+            pendingProviders: [.trakt])
+    }
+    var queue = SyncOutboxQueue()
+    queue.enqueue(rating("old", score: 6))
+    queue.enqueue(rating("new", score: 9), coalesce: false)
+    queue.acknowledge(entryID: "old", provider: .trakt)
+    #expect(queue.pending(for: .trakt).map(\.id) == ["new"])
+    let legacy = try JSONEncoder().encode(queue)
+    queue = try JSONDecoder().decode(SyncOutboxQueue.self, from: legacy)
+    queue.bindLegacy(.trakt, to: "first", ids: ["new"])
+    queue.bindLegacy(.trakt, to: "second", ids: ["new"])
+    var different = rating("third", score: 7)
+    different.destinations = ["trakt": "second"]
+    queue.enqueue(different)
+    let saved = try JSONEncoder().encode(queue)
+    let restored = try JSONDecoder().decode(SyncOutboxQueue.self, from: saved)
+    #expect(restored.pending(for: .trakt).compactMap { $0.destinations?["trakt"] } == ["first", "second"])
+}

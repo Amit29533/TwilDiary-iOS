@@ -255,7 +255,7 @@ struct PersonalProfileView: View {
     var body: some View {
         let day = DiaryDate.day(store.now)
         let milestones = store.memoized("profile.milestones|" + day) { ProfileMilestone.make(store.workspace, now: store.now) }
-        let insights = store.memoized("profile.insights|" + day) { StatsInsights(workspace: store.workspace, now: store.now) }
+        let insights = store.memoized("stats.insights|" + day) { StatsInsights(workspace: store.workspace, now: store.now) }
         let overview = store.memoized("profile.week|" + day) { StatsOverview(workspace: store.workspace, period: .week, now: store.now) }
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
@@ -283,12 +283,12 @@ struct PersonalProfileView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     ShareLink(item: "\(profile.name) on TwilDiary · \(insights.episodes.formatted()) episodes, \(insights.movies.formatted()) movies, \(longDuration(insights.totalMinutes)) watched") {
-                        Image(systemName: "square.and.arrow.up")
+                        Image(systemName: "square.and.arrow.up").foregroundStyle(.white).shadow(color: .black, radius: 3)
                     }.accessibilityLabel("Share your profile")
-                    NavigationLink(value: AppDestination.appearance) { Image(systemName: "sun.max") }.accessibilityLabel("Appearance")
+                    NavigationLink(value: AppDestination.appearance) { Image(systemName: "sun.max").foregroundStyle(.white).shadow(color: .black, radius: 3) }.accessibilityLabel("Appearance")
                 }
             }
-            .sheet(isPresented: $showAvatarPicker) { NavigationStack { AvatarPickerView() }.presentationDragIndicator(.visible) }
+            .sheet(isPresented: $showAvatarPicker) { NavigationStack { AvatarPickerView() }.presentationDetents([.height(530), .large]).presentationDragIndicator(.visible) }
             .sheet(isPresented: $editing) { NavigationStack { EditProfileView() }.presentationDragIndicator(.visible) }
             .task { await ProfileAvatarCatalog.shared.load(preview: store.isPreview) }
             .task(id: store.sessionRevision) { trakt = await TraktProfileSummary.load(store: store) }
@@ -387,7 +387,7 @@ struct PersonalProfileView: View {
     /// Opens Statistics on a tab.
     private func openStats(_ tab: StatsView.Tab) {
         statsTab = tab
-        router.paths[router.selectedTab, default: NavigationPath()].append(AppDestination.statistics)
+        router.push(AppDestination.statistics, tab: router.selectedTab)
     }
     private func streakTile(_ streaks: StatsOverview.Streaks) -> some View {
         let week = Array(streaks.heatmap.suffix(7))
@@ -406,7 +406,7 @@ struct PersonalProfileView: View {
                         VStack(spacing: 3) {
                             Circle().fill(day.count > 0 ? theme.accent : Color.primary.opacity(0.12)).frame(width: 14, height: 14)
                                 .overlay { if day.date == DiaryDate.day(store.now) { Circle().strokeBorder(theme.accent, lineWidth: 1.5).padding(-2) } }
-                            Text(Self.weekdayLetter(day.date)).font(.app(size: 10)).foregroundStyle(.secondary)
+                            Text(Self.weekdayLetter(day.date)).font(.app(size: 12)).foregroundStyle(.secondary)
                         }.frame(maxWidth: .infinity)
                     }
                 }
@@ -447,7 +447,7 @@ struct PersonalProfileView: View {
                         VStack(spacing: 3) {
                             RoundedRectangle(cornerRadius: 3).fill(item.minutes > 0 ? theme.accent : Color.primary.opacity(0.12))
                                 .frame(height: item.minutes > 0 ? max(6, 48 * CGFloat(item.minutes) / CGFloat(most)) : 3)
-                            Text(["M", "T", "W", "T", "F", "S", "S"][index]).font(.app(size: 10, weight: item.day == today ? .bold : .regular))
+                            Text(["M", "T", "W", "T", "F", "S", "S"][index]).font(.app(size: 12, weight: item.day == today ? .bold : .regular))
                                 .foregroundStyle(item.day == today ? theme.accent : .secondary)
                         }.frame(maxWidth: .infinity)
                     }
@@ -516,14 +516,16 @@ struct PersonalProfileView: View {
                         VStack(spacing: 5) {
                             RoundedRectangle(cornerRadius: 5).fill(index == top && count > 0 ? theme.accent : theme.accent.opacity(count > 0 ? 0.5 : 0.12))
                                 .frame(height: count > 0 ? max(6, 90 * CGFloat(count) / CGFloat(most)) : 3)
-                            Text("\(index + 1)").font(.app(size: 12, weight: index == top ? .bold : .regular)).foregroundStyle(index == top ? .white : .secondary)
+                            Text("\(index + 1)").font(.app(size: 12, weight: index == top ? .bold : .regular)).foregroundStyle(index == top ? HomeStyle.ink : .secondary)
                         }.frame(maxWidth: .infinity)
                     }
                 }.frame(height: 116, alignment: .bottom)
             }.padding(18).diaryPanel(padding: 0, radius: 22).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("Ratings, \(insights.ratedCount) total")
     }
+    @Environment(\.dynamicTypeSize) private var historyTextSize
     private var historyCard: some View {
+        let tileWidth = historyTextSize.isAccessibilitySize ? max(166, posterSize.shelf) : posterSize.shelf
         var seen = Set<String>()
         let recent = store.activeEventsNewestFirst
             .compactMap { store.title($0.titleId) }.filter { seen.insert($0.id).inserted }.prefix(6)
@@ -531,15 +533,15 @@ struct PersonalProfileView: View {
             HStack {
                 Text("Watch history").font(.app(size: 22, weight: .bold))
                 Spacer()
-                SeeAllLink(value: AppDestination.history, identifier: "profile-history-all")
+                SeeAllLink(value: AppDestination.history, destination: "history", identifier: "profile-history-all")
             }
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(Array(recent)) { title in
                         CardLink(value: title.id) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: posterSize.shelf, height: posterSize.shelfHeight).clipShape(RoundedRectangle(cornerRadius: 14))
-                                Text(title.name).font(.app(size: 14.5, weight: .semibold)).foregroundStyle(HomeStyle.ink).lineLimit(2).frame(width: posterSize.shelf, alignment: .leading)
+                                Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: tileWidth, height: tileWidth * 1.5).clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
+                                Text(title.name).font(.app(size: 14.5, weight: .semibold)).foregroundStyle(HomeStyle.ink).shelfNameLines().frame(width: tileWidth, alignment: .leading)
                             }
                         }.buttonStyle(.springPress)
                     }
@@ -942,7 +944,7 @@ private struct ProfileCharacterAvatarButton: View {
             VStack(spacing: 6) {
                 Artwork(path: choice.image, title: choice.name).frame(width: size, height: size).clipShape(Circle())
                     .overlay(Circle().strokeBorder(selected ? theme.accent : .clear, lineWidth: 3))
-                Text(choice.name).font(.caption).lineLimit(2).frame(width: size)
+                Text(choice.name).font(.caption).shelfNameLines().frame(width: size)
             }.foregroundStyle(.primary)
         }.buttonStyle(.plain)
             .accessibilityRepresentation {

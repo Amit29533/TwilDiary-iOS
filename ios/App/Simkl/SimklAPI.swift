@@ -41,7 +41,7 @@ extension SimklAPI.Failure: LocalizedError {
             let time = Date().addingTimeInterval(seconds).diaryTime()
             return "Simkl’s daily request limit for your account is used up (every app you connect shares it). It comes back at \(time)."
         case .busy: return "Simkl asked TwilDiary to slow down. Try again in a few seconds."
-        case .unavailable(let message): return message.isEmpty ? "Simkl didn’t answer. Try again later." : message
+        case .unavailable(let message), .unreached(let message): return message.isEmpty ? "Simkl didn’t answer. Try again later." : message
         case .refused(let status, _): return "Simkl refused the request (HTTP \(status))."
         }
     }
@@ -61,8 +61,10 @@ struct SimklAPI: Sendable {
         case signIn
         /// Too many requests, or another write still running ("rate_limit"): wait this long.
         case busy(TimeInterval)
-        /// No answer, or Simkl having trouble: try again later.
+        /// Simkl having trouble with this request: try again later.
         case unavailable(String)
+        /// Simkl wasn't reached (offline): nothing to hold against the request.
+        case unreached(String)
         /// Simkl refused this request.
         case refused(Int, String)
     }
@@ -90,12 +92,18 @@ struct SimklAPI: Sendable {
         let data: Data, response: URLResponse
         SimklUsage.counted()
         do { (data, response) = try await session.data(for: request(path, method: method, query: query, body: body)) }
-        catch { throw Failure.unavailable(FriendlyError.message(error)) }
+        catch { throw Self.failure(error) }
         let http = response as? HTTPURLResponse, status = http?.statusCode ?? 0
         Self.recordQuota(http)
         if (200..<300).contains(status) { return data }
         try Self.check(status: status, data: data, http: http)
         return data
+    }
+    /// A request with no answer. Stopped by the app itself (you left it), it says nothing about Simkl.
+    static func failure(_ error: Error) -> Error {
+        if error is CancellationError || (error as? URLError)?.code == .cancelled { return CancellationError() }
+        let message = FriendlyError.message(error)
+        return (error as? URLError)?.code == .timedOut ? Failure.unavailable(message) : Failure.unreached(message)
     }
     private static func check(status: Int, data: Data, http: HTTPURLResponse?) throws {
         let text = String(data: data.prefix(300), encoding: .utf8) ?? ""
@@ -140,7 +148,7 @@ struct SimklAPI: Sendable {
         let data: Data, response: URLResponse
         do { (data, response) = try await session.data(for: request("/redirect", method: "GET", query: query.merging(["to": "simkl"]) { first, _ in first }, body: nil),
                                                       delegate: SimklNoRedirects()) }
-        catch { throw Failure.unavailable(FriendlyError.message(error)) }
+        catch { throw Self.failure(error) }
         let http = response as? HTTPURLResponse, status = http?.statusCode ?? 0
         if (300..<400).contains(status) { return Self.match(location: http?.value(forHTTPHeaderField: "Location") ?? "") }
         if (200..<300).contains(status) { return nil }

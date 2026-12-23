@@ -76,7 +76,8 @@ import TwilDiaryCore
     /// Settings go in a backup; who's signed in and this install's own records don't.
     func testABackupCarriesSettingsOnly() {
         for key in ["jellyspace.home.rows", "jellyspace.subtitle.font", "jellyspace.hidden", "customise.tabs", "library.savedFilters", "theme", "use24HourTime",
-                    "jellyspace.button.cast", "jellyspace.button.airplay"] {
+                    "jellyspace.button.cast", "jellyspace.button.airplay", "designLab.on", "designLab.saved.badge",
+                    "textScale.followsSystem", "textScale.custom"] {
             XCTAssertTrue(SettingsBackup.carries(key), key)
         }
         for key in ["jellyspace.account.user", "jellyspace.deviceID", "jellyspace.userID", "jellyspace.seenUnwatched", "jellyspace.cast.tvSignInFor", "trakt.pendingWrites",
@@ -238,17 +239,31 @@ import TwilDiaryCore
         let sizes: [DynamicTypeSize] = [.xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge, .accessibility1]
         XCTAssertEqual(sizes.map(TextScale.scale), sizes.map(TextScale.scale).sorted(), "never smaller for a bigger setting")
     }
+    /// With a size of your own, text in iPhone's own styles follows it too (it kept iPhone's size).
+    func testIPhonesTextStylesFollowYourOwnSize() {
+        XCTAssertEqual(TextScale.nearest(to: 1), .large)
+        XCTAssertEqual(TextScale.nearest(to: 0.8), .xSmall)
+        XCTAssertEqual(TextScale.nearest(to: 1.05), .xLarge)
+        XCTAssertEqual(TextScale.nearest(to: 1.4), .xxxLarge)
+        let steps = stride(from: 0.8, through: 1.4, by: 0.05).map { TextScale.nearest(to: $0) }
+        XCTAssertEqual(steps, steps.sorted(), "never smaller for a bigger size")
+    }
 
     // MARK: Elsewhere
 
     /// A name alone takes a film of the year it should be, not the first of that name.
     func testAnImportedNameIsMatchedByItsYear() {
-        let rows: [[String: Any]] = [["id": 1, "release_date": "1984-05-04"], ["id": 2, "release_date": "2021-10-22"], ["id": 3, "release_date": ""]]
-        XCTAssertEqual(HistoryImport.pick(rows, year: 2021, movie: true), 2)
-        XCTAssertEqual(HistoryImport.pick(rows, year: 1985, movie: true), 1, "a year either side")
-        XCTAssertNil(HistoryImport.pick(rows, year: 2005, movie: true))
-        XCTAssertEqual(HistoryImport.pick(rows, year: nil, movie: true), 1)
-        XCTAssertNil(HistoryImport.pick([], year: nil, movie: false))
+        let rows: [[String: Any]] = [
+            ["id": 1, "title": "Dune", "release_date": "1984-05-04"],
+            ["id": 2, "title": "Dune", "release_date": "2021-10-22"],
+            ["id": 3, "title": "Other", "release_date": "2021-10-22"]
+        ]
+        XCTAssertEqual(HistoryImport.pick(rows, name: "DUNE", year: 2021, movie: true), 2)
+        XCTAssertNil(HistoryImport.pick(rows, name: "Dune", year: 1985, movie: true))
+        XCTAssertNil(HistoryImport.pick(rows, name: "Dune", year: nil, movie: true))
+        XCTAssertNil(HistoryImport.pick(rows, name: "Unknown", year: 2021, movie: true))
+        XCTAssertEqual(HistoryImport.pick(rows, name: "Other", year: nil, movie: true), 3)
+        XCTAssertNil(HistoryImport.pick([], name: "Other", year: nil, movie: false))
     }
     func testGamesAndPodcastsArentImported() {
         let csv = "Const,Your Rating,Date Rated,Title,Title Type,Year\ntt1,8,2024-01-02,A Film,Movie,2020\ntt2,9,2024-01-02,A Game,Video Game,2020\ntt3,7,2024-01-02,A Show,Podcast Series,2020\n"

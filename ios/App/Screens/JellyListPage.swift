@@ -21,7 +21,7 @@ struct JellyListPage: View {
     @AppStorage private var optionsRaw: String
     init(route: JellyListRoute) {
         self.route = route
-        let section = "list." + route.kind.rawValue + "." + (route.id ?? "") + (route.library.map { "." + $0 } ?? "")
+        let section = "list." + route.kind.rawValue + "." + (route.id ?? (route.kind == .genre ? route.name : "")) + (route.library.map { "." + $0 } ?? "")
         _layout = JellyLayout.storage(section)
         _optionsRaw = AppStorage(wrappedValue: "", JellyBrowseOptions.key(section))
     }
@@ -55,6 +55,7 @@ struct JellyListPage: View {
                         Text(JellyBrowseOptions.decode(optionsRaw).filtering ? "Nothing matches these filters." : "Nothing here.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
+                    if JellyBrowseOptions.decode(optionsRaw).filtering { JellyFilterChips(options: optionsBinding).padding(.horizontal, 4) }
                     JellyGrid(items: items, client: client, playing: $playing, layout: layout) { Task { await loadMore() } }
                     if loadingMore { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8) }
                 }
@@ -70,7 +71,7 @@ struct JellyListPage: View {
         }
         .safeAreaInset(edge: .bottom) { JellyMiniPlayer().padding(.bottom, 4) }
         .task(id: optionsRaw + hiddenRaw) { await load(fresh: true) }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load(fresh: false) } }) { JellyPlayerView(playback: $0) }
+        .steadyCover(item: $playing, onDismiss: { Task { await load(fresh: false) } }) { JellyPlayerView(playback: $0) }
     }
 
     /// The person's photo and biography from Jellyfin, and (when Jellyfin knows their TMDB id) a link
@@ -126,7 +127,8 @@ struct JellyListPage: View {
         case .person:
             extra = [titles, URLQueryItem(name: "PersonIds", value: route.id)]
             if person == nil, let id = route.id { person = try? await client.detail(id, user: user) }
-        case .genre: extra = [titles, URLQueryItem(name: "GenreIds", value: route.id)]
+        // By its id, or (a genre tile, which knows only the name) by name.
+        case .genre: extra = [titles, route.id.map { URLQueryItem(name: "GenreIds", value: $0) } ?? URLQueryItem(name: "Genres", value: route.name)]
         case .studio: extra = [titles, URLQueryItem(name: "StudioIds", value: route.id)]
         case .favourites:
             extra = [URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series,Episode")]

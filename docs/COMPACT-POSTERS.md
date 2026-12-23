@@ -8,6 +8,6 @@ At 393px viewport width, browsing covers measure about 113.77 × 170.66px. At 32
 
 Rating badges were tightened to fit beside status indicators on narrow covers. Titles use ellipsis while retaining their full accessible text. The standard phone content gutter is 14px. Title-page margins and safe-area toolbar spacing were adjusted to preserve alignment with that gutter.
 
-Verification: zero Svelte/TypeScript errors or warnings, successful Cloudflare build, three compiled service-worker tests passed, and browser geometry/visual checks at 320px and 393px. The actual hosted Explore grid and recommendation row were also checked at desktop width and share 144 × 216px covers. These are Chromium viewport checks, not physical Safari certification. Screenshot: `screenshots/compact-posters-phone.png`.
+Verification: zero Svelte/TypeScript errors or warnings, successful Cloudflare build, three compiled service-worker tests passed, and browser geometry/visual checks at 320px and 393px. The actual hosted Explore grid and recommendation row were also checked at desktop width and share 144 × 216px covers. These are Chromium viewport checks, not physical Safari certification. Screenshot: `screenshots/compact-posters-phone.jpg`.
 
 Deployed to the new private Cloudflare host, version `ec50d10b-b2f3-44ac-ab86-1f90f68e85f8`. No commits or pushes.

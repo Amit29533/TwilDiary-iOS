@@ -14,9 +14,10 @@ import TwilDiaryCore
         kSecAttrService as String: "com.amit29533.TwilDiary.jellyfin",
         kSecAttrAccount as String: "api-key"
     ]
+    /// The address to reach the server at now: its own, or the one for away from home (JellyRoute).
     static var address: URL? {
-        guard let text = UserDefaults.standard.string(forKey: addressKey) else { return nil }
-        return normalized(text)
+        if JellyRoute.shared.away, let other = awayAddress { return other }
+        return home
     }
     /// "192.168.1.20:8096" → http://192.168.1.20:8096; a trailing slash or /web is dropped.
     static func normalized(_ text: String) -> URL? {
@@ -35,6 +36,11 @@ import TwilDiaryCore
     }
     static func save(address: URL, apiKey: String?) throws {
         JellySpace.resetKey()
+        // Another server's address: the last one's id and away address aren't its.
+        if UserDefaults.standard.string(forKey: addressKey) != address.absoluteString {
+            for key in [JellyRoute.awayKey, JellyRoute.serverKey] { UserDefaults.standard.removeObject(forKey: key) }
+            JellyRoute.shared.reset()
+        }
         UserDefaults.standard.set(address.absoluteString, forKey: addressKey)
         guard let apiKey, !apiKey.isEmpty else { return }
         let data = Data(apiKey.utf8)
@@ -50,8 +56,10 @@ import TwilDiaryCore
         JellyAccount.signOut()
         JellySpace.resetKey()
         SecItemDelete(query as CFDictionary)
-        for key in [addressKey, excludedKey, summaryKey] { UserDefaults.standard.removeObject(forKey: key) }
+        for key in [addressKey, excludedKey, summaryKey, JellyRoute.awayKey, JellyRoute.serverKey] { UserDefaults.standard.removeObject(forKey: key) }
         JellyfinShelf.shared.forget()
+        JellyRoute.shared.reset()
+        JellyServers.shared.note()
     }
     static var configured: Bool { address != nil && apiKey != nil }
     static var keyHint: String? { apiKey.map { String($0.suffix(4)) } }
@@ -76,7 +84,7 @@ enum JellyDevice {
 
 /// A Jellyfin library. Only Movies and Shows are read; the rest (photos, home videos, music)
 /// are never opened, and a mixed library only when the owner turns it on.
-struct JellyfinLibrary: Identifiable, Sendable, Equatable, Codable {
+struct JellyfinLibrary: Identifiable, Sendable, Hashable, Codable {
     let id: String
     let name: String
     let type: String?
@@ -127,7 +135,19 @@ struct JellyfinEntry: Identifiable, Hashable, Codable, Sendable {
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(Saved.self, from: data) { apply(saved) }
     }
     private func apply(_ saved: Saved) {
-        entries = saved.entries; personal = saved.personal; savedAt = saved.at; server = saved.server; uploaded = saved.uploaded
+        // Keep local matches only for the same server item and file. Never upload them.
+        let previous = Dictionary(entries.compactMap { item -> (String, JellyfinEntry)? in
+            guard item.tmdb == nil, item.diaryID != nil else { return nil }
+            return (item.id, item)
+        }, uniquingKeysWith: { first, _ in first })
+        entries = saved.entries.map { item in
+            guard item.tmdb == nil, item.diaryID == nil, let old = previous[item.id],
+                  old.path == item.path, old.movie == item.movie else { return item }
+            var copy = item
+            copy.diaryID = old.diaryID
+            return copy
+        }
+        personal = saved.personal; savedAt = saved.at; server = saved.server; uploaded = saved.uploaded
     }
     /// Preview data (UI tests) is shown but never written over the owner's saved list.
     func replace(_ entries: [JellyfinEntry], personal: Int, save: Bool = true, at date: Date = .now) {
@@ -148,6 +168,15 @@ struct JellyfinEntry: Identifiable, Hashable, Codable, Sendable {
             // The list still shows until the app closes; the next read saves it again.
         }
     }
+    @discardableResult func link(_ item: JellyfinEntry, to title: MediaTitle?, save: Bool = true) -> Bool {
+        guard item.tmdb == nil, title.map({ $0.isSeries != item.movie }) ?? true,
+              let index = entries.firstIndex(where: { $0.id == item.id && $0.path == item.path && $0.movie == item.movie && $0.tmdb == nil })
+        else { return false }
+        entries[index].diaryID = title?.id
+        if save { write() }
+        return true
+    }
+
     func forget() {
         entries = []; personal = 0; savedAt = nil; server = nil; uploaded = nil; lastTry = nil
         try? FileManager.default.removeItem(at: file)
@@ -381,6 +410,12 @@ struct JellyfinClient: Sendable {
         let DateCreated: String?
         /// The poster's shape (width over height): a cover scan or a video frame is wide.
         let PrimaryImageAspectRatio: Double?
+        /// How many episodes a show has (asked for by the library index), against how many are unwatched.
+        var RecursiveItemCount: Int? = nil
+        /// The name it's sorted by ("dark knight, the"), for the A–Z strip.
+        var SortName: String? = nil
+        /// How many titles a collection holds (asked for by `collections`).
+        var ChildCount: Int? = nil
         struct Studio: Codable, Sendable { let Name: String? }
         struct ItemUserData: Codable, Sendable {
             let PlayedPercentage: Double?; let Played: Bool?; let UnplayedItemCount: Int?; let IsFavorite: Bool?
@@ -391,7 +426,7 @@ struct JellyfinClient: Sendable {
             case SeriesName, IndexNumber, IndexNumberEnd, SeriesPrimaryImageTag, IsFolder, RunTimeTicks, UserData, SeasonId, Overview
             case BackdropImageTags, ParentBackdropItemId, ParentBackdropImageTags, CommunityRating, Width, Height
             case Album, AlbumId, AlbumArtist, Artists, AlbumPrimaryImageTag, PremiereDate, Tags, Studios, DateCreated
-            case PrimaryImageAspectRatio
+            case PrimaryImageAspectRatio, RecursiveItemCount, SortName, ChildCount
         }
     }
     struct Page: Decodable { let Items: [Item]; let TotalRecordCount: Int }
@@ -399,10 +434,11 @@ struct JellyfinClient: Sendable {
     /// The server's id, version and own address on the network (no sign-in needed): for Chromecast.
     struct PublicInfo: Decodable, Sendable { let Id: String?; let Version: String?; let LocalAddress: String? }
 
-    func get<T: Decodable & Sendable>(_ path: String, _ query: [URLQueryItem] = []) async throws -> T {
+    func get<T: Decodable & Sendable>(_ path: String, _ query: [URLQueryItem] = [], fresh: Bool = false) async throws -> T {
         var components = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!, timeoutInterval: 20)
+        if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
         request.setValue(JellyDevice.header + ", Token=\"\(key)\"", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data: Data, response: URLResponse
@@ -472,10 +508,41 @@ struct JellyfinClient: Sendable {
         default: "Movie,Video,Series,MusicVideo,Photo"
         }
         var query = [URLQueryItem(name: "ParentId", value: parent), URLQueryItem(name: "Recursive", value: "true"),
-                     URLQueryItem(name: "IncludeItemTypes", value: types), URLQueryItem(name: "Fields", value: "ProviderIds,Path,Overview,PrimaryImageAspectRatio"),
+                     URLQueryItem(name: "IncludeItemTypes", value: types), URLQueryItem(name: "Fields", value: "ProviderIds,Path,Overview,PrimaryImageAspectRatio,SortName"),
                      URLQueryItem(name: "StartIndex", value: String(start)), URLQueryItem(name: "Limit", value: String(limit))] + order
         if let user { query.append(URLQueryItem(name: "userId", value: user)) }
         return try await get("Items", query)
+    }
+    /// How many titles a library holds (albums in a music library), by its filter ("IsUnplayed") or before
+    /// a letter in the alphabet; the server counts them, nothing is sent.
+    func libraryCount(_ library: String, type: String?, user: String?, filters: [URLQueryItem] = []) async throws -> Int {
+        let kinds = switch type {
+        case "movies": "Movie"
+        case "tvshows": "Series"
+        case "music": "MusicAlbum"
+        case "books": "Book"
+        default: "Movie,Video,Series,MusicVideo,Photo"
+        }
+        var query = [URLQueryItem(name: "ParentId", value: library), URLQueryItem(name: "Recursive", value: "true"),
+                     URLQueryItem(name: "IncludeItemTypes", value: kinds), URLQueryItem(name: "Limit", value: "0")] + filters
+        if let user { query.append(URLQueryItem(name: "userId", value: user)) }
+        let page: Page = try await get("Items", query)
+        return page.TotalRecordCount
+    }
+    /// The server's collections, each with how many titles it holds.
+    func collections(user: String?, limit: Int = 40) async throws -> [Item] {
+        var query = [URLQueryItem(name: "Recursive", value: "true"), URLQueryItem(name: "IncludeItemTypes", value: "BoxSet"),
+                     URLQueryItem(name: "Fields", value: "ChildCount,PrimaryImageAspectRatio"), URLQueryItem(name: "Limit", value: String(limit))] + Sort.name.query
+        if let user { query.append(URLQueryItem(name: "userId", value: user)) }
+        let page: Page = try await get("Items", query)
+        return page.Items
+    }
+    /// People by name (actors, directors) on this server.
+    func people(search: String, user: String?, limit: Int = 12) async throws -> [Item] {
+        var query = [URLQueryItem(name: "SearchTerm", value: search), URLQueryItem(name: "Limit", value: String(limit))]
+        if let user { query.append(URLQueryItem(name: "userId", value: user)) }
+        let page: Page = try await get("Persons", query)
+        return page.Items
     }
     /// One page of a folder's own level, in an order and with filters of your choosing.
     func folderPage(of parent: String, user: String?, order: [URLQueryItem], start: Int, limit: Int) async throws -> Page {
@@ -575,11 +642,12 @@ struct JellyfinClient: Sendable {
         return page.Items
     }
     /// A video's chapters and its scrubbing thumbnails (trickplay).
-    struct PlayerInfo: Decodable, Sendable {
-        struct Chapter: Decodable, Sendable { let StartPositionTicks: Int64; let Name: String?; let ImageTag: String? }
-        struct TrickplayInfo: Decodable, Sendable { let Width: Int; let Height: Int; let TileWidth: Int; let TileHeight: Int; let ThumbnailCount: Int; let Interval: Int }
+    /// (Kept with a download, so it plays with no connection.)
+    struct PlayerInfo: Codable, Sendable {
+        struct Chapter: Codable, Sendable { let StartPositionTicks: Int64; let Name: String?; let ImageTag: String? }
+        struct TrickplayInfo: Codable, Sendable { let Width: Int; let Height: Int; let TileWidth: Int; let TileHeight: Int; let ThumbnailCount: Int; let Interval: Int }
         /// A subtitle (or other) stream; IsExternal marks a separate file next to the video.
-        struct Stream: Decodable, Sendable {
+        struct Stream: Codable, Sendable {
             let kind: String?
             let Index: Int
             let IsExternal: Bool?
@@ -594,8 +662,15 @@ struct JellyfinClient: Sendable {
             enum CodingKeys: String, CodingKey { case kind = "Type", Index, IsExternal, Codec, Language, DisplayTitle, IsForced, IsDefault, Width, Height, RealFrameRate }
         }
         /// A file inside the video (in an anime's MKV, the fonts its ASS subtitles are drawn in).
-        struct Attachment: Decodable, Sendable { let Index: Int; let FileName: String?; let MimeType: String?; let Codec: String? }
-        struct Source: Decodable, Sendable { let Id: String?; let MediaStreams: [Stream]?; let MediaAttachments: [Attachment]? }
+        struct Attachment: Codable, Sendable { let Index: Int; let FileName: String?; let MimeType: String?; let Codec: String? }
+        struct Source: Codable, Sendable {
+            let Id: String?
+            let MediaStreams: [Stream]?
+            let MediaAttachments: [Attachment]?
+            var Container: String?
+            var Size: Int64?
+            var Bitrate: Int?
+        }
         let Chapters: [Chapter]?
         let Trickplay: [String: [String: TrickplayInfo]]?
         let MediaSources: [Source]?
@@ -669,9 +744,11 @@ struct JellyfinClient: Sendable {
             let ChannelLayout: String?
             let IsDefault: Bool?
             let IsForced: Bool?
+            let IsHearingImpaired: Bool?
+            let IsExternal: Bool?
             enum CodingKeys: String, CodingKey {
                 case kind = "Type", Codec, Width, Height, VideoRangeType, RealFrameRate, Language, DisplayTitle
-                case Title, Channels, ChannelLayout, IsDefault, IsForced
+                case Title, Channels, ChannelLayout, IsDefault, IsForced, IsHearingImpaired, IsExternal
             }
         }
         struct NameID: Decodable, Sendable { let Name: String?; let Id: String }
@@ -717,7 +794,7 @@ struct JellyfinClient: Sendable {
         // Pages of 2,000, one after another: it was one request capped at 8,000 (a bigger library lost
         // the rest) whose single huge reply was decoded in one go.
         var base = [URLQueryItem(name: "Recursive", value: "true"), URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series,Video"),
-                    URLQueryItem(name: "Fields", value: "ProviderIds,Path,Genres,Tags,Studios,DateCreated,PremiereDate,PrimaryImageAspectRatio"),
+                    URLQueryItem(name: "Fields", value: "ProviderIds,Path,Genres,Tags,Studios,DateCreated,PremiereDate,PrimaryImageAspectRatio,RecursiveItemCount"),
                     URLQueryItem(name: "EnableImageTypes", value: "Primary,Backdrop,Thumb"), URLQueryItem(name: "Limit", value: "2000"),
                     URLQueryItem(name: "SortBy", value: "SortName")]
         if let library { base.append(URLQueryItem(name: "ParentId", value: library)) }
@@ -802,7 +879,7 @@ struct JellyfinClient: Sendable {
         let Id: String
         let Policy: Policy?
     }
-    struct UserData: Decodable, Sendable { let PlaybackPositionTicks: Int64?; let Played: Bool? }
+    struct UserData: Decodable, Sendable { let PlaybackPositionTicks: Int64?; let Played: Bool?; let LastPlayedDate: String? }
     func users() async throws -> [UserRow] { try await get("Users") }
     func user(_ id: String) async throws -> UserRow { try await get("Users/\(id)") }
     /// Deletes an item and its files from the server (a show with its seasons and episodes).
@@ -819,7 +896,7 @@ struct JellyfinClient: Sendable {
         return page.Items.first
     }
     func userData(_ item: String, user: String) async throws -> UserData {
-        try await get("UserItems/\(item)/UserData", [URLQueryItem(name: "userId", value: user)])
+        try await get("UserItems/\(item)/UserData", [URLQueryItem(name: "userId", value: user)], fresh: true)
     }
     /// Where you stopped, so Jellyfin (and its other apps) resume there.
     func savePosition(_ item: String, user: String, seconds: Double) async throws {
@@ -827,8 +904,10 @@ struct JellyfinClient: Sendable {
                                    "LastPlayedDate": Date.now.ISO8601Format()]
         try await post("UserItems/\(item)/UserData", [URLQueryItem(name: "userId", value: user)], body: body)
     }
-    func markPlayed(_ item: String, user: String) async throws {
-        try await post("UserPlayedItems/\(item)", [URLQueryItem(name: "userId", value: user)], body: nil)
+    /// `at`: when, if not now (watched with no connection).
+    func markPlayed(_ item: String, user: String, at: Date? = nil) async throws {
+        let when = at.map { [URLQueryItem(name: "datePlayed", value: $0.formatted(.iso8601))] } ?? []
+        try await post("UserPlayedItems/\(item)", [URLQueryItem(name: "userId", value: user)] + when, body: nil)
     }
     func post(_ path: String, _ query: [URLQueryItem], body: [String: Any]?, method: String = "POST") async throws {
         var components = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
@@ -970,7 +1049,14 @@ struct JellyfinClient: Sendable {
     /// Jellyfin page. Personal items (no TMDB, IMDb or TVDB id) stay out and are only counted.
     func browse() async throws -> (entries: [JellyfinEntry], personal: Int) {
         #if DEBUG
-        if store.isPreview { return (Self.previewEntries, 3) }
+        if store.isPreview {
+            var entries = Self.previewEntries
+            if ProcessInfo.processInfo.arguments.contains("--ui-manual-match") {
+                entries.removeAll { $0.id == "j-bocchi" }
+                entries.insert(JellyfinEntry(id: "j-unmatched", name: "Call of the Night", year: 2022, movie: false, tmdb: nil, path: "E:/Anime/Call of the Night", drive: "E:", poster: nil, diaryID: nil, genres: ["Animation"]), at: 2)
+            }
+            return (entries, 3)
+        }
         #endif
         guard let client else { throw APIError.message("Add your Jellyfin address and API key first.") }
         if libraries.isEmpty { libraries = try await client.libraries() }

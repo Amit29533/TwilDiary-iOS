@@ -19,7 +19,7 @@ struct SimklSettingsView: View {
         // Simkl's own count for the account when known ("222 of 500 today"), else TwilDiary's.
         let today = ProviderQuota.daily(host: SimklAPI.quotaHost).map { "\($0.used.formatted()) of \($0.limit.formatted()) today" }
             ?? "\(usage.count.formatted()) \(usage.count == 1 ? "request" : "requests") today"
-        if let wake = mirror.queue.nextWake, wake.timeIntervalSinceNow > 600 {
+        if let wake = mirror.nextTry, wake.timeIntervalSinceNow > 600 {
             return (usage.limitReachedAt != nil ? "Daily limit reached · resumes " : "Paused until ") + wake.diaryTime() + " · " + today
         }
         return today
@@ -109,7 +109,7 @@ struct SimklSettingsView: View {
                         TrackerPreviewPanel(tracker: .simkl)
                     }
                     if others.simklWaiting > 0 {
-                        SettingsFootnote(text: "\(others.simklWaiting.formatted()) anime \(others.simklWaiting == 1 ? "episode is" : "episodes are") still being matched with Simkl’s entries, a few shows at a time. They’re left out of the comparison until then.")
+                        SettingsFootnote(text: "\(others.simklWaiting.formatted()) anime \(others.simklWaiting == 1 ? "episode is" : "episodes are") excluded until matched with Simkl.")
                     }
                     if !ThemeStore.current.native {
                         NavigationLink { ServiceLimitsView(tracker: .simkl) } label: {
@@ -164,7 +164,7 @@ struct SimklSettingsView: View {
                             .frame(maxWidth: .infinity, minHeight: ThemeStore.current.native ? 52 : 50)
                     }.buttonStyle(.plain).foregroundStyle(.red).cardSurface(16)
                         .accessibilityIdentifier("simkl-remove")
-                    SettingsFootnote(text: "Signs out and deletes everything TwilDiary kept for Simkl on this iPhone. Nothing on Simkl changes.")
+                    SettingsFootnote(text: "Signs out and clears local Simkl data. Your Simkl account is unchanged.")
                 }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
         }.diaryScreenBackground().navigationTitle("Simkl").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)

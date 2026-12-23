@@ -251,9 +251,9 @@ enum PendingMerge {
     private static let unreadable = "Your diary on this phone couldn’t be read, so it’s been left as it was. Nothing new is saved over it; try again after updating the app."
     private enum Saved { case found(TraktLibrary), absent, unreadable }
     private static func read(_ url: URL) -> Saved {
-        guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
-        guard let data = try? Data(contentsOf: url), let saved = try? JSONDecoder().decode(TraktLibrary.self, from: data) else { return .unreadable }
-        return .found(saved)
+        do { return .found(try JSONDecoder().decode(TraktLibrary.self, from: Data(contentsOf: url))) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return .absent }
+        catch { return .unreadable }
     }
     /// The unreadable file's bytes, copied beside it once (library.unreadable.json).
     private static func keepCopy(of url: URL) {
@@ -270,25 +270,53 @@ enum PendingMerge {
         return true
     }
     /// Switches between the on-this-phone diary and Trakt's copy (each keeps its own file).
-    func useLocal(_ on: Bool) {
+    @discardableResult func useLocal(_ on: Bool) -> Bool {
+        var opened: TraktLibrary?
+        if on {
+            do {
+                do { opened = try JSONDecoder().decode(TraktLibrary.self, from: Data(contentsOf: Self.localFile)) }
+                catch let readError as CocoaError where readError.code == .fileReadNoSuchFile {
+                    let empty = TraktLibrary(fetchedAt: Date.now.formatted(.iso8601))
+                    try BackgroundFiles.saveImmediately(empty, to: Self.localFile, protected: true)
+                    opened = empty
+                }
+            } catch {
+                Self.keepCopy(of: Self.localFile)
+                self.error = Self.unreadable
+                return false
+            }
+        }
+        YourListsStore.shared.forget()
         UserDefaults.standard.set(on, forKey: Self.localKey)
         localOnly = on
-        generation = UUID(); pending = []; token = nil; report = nil; plan = nil
+        generation = UUID(); token = nil; report = nil; plan = nil
         resetSender()
         file = on ? Self.localFile : traktFile
-        if !on, error == Self.unreadable { error = nil }
-        load()
+        if on { library = opened; error = nil }
+        else { if error == Self.unreadable { error = nil }; load() }
+        return true
     }
 
     func check(store: DiaryStore) async {
         guard !running else { return }
-        if localOnly { store.applyDiarySource(); return }
+        if localOnly {
+            if library == nil {
+                do { library = try JSONDecoder().decode(TraktLibrary.self, from: Data(contentsOf: file)) }
+                catch {
+                    store.error = "The local diary is unavailable. Unlock your phone and refresh, or recover from a backup."
+                    return
+                }
+                store.error = nil
+            }
+            store.applyDiarySource()
+            return
+        }
         if store.isPreview { error = "Direct Trakt reads need a real Trakt connection."; return }
         running = true; error = nil
         let started = Date.now, session = generation, editsAtStart = edits
         defer { if session == generation { running = false } }
         do {
-            if token?.usable != true { token = try await store.traktToken() }
+            try await ensureToken(store)
             guard session == generation, let token else { return }
             let client = TraktDirectClient(token: token)
             // Edits made offline go first; still offline means there's nothing to read either.
@@ -449,7 +477,7 @@ enum PendingMerge {
         var sent = 0, tally = ReplyTally()
         let session = generation
         do {
-            if token?.usable != true { token = try await store.traktToken() }
+            try await ensureToken(store)
             guard session == generation, let token else { return }
             let client = TraktDirectClient(token: token)
             let requests = plan.requests()
@@ -467,7 +495,7 @@ enum PendingMerge {
                 if let title = store.workspace.activeTitles.first(where: { $0.id == id }) { await store.patch(title, values: ["favorite": true]) }
             }
             writeResult = "Sent to Trakt: " + plan.summary.joined(separator: "; ") + ". " + tally.text(service: "Trakt")
-                + (plan.skippedPlays > 0 ? " \(plan.skippedPlays) diary watches have no date and were left out." : "")
+                + plan.skipReport
         } catch {
             if !Task.isCancelled, session == generation { self.error = (sent > 0 ? "Sent \(sent) before stopping. " : "") + FriendlyError.message(error) }
         }
@@ -486,7 +514,7 @@ enum PendingMerge {
     /// One Force Match call to Trakt (your diary's service, from another service as the source),
     /// paced like every Trakt write.
     func forcePost(_ path: String, body: Data, store: DiaryStore) async throws -> Data {
-        if token?.usable != true { token = try await store.traktToken() }
+        try await ensureToken(store)
         guard let token else { throw APIError.message("Trakt isn’t signed in. Reconnect it in Connections.") }
         try await pace()
         return try await TraktDirectClient(token: token).post(path, body: body)
@@ -532,7 +560,7 @@ enum PendingMerge {
         if store.isPreview { throw APIError.message("Writing to Trakt needs a real Trakt connection.") }
         if localOnly {
             let kept = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            update(store: store) { library in
+            try update(store: store) { library in
                 library.notes.removeAll { $0.title?.diaryKey == title.diaryKey }
                 if !kept.isEmpty { library.notes.append(TraktNote(id: -TrackerDecode.playID("note|" + (title.diaryKey ?? title.name)), title: title, text: kept, updatedAt: Date.now.formatted(.iso8601))) }
             }
@@ -540,33 +568,43 @@ enum PendingMerge {
         }
         let kept = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(500))
         let existing = library?.notes.first { $0.title?.diaryKey == title.diaryKey }
-        do { try await sendNote(kept, existing: existing, title: title, store: store) }
-        catch {
-            // No connection (or Trakt busy): the note waits on the phone, in order with your other
-            // edits, and goes with the next send (Cinopsys keeps note_text in its queue).
-            guard [TraktDelivery.notSent, .retryLater, .uncertain].contains(TraktDelivery.of(error)) else { throw error }
-            if let existing, existing.id > 0 {
-                pending.append(PendingWrite(path: "/notes/\(existing.id)", body: try JSONSerialization.data(withJSONObject: ["notes": kept]),
-                                            owner: token?.username, method: kept.isEmpty ? "DELETE" : "PUT"))
-            } else if !kept.isEmpty {
-                let slot = title.kind == .movie ? "movie" : "show"
-                let body: [String: Any] = [slot: ["ids": ["tmdb": title.tmdbId ?? 0]], "notes": kept, "privacy": "private", "spoiler": false]
-                // An answer lost on the way: Trakt may have the note already (checked before it's sent again).
-                pending.append(PendingWrite(path: "/notes", body: try JSONSerialization.data(withJSONObject: body), owner: token?.username,
-                                            uncertain: TraktDelivery.of(error) == .uncertain ? true : nil))
-            }
-            update(store: store) { library in
-                library.notes.removeAll { $0.title?.diaryKey == title.diaryKey }
-                if !kept.isEmpty {
-                    library.notes.append(TraktNote(id: existing?.id ?? -TrackerDecode.playID("note|" + (title.diaryKey ?? title.name)), title: title, text: kept, updatedAt: Date.now.formatted(.iso8601)))
-                }
-            }
-            retryLater(store: store)
+        guard let tmdb = title.tmdbId, tmdb > 0 else { throw APIError.message("This title needs a TMDB match before syncing notes.") }
+        let session = generation
+        let slot = title.kind == .movie ? "movie" : "show"
+        let owner = token?.username ?? store.providerSettings.config(for: .trakt).username
+        let matches: (PendingWrite) -> Bool = { write in
+            guard write.owner == nil || write.owner == owner else { return false }
+            if let existing, existing.id > 0, write.path == "/notes/\(existing.id)" { return true }
+            return write.path == "/notes" && Self.noteID(write.body, slot: slot) == tmdb
         }
+        // A temporary negative id belongs to the local copy only. Resolve the title
+        // again when sending, including when the previous POST's response was lost.
+        if !pending.contains(where: matches), existing == nil || (existing?.id ?? 0) > 0 {
+            do {
+                try await sendNote(kept, existing: existing, title: title, store: store)
+                return
+            } catch {
+                guard session == generation, [TraktDelivery.notSent, .retryLater, .uncertain].contains(TraktDelivery.of(error)) else { throw error }
+            }
+        }
+        let object: [String: Any] = [slot: ["ids": ["tmdb": tmdb]], "notes": kept, "privacy": "private", "spoiler": false]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        var next = pending.filter { $0.id == inFlight || !matches($0) }
+        next.append(PendingWrite(path: "/notes", body: data, owner: owner, uncertain: true))
+        pending = next
+        try update(store: store) { library in
+            library.notes.removeAll { $0.title?.diaryKey == title.diaryKey }
+            if !kept.isEmpty {
+                library.notes.append(TraktNote(id: existing?.id ?? -TrackerDecode.playID("note|" + (title.diaryKey ?? title.name)), title: title, text: kept, updatedAt: Date.now.formatted(.iso8601)))
+            }
+        }
+        retryLater(store: store)
     }
     private func sendNote(_ kept: String, existing: TraktNote?, title: TraktTitleRef, store: DiaryStore) async throws {
+        let session = generation
         let client = try await self.client(store: store)
         try await pace()
+        guard generation == session else { throw CancellationError() }
         var saved: TraktNote?
         if let existing {
             if kept.isEmpty { _ = try await client.send("DELETE", "/notes/\(existing.id)") }
@@ -581,7 +619,8 @@ enum PendingMerge {
             let object = (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any]
             if let id = (object?["id"] as? NSNumber)?.int64Value { saved = TraktNote(id: id, title: title, text: kept, updatedAt: object?["updated_at"] as? String) }
         }
-        update(store: store) { library in
+        guard session == generation else { throw CancellationError() }
+        try update(store: store) { library in
             library.notes.removeAll { $0.title?.diaryKey == title.diaryKey }
             if let saved { library.notes.append(saved) }
         }
@@ -603,11 +642,12 @@ enum PendingMerge {
         let data = try JSONSerialization.data(withJSONObject: body)
         let merge = PendingMerge.key(path, body)
         // A newer choice for the same setting replaces one still waiting (never the one on its way).
-        if let merge { pending.removeAll { $0.merge == merge && $0.id != inFlight } }
-        pending.append(PendingWrite(path: path, body: data, owner: token?.username, resolve: resolve ? true : nil, merge: merge))
+        let owner = token?.username ?? store.providerSettings.config(for: .trakt).username
+        if let merge { pending.removeAll { $0.owner == owner && $0.merge == merge && $0.id != inFlight } }
+        pending.append(PendingWrite(path: path, body: data, owner: owner, resolve: resolve ? true : nil, merge: merge))
         if instantSync { flush(store: store) }
     }
-    @ObservationIgnored private var flushing = false
+    private(set) var flushing = false
     @ObservationIgnored private var sending = false
     /// The edit being sent right now (Undo leaves it alone: it may already be on Trakt).
     @ObservationIgnored private var inFlight: String?
@@ -618,6 +658,33 @@ enum PendingMerge {
         retry?.cancel(); retry = nil
     }
     /// Sends what's waiting now, in the background; a quiet read then gives new plays their Trakt ids.
+    func retryOne(_ write: PendingWrite, failure: UUID?, store: DiaryStore) async {
+        guard !flushing, !sending, !running, !writing, !localOnly, !store.isPreview, store.traktSignedInOnPhone,
+              let id = write.id, let identity = DiaryStore.destination(store.providerSettings.config(for: .trakt)) else { return }
+        let session = generation
+        flushing = true
+        defer { if session == generation { flushing = false } }
+        do {
+            try await ensureToken(store)
+            guard session == generation, !sending, let token,
+                  identity == DiaryStore.destination(store.providerSettings.config(for: .trakt)),
+                  write.belongs(to: token.username, previous: store.providerSettings.config(for: .trakt).username) else { return }
+            if let failure {
+                guard pending.isEmpty, SyncActivity.shared.failed.contains(where: { $0.id == failure && $0.destination == identity && $0.payload == .trakt(write) }) else { return }
+                var restored = write
+                restored.attempts = nil
+                restored.lastError = nil
+                pending.append(restored)
+                SyncActivity.shared.remove(failure)
+            }
+            guard pending.first == write || (failure != nil && pending.first?.id == id) else { return }
+            let sent = await sendPending(TraktDirectClient(token: token), owner: token.username, session: session, store: store, only: id)
+            guard session == generation else { return }
+            if sent && pending.isEmpty { refreshSoon(store: store) }
+            else if !sent && instantSync { retryLater(store: store) }
+        } catch { if session == generation { store.error = FriendlyError.message(error) } }
+    }
+
     func flush(store: DiaryStore) {
         guard !flushing, !localOnly, !store.isPreview, !pending.isEmpty else { return }
         flushing = true
@@ -626,7 +693,7 @@ enum PendingMerge {
             guard let self else { return }
             var sent = false
             do {
-                if self.token?.usable != true { self.token = try await store.traktToken() }
+                try await self.ensureToken(store)
                 if session == self.generation, let token = self.token {
                     sent = await self.sendPending(TraktDirectClient(token: token), owner: token.username, session: session, store: store)
                 }
@@ -690,6 +757,10 @@ enum PendingMerge {
         let body: Data
         /// The Trakt account it was made for; never sent under another one.
         var owner: String?
+        func belongs(to username: String, previous: String?) -> Bool {
+            let account = owner?.isEmpty == false ? owner : previous
+            return !username.isEmpty && account?.caseInsensitiveCompare(username) == .orderedSame
+        }
         /// The answer was lost: Trakt may already have it (checked before sending again).
         var uncertain: Bool?
         /// Plays to remove that Trakt has no id for here yet: found in its history at their time first.
@@ -711,28 +782,40 @@ enum PendingMerge {
         return saved.map { write in
             var write = write
             if write.id == nil { write.id = UUID().uuidString }
+            // A crash can precede the defaults flush, even for an older, unmarked queue.
+            if write.path == "/sync/history" { write.uncertain = true }
             return write
         }
     }
     /// Sends what's waiting, oldest first; false while Trakt can't take them yet (then nothing is
     /// read either, so the phone keeps showing your edits). A watch whose answer was lost is first
     /// looked up in Trakt's history at its time, and only the plays missing there are sent, so a
-    /// play is never doubled. An edit Trakt refuses, or one made for another Trakt account, is
-    /// dropped and said: Trakt is the record, and the read that follows shows what it kept.
-    private func sendPending(_ client: TraktDirectClient, owner: String, session: UUID, store: DiaryStore?) async -> Bool {
+    /// play is never doubled. Edits for a different account wait for the original sign-in.
+    private func sendPending(_ client: TraktDirectClient, owner: String, session: UUID, store: DiaryStore?, only: String? = nil) async -> Bool {
         // One sender at a time (an edit's send and a sync's), so nothing goes twice.
         guard !sending else { return false }
         sending = true
         defer { if session == generation { sending = false; inFlight = nil } }
-        while let next = pending.first {
+        while let next = pending.first, only == nil || next.id == only {
+            let destination = store.flatMap { DiaryStore.destination($0.providerSettings.config(for: .trakt)) }
+            @MainActor func failed(_ reason: String, uncertain: Bool = false) -> Bool {
+                guard let store else { return false }
+                var saved = pending.first(where: { $0.id == next.id }) ?? next
+                if uncertain { saved.uncertain = true }
+                return SyncActivity.shared.refused(.trakt, .trakt(saved), reason: reason, store: store, destination: destination)
+            }
             guard session == generation, !Task.isCancelled else { return false }
-            if let other = next.owner, other != owner {
+            if let other = next.owner, !other.isEmpty, other.caseInsensitiveCompare(owner) != .orderedSame {
+                self.error = "Pending edits belong to another Trakt account. Reconnect that account to sync them."
+                return false
+            }
+            if SyncActivity.shared.archived(.trakt, id: next.id, destination: destination) {
                 pending.removeAll { $0.id == next.id }
-                self.error = "An edit kept for another Trakt account was discarded."
                 continue
             }
             inFlight = next.id
             var body: Data? = next.body
+            var path = next.path, method = next.method
             do {
                 // Looking plays up first: a failed look-up keeps the edit for the next try.
                 if next.resolve == true {
@@ -745,20 +828,39 @@ enum PendingMerge {
                     }
                 }
                 else if next.uncertain == true, next.path == "/sync/history" { body = try await missingPlays(next.body, client: client) }
-                // A new note whose answer was lost: sent again only when Trakt doesn't have it.
-                else if next.uncertain == true, next.path == "/notes", next.method == nil {
-                    if try await noteAlreadySaved(next.body, client: client) { body = nil }
+                else if next.path == "/notes", next.method == nil {
+                    let notes = try await pages(client, "/users/me/notes", decode: TraktDecode.notes).0
+                    let resolved = try Self.noteDelivery(next.body, notes: notes)
+                    path = resolved.path
+                    method = resolved.method
+                    body = resolved.body
                 }
             } catch { return false }
             do {
                 guard session == generation else { return false }
+                var missing = false
                 if let body {
                     try await pace()
                     let reply: Data
-                    if let method = next.method { reply = try await client.send(method, next.path, body: method == "DELETE" ? nil : body) }
-                    else { reply = try await client.post(next.path, body: body) }
                     guard session == generation else { return false }
-                    if Self.notFoundCount(reply) > 0 { refused("Trakt couldn’t find a title by its TMDB id, so it wasn’t changed there.", store: store) }
+                    if path == "/sync/history" {
+                        guard pending.first?.id == next.id else { return false }
+                        // Mark before the first byte goes out, including cancellation during POST.
+                        pending[0].uncertain = true
+                    }
+                    if let method { reply = try await client.send(method, path, body: method == "DELETE" ? nil : body) }
+                    else { reply = try await client.post(path, body: body) }
+                    guard session == generation else { return false }
+                    if Self.notFoundCount(reply) > 0, !ProviderDeliveryPlanner.nothingToRemove(path: path, reply: reply) {
+                        missing = true
+                        let message = "Trakt could not find a title. Check the match before retrying."
+                        guard failed(message, uncertain: true) else { return false }
+                        refused(message, store: store)
+                    }
+                }
+                if !missing, let store {
+                    let payload = SyncPayload.trakt(next)
+                    SyncActivity.shared.completed("Trakt", payload.title(store), payload.action)
                 }
                 pending.removeAll { $0.id == next.id }
             } catch {
@@ -769,8 +871,8 @@ enum PendingMerge {
                     let tries = (pending[index].attempts ?? 0) + 1
                     pending[index].attempts = tries; pending[index].lastError = FriendlyError.message(error)
                     if tries >= TrackerPreviewStore.retryBudget {
+                        guard failed(FriendlyError.message(error), uncertain: kind == .uncertain) else { return false }
                         pending.removeAll { $0.id == next.id }
-                        if let store { DeadLetters.add(.trakt, title: TrackerPreviewStore.describe(next.body, store: store), reason: FriendlyError.message(error)) }
                         refused("Trakt kept failing on a change, so it was set aside: " + FriendlyError.message(error), store: store)
                         continue
                     }
@@ -786,8 +888,8 @@ enum PendingMerge {
                     store?.error = self.error
                     return false
                 case .rejected:
+                    guard failed(FriendlyError.message(error), uncertain: kind == .uncertain) else { return false }
                     pending.removeAll { $0.id == next.id }
-                    if let store { DeadLetters.add(.trakt, title: TrackerPreviewStore.describe(next.body, store: store), reason: FriendlyError.message(error)) }
                     refused("Trakt refused a change: " + FriendlyError.message(error), store: store)
                 }
             }
@@ -796,15 +898,26 @@ enum PendingMerge {
         retries = 0
         return true
     }
-    /// Whether Trakt already has the note a queued "new note" would add (the same title and text).
-    private func noteAlreadySaved(_ body: Data, client: TraktDirectClient) async throws -> Bool {
-        guard let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any], let text = root["notes"] as? String else { return false }
-        let movie = root["movie"] != nil
-        guard let media = (root[movie ? "movie" : "show"] as? [String: Any])?["ids"] as? [String: Any],
-              let tmdb = (media["tmdb"] as? NSNumber)?.intValue else { return false }
-        let notes = try await pages(client, "/users/me/notes", decode: TraktDecode.notes).0
-        return notes.contains { $0.title?.tmdbId == tmdb && ($0.title?.kind == .movie) == movie && $0.text == text }
+    static func noteID(_ body: Data, slot: String) -> Int? {
+        guard let root = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+              let media = (root[slot] as? [String: Any])?["ids"] as? [String: Any] else { return nil }
+        return (media["tmdb"] as? NSNumber)?.intValue
     }
+
+    static func noteDelivery(_ body: Data, notes: [TraktNote]) throws -> (path: String, method: String?, body: Data?) {
+        guard let root = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let text = root["notes"] as? String else { throw APIError.message("Unreadable queued note.") }
+        let movie = root["movie"] != nil
+        guard let tmdb = noteID(body, slot: movie ? "movie" : "show"), tmdb > 0 else { throw APIError.message("Missing title for a queued note.") }
+        guard let remote = notes.first(where: { $0.id > 0 && $0.title?.tmdbId == tmdb && ($0.title?.kind == .movie) == movie }) else {
+            return ("/notes", nil, text.isEmpty ? nil : body)
+        }
+        let path = "/notes/\(remote.id)"
+        if text.isEmpty { return (path, "DELETE", Data()) }
+        if remote.text == text { return (path, nil, nil) }
+        return (path, "PUT", try JSONSerialization.data(withJSONObject: ["notes": text]))
+    }
+
     /// A change Trakt refused or couldn't place: you're told, and the screen goes back to what
     /// Trakt has (each list an edit touched is read again).
     private func refused(_ message: String, store: DiaryStore?) {
@@ -868,10 +981,19 @@ enum PendingMerge {
     func restore(_ backup: Workspace, store: DiaryStore) async throws -> String {
         if localOnly {
             // On this phone: what the diary lacks from the backup goes straight into it.
-            let plan = TraktWritePlan.make(library: library ?? TraktLibrary(), workspace: backup, fillOnly: true)
-            guard !plan.isEmpty else { return "Your diary already has everything in this backup." }
+            let plan = TraktWritePlan.make(library: library ?? TraktLibrary(), workspace: backup, fillOnly: true, localRestore: true)
+            let noted = Set(library?.notes.compactMap { $0.title?.diaryKey } ?? [])
+            let notes = backup.activeTitles.compactMap { title -> TraktNote? in
+                guard !title.notes.isEmpty, let tmdb = title.tmdbId else { return nil }
+                let ref = TraktTitleRef(kind: title.isSeries ? .show : .movie, traktId: nil, tmdbId: tmdb, name: title.name)
+                guard let key = ref.diaryKey, !noted.contains(key) else { return nil }
+                return TraktNote(id: -TrackerDecode.playID("note|" + key), title: ref, text: title.notes, updatedAt: nil)
+            }
+            guard !plan.isEmpty || !notes.isEmpty else { return plan.skippedPlays == 0 ? "Your diary already has everything in this backup." : "Nothing added." + plan.skipReport }
             func ref(_ title: TraktWritePlan.Ref) -> TraktTitleRef { TraktTitleRef(kind: title.movie ? .movie : .show, traktId: nil, tmdbId: title.tmdbId, name: title.name) }
-            update(store: store) { library in
+            try update(store: store) { library in
+                library.notes += notes
+                library.plays += plan.localUndated
                 for play in plan.plays {
                     library.plays.append(TraktPlay(historyId: -TrackerDecode.playID("restore|\(play.title.tmdbId)|\(play.season ?? -1)|\(play.episode ?? -1)|\(play.watchedAt)"),
                                                    title: ref(play.title), season: play.season, episode: play.episode, watchedAt: play.watchedAt))
@@ -881,7 +1003,8 @@ enum PendingMerge {
                 library.favorites += plan.favouritesAdd.map { TraktListed(title: ref($0), listedAt: nil) }
                 library.dropped += plan.dropped.map { TraktListed(title: ref($0), listedAt: nil) }
             }
-            return "Restored to the diary on this phone: " + plan.summary.joined(separator: "; ") + "."
+            let summary = plan.summary + (plan.localUndated.isEmpty ? [] : ["\(plan.localUndated.count) undated watches"]) + (notes.isEmpty ? [] : ["\(notes.count) notes"])
+            return "Restored to the diary on this phone: " + summary.joined(separator: "; ") + "." + plan.skipReport
         }
         guard !writing, !running else { throw APIError.message("Trakt is busy right now. Try again in a moment.") }
         let session = generation, before = library?.fetchedAt
@@ -892,10 +1015,10 @@ enum PendingMerge {
             throw APIError.message("Trakt couldn’t be read, so nothing was restored. " + (error ?? "Check your connection and try again."))
         }
         let plan = TraktWritePlan.make(library: library, workspace: backup, fillOnly: true)
-        guard !plan.isEmpty else { return "Trakt already has everything in this backup." }
+        guard !plan.isEmpty else { return plan.skippedPlays == 0 ? "Trakt already has everything in this backup." : "Nothing added." + plan.skipReport }
         writing = true
         defer { if session == generation { writing = false; writeProgress = nil } }
-        if token?.usable != true { token = try await store.traktToken() }
+        try await ensureToken(store)
         guard session == generation, let token else { throw CancellationError() }
         let client = TraktDirectClient(token: token)
         var tally = ReplyTally(), sent = 0
@@ -916,7 +1039,7 @@ enum PendingMerge {
         writing = false
         await check(store: store)
         return "Restored to Trakt: " + plan.summary.joined(separator: "; ") + ". " + tally.text(service: "Trakt")
-            + (plan.skippedPlays > 0 ? " \(plan.skippedPlays) watches in the backup have no date and were left out." : "")
+            + plan.skipReport
     }
     /// For a history write whose answer was lost: Trakt's history at that time (a minute either
     /// side) is read, and only the plays not there are kept; nil when all of them already are.
@@ -932,7 +1055,7 @@ enum PendingMerge {
         guard let first = times.min(), let last = times.max() else { return body }
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
         let window = ["start_at": format.format(first.addingTimeInterval(-60)), "end_at": format.format(last.addingTimeInterval(60)), "limit": "1000"]
-        let found = try TraktDecode.history(from: try await client.get("/sync/history", query: window).data).items
+        let found = try await pages(client, "/sync/history", query: window, decode: TraktDecode.history).0
         func there(_ tmdb: Int?, movie: Bool, season: Int?, episode: Int?, at when: Date?) -> Bool {
             found.contains { play in
                 play.title.tmdbId == tmdb && (play.title.kind == .movie) == movie && play.season == season && play.episode == episode
@@ -959,18 +1082,26 @@ enum PendingMerge {
         root["movies"] = movies; root["shows"] = shows
         return try JSONSerialization.data(withJSONObject: root)
     }
+    private func ensureToken(_ store: DiaryStore) async throws {
+        guard token?.usable != true else { return }
+        let session = generation
+        let fresh = try await store.traktToken()
+        guard session == generation, !Task.isCancelled else { throw CancellationError() }
+        token = fresh
+    }
+
     /// A Trakt client with your sign-in, for reads outside the library (community info).
     func client(store: DiaryStore) async throws -> TraktDirectClient {
         if store.isPreview { throw APIError.message("Trakt reads need a real Trakt connection.") }
-        if token?.usable != true { token = try await store.traktToken() }
+        try await ensureToken(store)
         guard let token else { throw APIError.message("Trakt isn’t connected.") }
         return TraktDirectClient(token: token)
     }
     /// Applies an edit to the phone's Trakt copy and redraws the Trakt diary at once.
     /// Counts edits applied to the phone's copy (a read that started before one is not saved).
     @ObservationIgnored private var edits = 0
-    func update(store: DiaryStore, _ change: (inout TraktLibrary) -> Void) {
-        guard var value = library else { return }
+    func update(store: DiaryStore, _ change: (inout TraktLibrary) -> Void) throws {
+        guard var value = library else { throw APIError.message("Wait for the diary to load before editing.") }
         edits += 1
         let before = value
         change(&value)
@@ -987,8 +1118,9 @@ enum PendingMerge {
             let keys = Set(touched.flatMap(\.activityKeys))
             value.activities = TraktActivities(all: nil, stamps: activities.stamps.filter { !keys.contains($0.key) })
         }
+        if localOnly { try BackgroundFiles.saveImmediately(value, to: file, protected: true); unsaved = false }
+        else { save(value) }
         library = value
-        save(value)
         store.applyDiarySource()
     }
     /// A quiet re-read ten seconds after the last edit (a run of edits makes one read), so new plays get their real Trakt ids
@@ -1035,22 +1167,30 @@ enum PendingMerge {
         return missing.values.reduce(0) { $0 + (($1 as? [Any])?.count ?? 0) }
     }
 
-    /// Sign-out: the Trakt copy is diary data, so it goes with the diary.
-    /// Edits still waiting for Trakt go too (the sign-out warning counts them), and anything
-    /// already running for this account can no longer save, show or send.
     /// The next read or send fetches a token again (after a new sign-in on this iPhone).
     func dropToken() { token = nil }
-    func forget() {
+    /// A provider disconnect keeps unsent changes. Only full sign-out discards them.
+    func forget(keepingPending: Bool = false, owner: String? = nil) {
         MatchLedger.clear(.trakt)
+        YourListsStore.shared.forget()
         generation = UUID()
         refresh?.cancel(); refresh = nil
         // Work still running for the old account no longer resets these (it checks the session),
         // so they're cleared here; otherwise "busy" would stay on and stop the automatic reads.
         running = false; writing = false; writeProgress = nil
-        library = nil; report = nil; token = nil; error = nil; writeResult = nil; plan = nil; pending = []
+        if !localOnly { library = nil; error = nil }
+        report = nil; token = nil; writeResult = nil; plan = nil
+        if keepingPending {
+            pending = pending.map { write in
+                var saved = write
+                if saved.owner?.isEmpty != false { saved.owner = owner }
+                if saved.id == inFlight { saved.uncertain = true }
+                return saved
+            }
+        } else { pending = [] }
         resetSender()
-        BackgroundFiles.cancel(file)
-        // The on-this-phone diary is yours alone: leaving it never deletes it.
-        if !localOnly { try? FileManager.default.removeItem(at: file) }
+        // A secondary Trakt disconnect must leave the local diary and its writes alone.
+        BackgroundFiles.cancel(traktFile)
+        try? FileManager.default.removeItem(at: traktFile)
     }
 }

@@ -51,7 +51,7 @@ struct MainTrackerView: View {
                 }
             }.accessibilityIdentifier("diary-from-trakt")
             if store.diaryFromTrakt {
-                Label("Your diary comes from Trakt. Turn this off to go back to your server’s diary.", systemImage: "arrow.triangle.2.circlepath").font(.caption.weight(.semibold)).foregroundStyle(theme.accent)
+                Label("Turn off to use your server’s diary instead of Trakt.", systemImage: "arrow.triangle.2.circlepath").font(.caption.weight(.semibold)).foregroundStyle(theme.accent)
             }
         }.padding(14).background(theme.field, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08)))
@@ -175,7 +175,7 @@ struct TrackerPreviewPanel: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text((plan?.summary ?? []).map { "• " + $0 }.joined(separator: "\n")
-                 + "\n\nNothing is removed from your \(tracker.name) history. \(tracker.name) keeps one watch per episode, so the first is sent and rewatches stay in your diary.")
+                 + "\n\n\(tracker.name) keeps the first watch per episode. Rewatches stay in your diary. No \(tracker.name) history is removed.")
         }
         .alert(forcePreviewSource == .service ? "Change your diary to match \(tracker.name)?" : "Make \(tracker.name) match your diary?", isPresented: $confirmForce) {
             Button(forcePreviewSource == .service ? "Change my diary" : "Force Match", role: .destructive) {
@@ -251,11 +251,11 @@ struct TrackerPreviewPanel: View {
                     Text(error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id + "-error")
                 }
                 if tracker == .trakt, !trakt.pending.isEmpty {
-                    Label(trakt.pending.count.counted("change", "changes") + " waiting for a connection; sent on their own when you’re back online.", systemImage: "icloud.and.arrow.up")
+                    Label(trakt.pending.count.counted("change", "changes") + " queued until you’re online.", systemImage: "icloud.and.arrow.up")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("trakt-pending")
                 }
                 if tracker == .trakt { EmptyView() } else if holdsDiary {
-                    Text("\(tracker.name) holds your diary; nothing is sent from here.")
+                    Text("\(tracker.name) holds your diary. No edits are sent here.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id + "-holds-diary")
                 } else { trackerMatchSection }
                 if ThemeStore.current.native {
@@ -350,7 +350,7 @@ struct TrackerPreviewPanel: View {
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text(plan.summary.map { "• " + $0 }.joined(separator: "\n")
-                         + "\n\nNothing is removed from your \(tracker.name) history. \(tracker.name) keeps one watch per episode, so the first is sent and rewatches stay in your diary.")
+                         + "\n\n\(tracker.name) keeps the first watch per episode. Rewatches stay in your diary. No \(tracker.name) history is removed.")
                 }
         }
         if !ThemeStore.current.native { forceMatchSection }
@@ -363,8 +363,8 @@ struct TrackerPreviewPanel: View {
             HStack(spacing: 8) {
                 Text("Source of truth").font(ThemeStore.current.native ? .app(size: 17) : .subheadline.weight(.semibold))
                 SettingsInfoButton(text: forceSource == .diary
-                 ? "Makes \(tracker.name) your diary: what it lacks is added, what it has that your diary doesn’t is taken off, and failures are retried. Titles \(tracker.name) can’t take as sent are left as they are and named. You’ll see what changes first; it can’t be undone."
-                 : "Makes your diary \(tracker.name): what it lacks is added to \((store.diaryService ?? .trakt).name), what isn’t on \(tracker.name) is taken off, and failures are retried. Titles that can’t be taken as sent are left as they are and named. You’ll see what changes first; it can’t be undone.").padding(.vertical, -10)
+                 ? "Preview additions and removals on \(tracker.name) to match your diary. Failed edits retry. Unsupported titles are listed and left unchanged. You can’t undo this."
+                 : "Preview additions and removals on \((store.diaryService ?? .trakt).name) to match \(tracker.name). Failed edits retry. Unsupported titles are listed and left unchanged. You can’t undo this.").padding(.vertical, -10)
                 Spacer(minLength: 8)
                 // The app's pill dropdown (as Automatic backups), not the system's plain menu picker.
                 Menu {

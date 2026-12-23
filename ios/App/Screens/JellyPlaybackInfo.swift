@@ -8,16 +8,19 @@ struct JellyPlaybackInfo: View {
     @ObservedObject private var diagnostics: EngineDiagnostics
     /// The frame rate the server reports for the file, for when the engine hasn't read one.
     private let serverFrameRate: Double
+    /// AI motion and HDR boost, when they run.
+    private let enhancer: JellyEnhancer?
 
     /// The dropped-frame total at each of the last ten telemetry ticks (about a second apart).
     @State private var droppedHistory: [Int] = []
     /// When the main thread was held up for longer than a tenth of a second, and for how long.
     @State private var stalls: [(at: ContinuousClock.Instant, ms: Int)] = []
 
-    init(engine: AetherEngine, serverFrameRate: Double) {
+    init(engine: AetherEngine, serverFrameRate: Double, enhancer: JellyEnhancer? = nil) {
         _engine = ObservedObject(wrappedValue: engine)
         _diagnostics = ObservedObject(wrappedValue: engine.diagnostics)
         self.serverFrameRate = serverFrameRate
+        self.enhancer = enhancer
     }
 
     var body: some View {
@@ -28,6 +31,7 @@ struct JellyPlaybackInfo: View {
             row("Decoder", engine.activeVideoDecoder ?? "–")
             row("File", Self.fps(engine.sourceVideoFrameRate ?? (serverFrameRate > 0 ? serverFrameRate : nil)))
             row("Shown", Self.fps(telemetry?.observedFps))
+            if let enhancer, enhancer.plan != .off { row("Enhanced", enhancer.line) }
             row("Dropped", droppedText(telemetry?.droppedFrameCount))
             row("Late", telemetry?.accumulatedFrameDelaySeconds.map { String(format: "%.2f s", $0) } ?? "–")
             row("Buffer", (telemetry?.forwardBufferSeconds ?? telemetry?.displayCushionSeconds).map { String(format: "%.1f s", $0) } ?? "–")

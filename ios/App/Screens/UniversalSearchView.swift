@@ -2,14 +2,20 @@ import SwiftUI
 import TwilDiaryCore
 
 struct UniversalSearchView: View {
+    @Environment(AppRouter.self) private var router
     var body: some View {
-        EdgeToEdgeScroll {
-            VStack(spacing: 12) {
-                PageHeader(name: "Search")
-                CatalogSearchView(universal: true)
-            }.padding(.bottom, 24)
-        }.scrollDismissesKeyboard(.interactively)
-            .diaryScreenBackground()
+        ScrollViewReader { proxy in
+            EdgeToEdgeScroll {
+                VStack(spacing: 12) {
+                    PageHeader(name: "Search").id("search-top")
+                    CatalogSearchView(universal: true)
+                }.padding(.bottom, 24)
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .onChange(of: router.searchFocusRevision) { _, _ in
+                proxy.scrollTo("search-top", anchor: .top)
+            }
+        }.diaryScreenBackground()
     }
 }
 
@@ -38,10 +44,10 @@ struct SearchLandingView: View {
     private var trendingPending: Bool {
         [.all, .movies, .shows].contains(kind) && shows.isEmpty && failure == nil && loadedRevision != store.sessionRevision
     }
-    private var trendingHeading: String { kind == .movies ? "Most searched movies today" : kind == .shows ? "Most searched shows today" : "Most searched today" }
+    private var trendingHeading: String { kind == .movies ? "Trending movies today" : "Trending shows today" }
     /// A trending title's poster with its place in the chart.
     private func rankedPoster(index: Int, item: CatalogItem) -> some View {
-        CatalogPoster(item: item).overlay(alignment: .topLeading) {
+        CatalogPoster(item: item).overlay(alignment: .topTrailing) {
             Text("\(index + 1)").font(.app(size: 15, weight: .heavy)).monospacedDigit()
                 .foregroundStyle(index < 3 ? ThemeStore.current.accentInk : .white)
                 .frame(minWidth: 28, minHeight: 28).padding(.horizontal, 2)
@@ -55,7 +61,7 @@ struct SearchLandingView: View {
             if !recent.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Recent searches").font(.headline).foregroundStyle(.primary)
+                        Text("Recent searches").font(.app(size: 17, weight: .semibold)).foregroundStyle(.primary)
                         Spacer()
                         Button("Clear", action: clear).font(.app(size: 15, weight: .semibold)).foregroundStyle(theme.accent).accessibilityIdentifier("search-clear-recents")
                     }
@@ -78,7 +84,7 @@ struct SearchLandingView: View {
                     if !shows.isEmpty {
                         // The week's top ten as one row of posters, as the other shelves, each with its rank.
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(trendingHeading).font(.title2.bold())
+                            Text(trendingHeading).font(.app(size: 22, weight: .bold))
                                 .foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader).frame(minHeight: Gap.headingRow)
                             ScrollView(.horizontal) {
                                 LazyHStack(alignment: .top, spacing: Gap.item) {
@@ -96,7 +102,7 @@ struct SearchLandingView: View {
                         // The row's own shape (heading and a shelf of posters) while it loads: a list-shaped
                         // placeholder was a different height, so the page below jumped when the posters came.
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(trendingHeading).font(.title2.bold()).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader).frame(minHeight: Gap.headingRow)
+                            Text(trendingHeading).font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader).frame(minHeight: Gap.headingRow)
                             DiaryLoadingPlaceholder(label: "Loading trending titles", layout: .posterShelf)
                         }
                     }
@@ -116,7 +122,7 @@ struct SearchLandingView: View {
                 await load()
             }
     }
-    /// Trending this week, per chart ("movie" or "tv"), for this session.
+    /// Trending today, per chart ("movie" or "tv"), for this session.
     private static var trending: [String: (revision: UUID, items: [CatalogItem], at: Date)] = [:]
     private var trendingType: String { kind == .movies ? "movie" : "tv" }
     private func load() async {
@@ -176,14 +182,16 @@ struct SearchPeopleView: View {
     var body: some View {
         let people = displayed
         LazyVStack(alignment: .leading, spacing: 10) {
-            Text("People").font(.headline).foregroundStyle(.primary)
-                .padding(.top, 10).accessibilityAddTraits(.isHeader)
+            if !people.isEmpty || limit > 6 {
+                Text("People").font(.app(size: 17, weight: .semibold)).foregroundStyle(.primary)
+                    .padding(.top, 10).accessibilityAddTraits(.isHeader)
+            }
             ForEach(people.prefix(limit + shown), id: \.key) { person in
                 Button { onChoose(); open(person) } label: {
                     HStack(spacing: 14) {
                         Artwork(path: person.image, title: person.name, alignment: .top).frame(width: 64, height: 64).clipShape(Circle())
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(person.name).font(.headline).foregroundStyle(HomeStyle.primary).lineLimit(2)
+                            Text(person.name).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                             Text([person.kind == "cast" ? "Cast" : person.kind == "character" ? "Character" : "Voice actor", person.detail].compactMap { $0 }.joined(separator: " · "))
                                 .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         }
@@ -208,10 +216,10 @@ struct SearchPeopleView: View {
                             shown += 20
                             Task { await loadPages() }
                         }
-                    }.font(.subheadline.weight(.semibold)).foregroundStyle(HomeStyle.chipText).frame(minHeight: 44)
+                    }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText).frame(minHeight: 44)
                         .accessibilityIdentifier("search-people-more")
-                } else if people.isEmpty && failures.isEmpty {
-                    Text("No people match “\(query)”.").font(.subheadline).foregroundStyle(.secondary)
+                } else if people.isEmpty && failures.isEmpty && limit > 6 {
+                    Text("No people match “\(query)”.").font(.app(size: 15)).foregroundStyle(.secondary)
                         .accessibilityIdentifier("search-people-empty")
                 }
             }
@@ -301,9 +309,9 @@ struct SearchJellyfinView: View {
         }
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("On Jellyfin").font(.headline)
+                Text("On Jellyfin").font(.app(size: 17, weight: .semibold))
                 ScrollView(.horizontal) { LazyHStack(alignment: .top, spacing: 12) { ForEach(items.prefix(20)) { item in JellyfinEntryCard(entry: item).frame(width: 110) } } }.scrollIndicators(.hidden)
-                NavigationLink("Open Jellyfin library", value: AppDestination.jellyfin).font(.footnote).foregroundStyle(.primary)
+                NavigationLink("Open Jellyfin library", value: AppDestination.jellyfin).font(.app(size: 13)).foregroundStyle(.primary)
             }
         }
     }

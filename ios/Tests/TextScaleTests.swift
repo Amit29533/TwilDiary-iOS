@@ -25,6 +25,26 @@ final class TextScaleTests: XCTestCase {
         XCTAssertEqual(TextScale.value(for: .xSmall, defaults: defaults), 0.85)
     }
 
+    /// Search's tag rows and tiles grow with the text in them. They followed iPhone's own, much
+    /// larger scale: at its largest size a tile was three times as tall and the tags far apart.
+    @MainActor func testSearchTilesGrowWithTheirText() {
+        let defaults = UserDefaults.standard
+        let follows = defaults.object(forKey: TextScale.followsKey), before = TextScale.current
+        defaults.removeObject(forKey: TextScale.followsKey)
+        defer {
+            defaults.set(follows, forKey: TextScale.followsKey)
+            TextScale.set(before == 1 ? .large : TextScale.nearest(to: before))
+        }
+        TextScale.set(.large)
+        XCTAssertEqual(SearchTagsShelf.tagRowHeight, 44)
+        XCTAssertEqual(SearchBrowseArtworkTile.height, 100)
+        TextScale.set(.accessibility5)
+        XCTAssertEqual(SearchTagsShelf.tagRowHeight, 44 * 1.28, accuracy: 0.01)
+        XCTAssertEqual(SearchBrowseArtworkTile.height, 128, accuracy: 0.01)
+        TextScale.set(.xSmall)
+        XCTAssertEqual(SearchTagsShelf.tagRowHeight, 44, "a tag stays big enough to tap")
+    }
+
     func testPercentLabels() {
         XCTAssertEqual(TextSizeView.percent(1), "100%")
         XCTAssertEqual(TextSizeView.percent(1.15), "115%")

@@ -7,7 +7,8 @@ import TwilDiaryCore
 /// - a new season (or the first) of a show you finished or planned,
 /// - a show you're watching coming back from a break of four weeks or more.
 /// The first time a date appears you get a heads-up; on the day, an alert at 9 am. Each title is
-/// asked again at most once a day; the first run only notes what's already known (no flood).
+/// asked again at most once a day; until every title has been asked once, what's found is only
+/// noted (no flood).
 @MainActor enum ReleaseAlerts {
     static let enabledKey = "releaseAlerts"
     /// Follows new-episode alerts until you set it yourself (the same permission).
@@ -43,41 +44,61 @@ import TwilDiaryCore
         let heading: String
         let body: String
         let heads: String
-        /// Watching shows already get the day's new-episode alert: only the heads-up then.
+        /// Watching shows already get the day's new-episode alert, when those are on: only the heads-up then.
         let alertOnDay: Bool
+    }
+
+    private static var generation = UUID()
+    static func signOut() {
+        generation = UUID()
+        UserDefaults.standard.removeObject(forKey: seenKey)
+        Task { await clear() }
     }
 
     static func refresh(store: DiaryStore) async {
         guard enabled, !store.isPreview, store.hasLoadedWorkspace, let token = TMDBDirect.token(store) else { return }
         let center = UNUserNotificationCenter.current()
-        guard await EpisodeNotifications.allowed() else { return }
+        let ticket = UUID()
+        generation = ticket
+        guard await EpisodeNotifications.allowed(), ticket == generation else { return }
         let region = (UserDefaults.standard.string(forKey: "streamingRegion") ?? Locale.current.region?.identifier ?? "US").uppercased()
         let today = DiaryDate.day(store.now)
-        var cache = (UserDefaults.standard.data(forKey: cacheKey)).flatMap { try? JSONDecoder().decode([String: Found].self, from: $0) } ?? [:]
+        let regionalKey = cacheKey + "." + region
+        var cache = (UserDefaults.standard.data(forKey: regionalKey)).flatMap { try? JSONDecoder().decode([String: Found].self, from: $0) } ?? [:]
         let candidates = store.workspace.activeTitles.filter { title in
             guard title.tmdbId != nil else { return false }
             return title.isSeries ? ["completed", "planned", "watching", "paused"].contains(title.status) : title.status == "planned"
         }
-        var asked = 0
+        // Forty titles an open: a longer library's first round takes a few. Only the first of them was
+        // quiet, so each open after it told of up to five dates known all along.
+        let roundKey = regionalKey + ".round"
+        let quiet = !UserDefaults.standard.bool(forKey: roundKey) && candidates.contains { cache[$0.id] == nil }
+        var asked = 0, leftOver = false
         for title in candidates {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, ticket == generation else { return }
             if let known = cache[title.id], Date.now.timeIntervalSince(known.fetchedAt) < 86_400 { continue }
-            guard asked < 40, let tmdb = title.tmdbId else { continue }  // the rest on the next open
+            guard asked < 40, let tmdb = title.tmdbId else { leftOver = leftOver || cache[title.id] == nil; continue }  // the rest on the next open
             asked += 1
             do {
                 cache[title.id] = title.isSeries ? try await showNews(tmdb, token: token) : try await movieRelease(tmdb, region: region, token: token)
             } catch { continue }
         }
+        guard ticket == generation else { return }
         let live = Set(candidates.map(\.id))
         cache = cache.filter { live.contains($0.key) }
-        UserDefaults.standard.set(try? JSONEncoder().encode(cache), forKey: cacheKey)
+        UserDefaults.standard.set(try? JSONEncoder().encode(cache), forKey: regionalKey)
+        if !leftOver { UserDefaults.standard.set(true, forKey: roundKey) }
         let releases = candidates.compactMap { title in cache[title.id].flatMap { release(for: title, $0, today: today) } }
         let titles = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        await schedule(releases, today: today, center: center, titles: titles)
+        await schedule(releases, today: today, quiet: quiet, center: center, ticket: ticket, titles: titles)
+    }
+    /// The releases to tell of ahead now: dates not told of before, five at a time (none in a quiet round).
+    static func headsUps(_ releases: [Release], seen: Set<String>, quiet: Bool, today: String) -> [Release] {
+        quiet ? [] : Array(releases.filter { !seen.contains($0.id) && $0.day > today }.prefix(5))
     }
 
     /// Turns what TMDB said into a release to tell you about (nil: nothing ahead).
-    static func release(for title: MediaTitle, _ found: Found, today: String) -> Release? {
+    static func release(for title: MediaTitle, _ found: Found, today: String, episodeAlerts: Bool = EpisodeNotifications.enabled) -> Release? {
         guard let day = found.day, day >= today, let kind = found.kind else { return nil }
         let when = spoken(day)
         switch kind {
@@ -89,12 +110,13 @@ import TwilDiaryCore
             let season = found.season ?? 1
             let what = season <= 1 ? "\(title.name) premieres" : "Season \(season) of \(title.name) premieres"
             return Release(id: prefix + "premiere|\(title.id)|\(season)|\(day)", titleId: title.id, day: day,
-                           heading: "\(what) today", body: season <= 1 ? "A show you planned starts today." : "A show you finished is back.",
-                           heads: "\(what) on \(when).", alertOnDay: title.status != "watching")
+                           heading: "\(what) today",
+                           body: season <= 1 ? "A show you planned starts today." : title.status == "completed" ? "A show you finished is back." : "A new season starts today.",
+                           heads: "\(what) on \(when).", alertOnDay: title.status != "watching" || !episodeAlerts)
         default:
             return Release(id: prefix + "return|\(title.id)|\(day)", titleId: title.id, day: day,
                            heading: "\(title.name) is back today", body: "A show you're watching returns from its break.",
-                           heads: "\(title.name) returns on \(when).", alertOnDay: false)
+                           heads: "\(title.name) returns on \(when).", alertOnDay: !episodeAlerts)
         }
     }
 
@@ -131,22 +153,18 @@ import TwilDiaryCore
 
     /// Heads-ups for dates new since last time (none the very first time), then the day alerts
     /// for the nearest 20 (iOS keeps 64 alerts per app, shared with new-episode alerts).
-    private static func schedule(_ releases: [Release], today: String, center: UNUserNotificationCenter, titles: [String: MediaTitle] = [:]) async {
+    private static func schedule(_ releases: [Release], today: String, quiet: Bool, center: UNUserNotificationCenter, ticket: UUID, titles: [String: MediaTitle] = [:]) async {
         let first = UserDefaults.standard.object(forKey: seenKey) == nil
-        var seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
-        var told = 0
-        for release in releases where !seen.contains(release.id) {
-            seen.insert(release.id)
-            guard !first, told < 5, release.day > today else { continue }
-            told += 1
+        let seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
+        for release in headsUps(releases, seen: seen, quiet: first || quiet, today: today) {
             let content = UNMutableNotificationContent()
             content.title = "Release date"; content.body = release.heads; content.threadIdentifier = release.titleId
             content.userInfo = [AlertOpening.key: release.titleId]
             let finished = await NotificationArtwork.finish(content, from: titles[release.titleId]?.name ?? "TwilDiary", conversation: release.titleId, poster: titles[release.titleId]?.poster)
+            guard ticket == generation, enabled else { return }
             try? await center.add(UNNotificationRequest(identifier: release.id + "|heads", content: finished, trigger: nil))
         }
-        let live = Set(releases.map(\.id))
-        UserDefaults.standard.set(Array(seen.intersection(live)), forKey: seenKey)
+        UserDefaults.standard.set(releases.map(\.id), forKey: seenKey)
         let ids = await center.pendingNotificationRequests().map(\.identifier)
         // Set again first; those no longer wanted go after (see EpisodeNotifications.place).
         var kept = Set<String>()
@@ -164,12 +182,15 @@ import TwilDiaryCore
             content.userInfo = [AlertOpening.key: release.titleId]
             kept.insert(release.id)
             let finished = await NotificationArtwork.finish(content, from: titles[release.titleId]?.name ?? "TwilDiary", conversation: release.titleId, poster: titles[release.titleId]?.poster)
+            guard ticket == generation, enabled else { return }
             try? await center.add(UNNotificationRequest(identifier: release.id, content: finished, trigger: UNCalendarNotificationTrigger(dateMatching: when, repeats: false)))
         }
+        guard ticket == generation, enabled, !Task.isCancelled else { return }
         center.removePendingNotificationRequests(withIdentifiers: ids.filter { $0.hasPrefix(prefix) && !$0.hasSuffix("|heads") && !kept.contains($0) })
     }
 
     static func clear() async {
+        generation = UUID()
         let center = UNUserNotificationCenter.current()
         let ids = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
         center.removePendingNotificationRequests(withIdentifiers: ids)

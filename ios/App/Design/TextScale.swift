@@ -26,6 +26,13 @@ enum TextScale {
         let custom = defaults.object(forKey: customKey) as? Double ?? 1
         return CGFloat(min(customRange.upperBound, max(customRange.lowerBound, custom)))
     }
+    /// The text size iPhone's own text styles (headline, caption…) take while the app has a size of
+    /// your own: the nearest one. They stayed at iPhone's, so a page's headings and buttons kept
+    /// their size while the text round them changed.
+    static func nearest(to scale: CGFloat) -> DynamicTypeSize {
+        let sizes: [DynamicTypeSize] = [.xSmall, .small, .medium, .large, .xLarge, .xxLarge, .xxxLarge]
+        return sizes.min { abs(Self.scale($0) - scale) < abs(Self.scale($1) - scale) } ?? .large
+    }
     static func scale(_ size: DynamicTypeSize) -> CGFloat {
         switch size {
         case .xSmall: 0.85

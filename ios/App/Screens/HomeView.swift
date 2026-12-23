@@ -12,6 +12,7 @@ struct HomeView: View {
     @Environment(\.displayScale) private var displayScale
     @State private var clock = Date.now
     @State private var upcomingLimit = 3
+    @State private var visibleArtwork = ""
     /// Changes only when vertical scrolling starts or settles, never per frame.
     @State private var scrolling = false
     @SceneStorage("home.continue.title") private var continueSelection = ""
@@ -29,8 +30,18 @@ struct HomeView: View {
             if let projection = store.homeProjection {
                 dashboard(projection, now: now)
             } else {
-                ProgressView().accessibilityLabel("Opening your diary")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack(alignment: .leading, spacing: 16) {
+                    header(overArtwork: false)
+                    VStack(spacing: 16) {
+                        if showContinue { RoundedRectangle(cornerRadius: 20).frame(height: 200) }
+                        HStack(spacing: 12) {
+                            ForEach(0..<2, id: \.self) { _ in RoundedRectangle(cornerRadius: 16).frame(height: 58) }
+                        }
+                        RoundedRectangle(cornerRadius: 20).frame(height: 168)
+                            .overlay { ProgressView().accessibilityLabel("Opening your diary") }
+                    }.foregroundStyle(HomeStyle.card).padding(.horizontal, 16)
+                    Spacer(minLength: 0)
+                }
             }
         }
         .task(id: request) { await store.prepareHomeProjection(request) }
@@ -48,15 +59,20 @@ struct HomeView: View {
         let overview = projection.overview
         let watching = projection.watching
         let recent = projection.recent
-        return EdgeToEdgeScroll {
+        return ScrollViewReader { reader in
+            EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 0) {
                 if watching.isEmpty || !showContinue { header(overArtwork: false) } else { continueSection(watching) }
-                VStack(alignment: .leading, spacing: Gap.section) {
+                HomeShelfStack {
                     // Your order and choice of sections (Settings → Customise).
                     ForEach(HomeSection.layout(homeLayout).visible.compactMap(HomeSection.init(rawValue:))) { section in
                         homeSection(section, overview: overview, recent: recent, now: now)
+                            .id(section)
+                            .modifier(RevealChangedShelf(reader: reader, section: section,
+                                layout: section == .recent ? historyGrid : section == .newEpisodes && upcomingGrid))
                     }
-                }.padding(.horizontal, 16).padding(.top, watching.isEmpty || !showContinue ? 8 : 30).padding(.bottom, 24)
+                }
+                .padding(.horizontal, 16).padding(.top, watching.isEmpty || !showContinue ? 8 : 30).padding(.bottom, 24)
             }
         }
         .contentMargins(.bottom, 90, for: .scrollContent)
@@ -66,6 +82,10 @@ struct HomeView: View {
             if scrolling != active { scrolling = active }
         }
         .refreshable { clock = store.now; await store.refresh() }
+        }
+    }
+    private func plannedSubtitle(_ title: MediaTitle) -> String {
+        title.isSeries ? title.categoryName : ([title.category == "anime-movie" ? "Anime movie" : "Movie"] + [title.runtimeMinutes.map(DiaryDate.duration)].compactMap { $0 }).joined(separator: " · ")
     }
     /// One of Home's sections (Settings → Customise orders them and hides any but the shortcuts).
     @ViewBuilder private func homeSection(_ section: HomeSection, overview: HomeOverview, recent: [HistoryEntry], now: Date) -> some View {
@@ -77,20 +97,18 @@ struct HomeView: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 10) {
                         NavigationLink(value: AppDestination.explore) { HomeShortcut(name: "Explore", icon: "compass") }.buttonStyle(.springPress)
-                            .containerRelativeFrame(.horizontal, count: 2, spacing: 10).accessibilityIdentifier("explore-shortcut")
+                            .containerRelativeFrame(.horizontal) { width, _ in max(140, (width - 10) / 2) }.accessibilityIdentifier("explore-shortcut")
                         NavigationLink(value: AppDestination.canvas) { HomeShortcut(name: "Canvas", icon: "layout-grid") }.buttonStyle(.springPress)
-                            .containerRelativeFrame(.horizontal, count: 2, spacing: 10).accessibilityIdentifier("canvas-shortcut")
+                            .containerRelativeFrame(.horizontal) { width, _ in max(140, (width - 10) / 2) }.accessibilityIdentifier("canvas-shortcut")
                         NavigationLink(value: AppDestination.cines) { HomeShortcut(name: "Cines", icon: "clapperboard") }.buttonStyle(.springPress)
-                            .containerRelativeFrame(.horizontal, count: 2, spacing: 10).accessibilityIdentifier("cines-shortcut")
+                            .containerRelativeFrame(.horizontal) { width, _ in max(140, (width - 10) / 2) }.accessibilityIdentifier("cines-shortcut")
                     }.scrollTargetLayout()
                 }
                 .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
-                // Edge to edge, so a tile slides off the screen's side, not the page's margin.
-                .contentMargins(.horizontal, 16, for: .scrollContent).padding(.horizontal, -16)
         case .week:
                 VStack(alignment: .leading, spacing: Gap.heading) {
                     HomeSectionHeader(title: "This week") {
-                        Button { router.statsToday() } label: { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("Stats").accessibilityIdentifier("home-stats")
+                        Button { router.statsWeek() } label: { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("This week’s statistics").accessibilityIdentifier("home-stats")
                     }
                     HomeWeekCard(overview: overview, now: now)
                 }
@@ -100,18 +118,23 @@ struct HomeView: View {
                         HomeSectionHeader(title: "Up next") {
                             Button { router.library("planned") } label: { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("Planned").accessibilityIdentifier("home-upnext-more")
                         }
-                        ScrollView(.horizontal) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(overview.planned.prefix(12)) { title in
-                                    CardLink(value: title.id) {
-                                        HomePoster(artwork: title.poster, name: title.name,
-                                                   subtitle: title.isSeries ? title.categoryName : ([title.category == "anime-movie" ? "Anime movie" : "Movie"] + [title.runtimeMinutes.map(DiaryDate.duration)].compactMap { $0 }).joined(separator: " · "),
-                                                   score: title.communityScore)
-                                            .zoomSource(ZoomID.title(title.id))
-                                    }.buttonStyle(.springPress).accessibilityIdentifier("home-planned-" + title.id).shelfTransition()
-                                }
-                            }.scrollTargetLayout()
-                        }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden).scrollClipDisabled()
+                        if overview.planned.count == 1, let title = overview.planned.first {
+                    CardLink(value: title.id) {
+                        PlannedTitleRow(title: title, subtitle: plannedSubtitle(title))
+                    }.buttonStyle(.springPress).accessibilityIdentifier("home-planned-" + title.id)
+                } else {
+                    ScrollView(.horizontal) {
+                                LazyHStack(alignment: .top, spacing: 12) {
+                                    ForEach(overview.planned.prefix(12)) { title in
+                                        CardLink(value: title.id) {
+                                            HomePoster(artwork: title.poster, name: title.name,
+                                                       subtitle: plannedSubtitle(title),
+                                                       score: title.communityScore)
+                                        }.buttonStyle(.springPress).accessibilityIdentifier("home-planned-" + title.id).shelfTransition()
+                                    }
+                                }.scrollTargetLayout()
+                            }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden).scrollClipDisabled()
+                }
                     }
                 }
         case .saved:
@@ -137,7 +160,7 @@ struct HomeView: View {
                                         HomePoster(artwork: show.poster, name: show.name,
                                                    subtitle: [show.year.map(String.init), show.category == "anime" ? "Anime" : show.category == "anime-movie" ? "Anime movie" : show.isSeries ? "Show" : "Movie"].compactMap { $0 }.joined(separator: " · "),
                                                    score: show.communityScore)
-                                    }.buttonStyle(.plain).accessibilityIdentifier("home-favourite-show-" + show.id)
+                                    }.buttonStyle(.springPress).accessibilityIdentifier("home-favourite-show-" + show.id).shelfTransition()
                                 }
                                 ForEach(favourites.prefix(12)) { item in FavouriteLink(item: item, homeCard: true).shelfTransition() }
                             }.scrollTargetLayout()
@@ -147,71 +170,75 @@ struct HomeView: View {
         case .newEpisodes:
                 VStack(alignment: .leading, spacing: Gap.heading) {
                     HomeSectionHeader(title: "New episodes") {
-                        Button { upcomingGrid.toggle() } label: { HomeRoundIcon(system: upcomingGrid ? "list.bullet" : "square.grid.2x2", selected: upcomingGrid) }
-                            .buttonStyle(.plain).accessibilityLabel(upcomingGrid ? "Show as list" : "Show as cards").accessibilityValue(upcomingGrid ? "Cards" : "List").accessibilityIdentifier("upcoming-layout")
+                        StudioLayoutSwitch(grid: $upcomingGrid, identifier: "upcoming-layout", gridTitle: "Cards")
                         NavigationLink(value: AppDestination.calendar) { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("Airing calendar").accessibilityIdentifier("home-calendar-more")
                     }
-                    if overview.upcoming.isEmpty {
-                        Text("No upcoming air dates in your library for the next 30 days.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
-                            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                            .cardSurface(20)
-                            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
-                    } else if upcomingGrid {
-                        ScrollView(.horizontal) {
-                            LazyHStack(alignment: .top, spacing: 12) {
-                                ForEach(overview.upcoming.prefix(12)) { item in
-                                    CardLink(value: SavedTitleRoute(id: item.title.id, season: item.episode.season, focusEpisodes: false)) { HomeNewEpisodeCard(item: item) }
-                                        .buttonStyle(.springPress).accessibilityIdentifier("home-upcoming-" + item.title.id)
+                    VStack(alignment: .leading, spacing: Gap.heading) {
+                        if overview.upcoming.isEmpty {
+                            Text("No upcoming air dates in your library for the next 30 days.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
+                                .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                                .cardSurface(20)
+                                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
+                        } else if upcomingGrid {
+                            ScrollView(.horizontal) {
+                                LazyHStack(alignment: .top, spacing: 12) {
+                                    ForEach(overview.upcoming.prefix(12)) { item in
+                                        CardLink(value: SavedTitleRoute(id: item.title.id, season: item.episode.season, focusEpisodes: false)) { HomeNewEpisodeCard(item: item) }
+                                            .buttonStyle(.springPress).accessibilityIdentifier("home-upcoming-" + item.title.id)
+                                    }
+                                }.scrollTargetLayout()
+                            }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden).scrollClipDisabled()
+                        } else {
+                            VStack(spacing: 10) {
+                                ForEach(overview.upcoming.prefix(upcomingLimit)) { item in
+                                    CardLink(value: SavedTitleRoute(id: item.title.id, season: item.episode.season, focusEpisodes: false)) { HomeNewEpisodeRow(item: item) }
+                                        .buttonStyle(.plain).accessibilityIdentifier("home-upcoming-" + item.title.id)
                                 }
-                            }.scrollTargetLayout()
-                        }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden).scrollClipDisabled()
-                    } else {
-                        VStack(spacing: 10) {
-                            ForEach(overview.upcoming.prefix(upcomingLimit)) { item in
-                                CardLink(value: SavedTitleRoute(id: item.title.id, season: item.episode.season, focusEpisodes: false)) { HomeNewEpisodeRow(item: item) }
-                                    .buttonStyle(.plain).accessibilityIdentifier("home-upcoming-" + item.title.id)
+                                if overview.upcoming.count > upcomingLimit { Button("Show more episodes") { upcomingLimit += 5 }.font(.app(size: 14, weight: .semibold)) }
                             }
-                            if overview.upcoming.count > upcomingLimit { Button("Show more episodes") { upcomingLimit += 5 }.font(.app(size: 14, weight: .semibold)) }
                         }
                     }
+                    .layoutFade(upcomingGrid)
+                    .modifier(EpisodeShelfHeight(cards: upcomingGrid))
                 }
         case .recent:
                 let groups = RecentWatchGroup.make(recent, limit: 3)
                 if !groups.isEmpty {
                     VStack(alignment: .leading, spacing: Gap.heading) {
                         HomeSectionHeader(title: "Recently watched") {
-                            Button { historyGrid.toggle() } label: { HomeRoundIcon(system: historyGrid ? "list.bullet" : "square.grid.2x2", selected: historyGrid) }
-                                .buttonStyle(.plain).accessibilityLabel(historyGrid ? "Show as list" : "Show as cards").accessibilityValue(historyGrid ? "Cards" : "List").accessibilityIdentifier("home-history-layout")
+                            StudioLayoutSwitch(grid: $historyGrid, identifier: "home-history-layout", gridTitle: "Cards")
                             NavigationLink(value: AppDestination.history) { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("All history").accessibilityIdentifier("home-history-more")
                         }
-                        if historyGrid {
-                            ScrollView(.horizontal) {
-                                LazyHStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: Gap.heading) {
+                            if historyGrid {
+                                ScrollView(.horizontal) {
+                                    LazyHStack(alignment: .top, spacing: 12) {
+                                        ForEach(groups) { group in
+                                            CardLink(value: group.title.id) { HomeRecentCard(group: group) }.buttonStyle(.springPress).accessibilityIdentifier("home-history-event-" + group.id)
+                                        }
+                                    }
+                                }.scrollIndicators(.hidden).scrollClipDisabled()
+                            } else if Studio.on(.groupedRecent) {
+                                // Studio: one card, rows divided by an inset hairline, smaller stills.
+                                VStack(spacing: 0) {
+                                    ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                                        if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(height: 1 / 3).padding(.leading, 94) }
+                                        CardLink(value: group.title.id) { StudioRecentRow(group: group) }
+                                            .buttonStyle(.plain).accessibilityIdentifier("home-history-event-" + group.id)
+                                    }
+                                }.background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            } else {
+                                VStack(spacing: 10) {
                                     ForEach(groups) { group in
-                                        CardLink(value: group.title.id) { HomeRecentCard(group: group) }.buttonStyle(.springPress).accessibilityIdentifier("home-history-event-" + group.id)
+                                        CardLink(value: group.title.id) {
+                                            HomeRow(artwork: group.title.backdrop ?? group.title.poster, name: group.title.name, chip: group.episodeText,
+                                                    detail: group.count > 1 ? group.count.counted("episode", "episodes") : nil,
+                                                    date: group.date?.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                                        }.buttonStyle(.plain).accessibilityIdentifier("home-history-event-" + group.id)
                                     }
                                 }
-                            }.scrollIndicators(.hidden).scrollClipDisabled()
-                        } else if Studio.on(.groupedRecent) {
-                            // Studio: one card, rows divided by an inset hairline, smaller stills.
-                            VStack(spacing: 0) {
-                                ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
-                                    if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(height: 1 / 3).padding(.leading, 94) }
-                                    CardLink(value: group.title.id) { StudioRecentRow(group: group) }
-                                        .buttonStyle(.plain).accessibilityIdentifier("home-history-event-" + group.id)
-                                }
-                            }.background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        } else {
-                            VStack(spacing: 10) {
-                                ForEach(groups) { group in
-                                    CardLink(value: group.title.id) {
-                                        HomeRow(artwork: group.title.backdrop ?? group.title.poster, name: group.title.name, chip: group.episodeText,
-                                                detail: group.count > 1 ? group.count.counted("episode", "episodes") : nil,
-                                                date: group.date?.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
-                                    }.buttonStyle(.plain).accessibilityIdentifier("home-history-event-" + group.id)
-                                }
                             }
-                        }
+                        }.layoutFade(historyGrid)
                     }
                 }
         }
@@ -227,22 +254,25 @@ struct HomeView: View {
     /// The selected title's backdrop fills the top of the page, under the status bar and header,
     /// and fades into the page so the text below it stays readable.
     private func continueSection(_ titles: [MediaTitle]) -> some View {
-        let current = titles.first { $0.id == continueSelection } ?? titles[0]
+        let current = titles.first { $0.id == visibleArtwork } ?? titles.first { $0.id == continueSelection } ?? titles[0]
         return VStack(alignment: .leading, spacing: 0) {
             header(overArtwork: true)
             Spacer(minLength: 72)
             // "CONTINUE WATCHING" sits inside each page, right above its title.
-            ContinueWatchingCarousel(titles: titles, selection: $continueSelection, automaticAllowed: !scrolling).padding(.horizontal, 8)
+            ContinueWatchingCarousel(titles: titles, selection: $continueSelection, visibleArtwork: $visibleArtwork, automaticAllowed: !scrolling).padding(.horizontal, 8)
         }.background(alignment: .top) {
             // The art fills the section and reaches just under the status bar. It used to reach 140 pt
             // higher, which enlarged a 16:9 backdrop about 2x and cut off half of it; with only the
             // status bar's height it is enlarged about 1.7x, so more of the picture shows.
             GeometryReader { proxy in
-            PullStretchArt(content: Artwork(path: heroArtwork(current), title: current.name).overlay {
+            PullStretchArt(content: ZStack {
+                Artwork(path: heroArtwork(current), title: current.name).id(current.id)
+                    .transition(reduceMotion ? .identity : .opacity)
+            }.animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: current.id).overlay {
                     // Darker at the top (the title and status bar) and from the middle down (the label,
                     // name and buttons), so white text reads on bright art.
-                    LinearGradient(stops: [.init(color: .black.opacity(0.6), location: 0), .init(color: .black.opacity(0), location: 0.3),
-                                           .init(color: .black.opacity(0.55), location: 0.55), .init(color: .black.opacity(0.85), location: 0.78), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(stops: [.init(color: .black.opacity(0.74), location: 0), .init(color: .black.opacity(0.48), location: 0.18), .init(color: .black.opacity(0.08), location: 0.38),
+                                           .init(color: .black.opacity(0.72), location: 0.55), .init(color: .black.opacity(0.93), location: 0.78), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
                 })
                 // The backdrops either side of the one showing (a swipe either way), ready ahead; again as you
                 // swipe. Every watching title's was decoded at once: thirty full-width pictures, more than
@@ -354,3 +384,78 @@ private final class PullStretchHost<Content: View>: UIView {
     }
 }
 
+
+/// Measure the new layout at its natural height, but reveal it only as fast
+/// as the following shelf moves. Preserve horizontal edge-to-edge scrolling.
+private struct EpisodeShelfHeight: ViewModifier {
+    let cards: Bool
+    @State private var height: CGFloat?
+    @State private var measuredLayout: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                let switching = measuredLayout != nil && measuredLayout != cards
+                measuredLayout = cards
+                withAnimation(switching && !reduceMotion ? .smooth(duration: 0.22) : nil) {
+                    height = newHeight
+                }
+            }
+            .frame(height: height, alignment: .top)
+            .padding(.horizontal, 16).clipped().padding(.horizontal, -16)
+    }
+}
+
+private struct RevealChangedShelf: ViewModifier {
+    let reader: ScrollViewProxy
+    let section: HomeSection
+    let layout: Bool
+    @State private var needsRoom = false
+    @State private var previousHeight: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        // At the end of the scroll range a shorter shelf would clamp the offset.
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if section == .recent, !layout, height > 0 { previousHeight = height }
+            }
+            .frame(minHeight: section == .recent && layout ? previousHeight : nil, alignment: .top)
+            .onGeometryChange(for: Bool.self) { proxy in
+            guard let viewport = proxy.bounds(of: .scrollView(axis: .vertical)) else { return false }
+            // Only reveal a shelf when even its header and first row would be obscured.
+            return viewport.maxY > 0 && viewport.maxY < 120
+        } action: { needsRoom = $0 }
+        .onChange(of: layout) { _, _ in
+            guard needsRoom else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                reader.scrollTo(section, anchor: .bottom)
+            }
+        }
+    }
+}
+
+/// Only visible shelves contribute spacing. Saved filters and recommendations
+/// can be empty even when the corresponding section is enabled.
+private struct HomeShelfStack: Layout {
+    private func measure(_ proposal: ProposedViewSize, _ subviews: Subviews, at origin: CGPoint? = nil) -> CGSize {
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        let offered = ProposedViewSize(width: width, height: nil)
+        var height: CGFloat = 0
+        for shelf in subviews {
+            let size = shelf.sizeThatFits(offered)
+            if size.height > 0 && height > 0 { height += Gap.section }
+            if let origin {
+                shelf.place(at: CGPoint(x: origin.x, y: origin.y + height), anchor: .topLeading, proposal: offered)
+            }
+            height += max(0, size.height)
+        }
+        return CGSize(width: width, height: height)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        measure(proposal, subviews)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        _ = measure(ProposedViewSize(width: bounds.width, height: nil), subviews, at: bounds.origin)
+    }
+}

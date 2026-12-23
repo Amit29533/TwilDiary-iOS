@@ -57,6 +57,10 @@ import TwilDiaryCore
         try await store.serviceAddPlays(movie, episodes: [], at: Date(timeIntervalSince1970: 1_800_000_000))
         XCTAssertEqual(store.workspace.events.filter { $0.titleId == "movie:603" }.count, 1)
         XCTAssertEqual(store.title("movie:603")?.status, "completed")
+        let stale = WatchCard.Previous(id: "expired", version: 1, episodeId: nil, number: nil)
+        await store.removeLatest(movie, expected: stale)
+        XCTAssertEqual(store.workspace.activeEvents.filter { $0.titleId == movie.id }.count, 1)
+        store.error = nil
         try await store.servicePatch(try XCTUnwrap(store.title("movie:603")), values: ["status": "planned"])
         XCTAssertTrue(store.workspace.events.filter { $0.titleId == "movie:603" && $0.revokedAt == nil }.isEmpty)
         XCTAssertEqual(store.title("movie:603")?.status, "planned")
@@ -176,6 +180,41 @@ import TwilDiaryCore
         XCTAssertNil(store.phoneTrashed(route), "out of Trash")
     }
 
+    func testTrashRestoresRewatchesAndLocalBackupKeepsShortNotes() async throws {
+        let store = makeStore()
+        let originalTrash = PhoneTrash.shared.titles
+        defer {
+            PhoneTrash.shared.replace(originalTrash)
+            TraktDirectStore.shared.useLocal(false)
+            UserDefaults.standard.set("server", forKey: DiaryStore.diarySourceKey)
+        }
+        await store.startOnThisPhone()
+        let details = try JSONDecoder().decode(CatalogDetails.self, from: Data(#"{"id":14241,"mediaType":"movie","name":"Recovery","year":2009,"overview":"","posterPath":"/r.jpg","genres":[],"suggestedCategory":"movie"}"#.utf8))
+        let added = await store.importTitle(details, category: "movie")
+        let id = try XCTUnwrap(added)
+        await store.waitForTitle(id)
+        let title = try XCTUnwrap(store.title(id))
+        let times = [Date(timeIntervalSince1970: 1700000000), Date(timeIntervalSince1970: 1700086400)]
+        for time in times { try await store.serviceAddPlays(title, episodes: [], at: time) }
+        try await store.servicePatch(title, values: ["notes": "Keep this"])
+        let snapshot = DiaryExport(workspace: store.titleScope(id))
+        let archived = await store.trash(try XCTUnwrap(store.title(id)))
+        XCTAssertTrue(archived)
+        let row = try XCTUnwrap(PhoneTrash.shared.titles.first { $0.id == id })
+        let restored = await store.restore(row)
+        XCTAssertTrue(restored)
+        await store.waitForTitle(id)
+        XCTAssertEqual(store.titleScope(id).activeEvents.compactMap { DiaryDate.parse($0.watchedAt) }.sorted(), times)
+        let restoredTitle = try XCTUnwrap(store.title(id))
+        try await store.servicePatch(restoredTitle, values: ["notes": ""])
+        _ = try await ServerBackups.restore(snapshot, store: store)
+        XCTAssertEqual(store.title(id)?.notes, "Keep this")
+        try await store.servicePatch(restoredTitle, values: ["notes": "Newer"])
+        _ = try await ServerBackups.restore(snapshot, store: store)
+        XCTAssertEqual(store.title(id)?.notes, "Newer")
+        XCTAssertEqual(store.titleScope(id).activeEvents.count, 2)
+    }
+
     func testPermanentDeletionSurvivesStaleTrackerRowsAndAllowsAddingAgain() async throws {
         let store = makeStore()
         let originalTrash = PhoneTrash.shared.titles
@@ -201,7 +240,7 @@ import TwilDiaryCore
             XCTAssertTrue(moved)
             let archived = try XCTUnwrap(store.phoneTrashed(CatalogRoute(kind: .movie, id: tmdb)))
             XCTAssertNil(PhoneExtras.shared.entries[PhoneExtras.key(title)]?.status, "moving to Trash must not create a Completed entry")
-            PhoneExtras.shared.update(title, ["status": "completed"])
+            try PhoneExtras.shared.update(title, ["status": "completed"])
             XCTAssertNil(store.title(id))
 
             let deleted: Bool
@@ -214,7 +253,7 @@ import TwilDiaryCore
             XCTAssertEqual(backup.entries[PhoneExtras.key(title)]?.purged, true)
             XCTAssertNil(store.title(id), "an old phone status cannot recreate the title")
 
-            TraktDirectStore.shared.update(store: store) { library in
+            try TraktDirectStore.shared.update(store: store) { library in
                 let ref = TraktTitleRef(kind: .movie, traktId: nil, tmdbId: tmdb, name: title.name, year: title.year)
                 library.watchlist.append(TraktListed(title: ref, listedAt: nil))
             }

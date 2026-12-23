@@ -38,16 +38,27 @@ struct ImportHistoryView: View {
                 }
             }
         }
+        .onDisappear {
+            switch phase {
+            case .reading, .matching: work?.cancel()
+            default: break
+            }
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.commaSeparatedText, .zip, .plainText, .data], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result, let source else { return }
-            start(source, urls: urls)
+            guard let source else { return }
+            switch result {
+            case .success(let urls):
+                if !urls.isEmpty { start(source, urls: urls) }
+            case .failure(let error):
+                if (error as? CocoaError)?.code != .userCancelled { phase = .failed(error.localizedDescription) }
+            }
         }
     }
 
     @ViewBuilder private var content: some View {
         switch phase {
         case .choose:
-            Text("Bring your watches, ratings and watchlist from another app. They’re added to \(destination); anything already there is left as it is.")
+            Text("Import watches, ratings and watchlist into \(destination). Existing entries stay unchanged.")
                 .font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(ImportSource.allCases) { option in
                 Button { source = option; picking = true } label: {
@@ -76,14 +87,14 @@ struct ImportHistoryView: View {
                 line("star", rated.counted("rating", "ratings"))
                 line("bookmark", planned.counted("planned title", "planned titles"))
                 if !missed.isEmpty {
-                    line("questionmark.circle", "\(missed.count.counted("title", "titles")) not found on TMDB: " + missed.prefix(6).joined(separator: ", ") + (missed.count > 6 ? "…" : ""))
+                    line("questionmark.circle", "\(missed.count.counted("title", "titles")) without a unique TMDB match: " + missed.prefix(6).joined(separator: ", ") + (missed.count > 6 ? "…" : ""))
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 .cardSurface(18)
             Button { send(found) } label: { Text("Add to \(destination)") }
                 .buttonStyle(SettingsPrimaryButtonStyle()).disabled(found.isEmpty).accessibilityIdentifier("import-send")
         case .sending:
-            progress("Adding to \(destination)… This can take a few minutes for a big history.", value: nil)
+            progress("Adding to \(destination)… Large imports may take a few minutes.", value: nil)
         case .finished(let message):
             Label(message, systemImage: "checkmark.circle.fill").font(.app(size: 15)).foregroundStyle(HomeStyle.primary)
                 .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("import-result")
@@ -109,22 +120,33 @@ struct ImportHistoryView: View {
     }
 
     private func start(_ source: ImportSource, urls: [URL]) {
+        work?.cancel()
         phase = .reading
         work = Task {
-            var picked: [(name: String, data: Data)] = []
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) { picked.append((url.lastPathComponent, data)) }
+            let entries: [ImportEntry]
+            let reader = Task.detached(priority: .userInitiated) {
+                let files = try HistoryImport.readFiles(urls)
+                let csv = try HistoryImport.csvFiles(files)
+                try Task.checkCancellation()
+                return HistoryImport.entries(source, files: csv)
             }
-            let files = picked
-            let entries = await Task.detached(priority: .userInitiated) { HistoryImport.entries(source, files: HistoryImport.csvFiles(files)) }.value
+            do {
+                entries = try await withTaskCancellationHandler {
+                    try await reader.value
+                } onCancel: { reader.cancel() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .failed(error.localizedDescription)
+                return
+            }
             guard !Task.isCancelled else { return }
             guard !entries.isEmpty else {
                 phase = .failed("Nothing to import was found in that file. " + source.hint); return
             }
             guard let token = TMDBDirect.token(store) else { phase = .failed("Matching titles needs TMDB, which isn’t set up."); return }
-            let result = await HistoryImport.match(entries, token: token) { done, total in phase = .matching(done: done, total: total) }
+            let result = await HistoryImport.match(entries, token: token) { done, total in
+                if !Task.isCancelled { phase = .matching(done: done, total: total) }
+            }
             guard !Task.isCancelled else { return }
             phase = .ready(found: result.matched, missed: result.missed)
         }

@@ -14,6 +14,7 @@ struct ExploreBrowseHeader: View {
     var accessory: AnyView? = nil
     /// A picture of the page's own across the top (an award ceremony's logo), in place of artwork.
     var banner: AnyView? = nil
+    var onTitleBottom: ((CGFloat) -> Void)? = nil
     @State private var cover: String?
 
     static func artwork(in items: [CatalogItem]) -> String? {
@@ -34,7 +35,7 @@ struct ExploreBrowseHeader: View {
                         .foregroundStyle(HomeStyle.chipText.opacity(0.32))
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 36)
                 }
-                LinearGradient(colors: [.black.opacity(0.4), .clear], startPoint: .top, endPoint: .center)
+                LinearGradient(colors: [.black.opacity(0.8), .black.opacity(0.56), .clear], startPoint: .top, endPoint: .bottom)
             }
             .frame(height: 192)
             .mask(LinearGradient(stops: [.init(color: .white, location: 0),
@@ -49,6 +50,9 @@ struct ExploreBrowseHeader: View {
                         if let emoji { Text(emoji).font(.title2).accessibilityHidden(true) }
                         Text(title).font(.title.bold()).foregroundStyle(HomeStyle.primary)
                             .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: {
+                                onTitleBottom?($0)
+                            }
                             .accessibilityIdentifier(titleIdentifier ?? (emoji == nil ? "explore-browse-title" : "tag-results-title"))
                     }
                     if let accessory { Spacer(minLength: 8); accessory }
@@ -85,14 +89,21 @@ struct ExploreBrowsePage<Content: View>: View {
     @State private var header = CompactHeaderState()
 
     var body: some View {
+        GeometryReader { bounds in
+            // The page is laid out below the bar, so its top edge already includes the safe area.
+            browseContent(barBottom: bounds.frame(in: .global).minY, width: bounds.size.width)
+        }
+    }
+
+    private func browseContent(barBottom: CGFloat, width: CGFloat) -> some View {
         EdgeToEdgeScroll(artworkUnderBar: true) {
             VStack(alignment: .leading, spacing: 0) {
                 ExploreBrowseHeader(title: title, symbol: symbol, emoji: emoji, subtitle: subtitle,
-                                    artwork: artwork ?? tileCover, titleIdentifier: titleIdentifier, accessory: accessory, banner: banner)
+                                    artwork: artwork ?? tileCover, titleIdentifier: titleIdentifier, accessory: accessory, banner: banner,
+                                    onTitleBottom: { bottom in
+                                        header.update(ScrollLinkedBarTitle.browseProgress(titleBottom: bottom, barBottom: barBottom))
+                                    })
                     .id(title)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { bottom in
-                        header.update(ScrollLinkedBarTitle.progress(headingBottom: bottom))
-                    }
                 content
                     .onPreferenceChange(BrowseCoverPreference.self) { path in
                         if tileCover == nil { tileCover = path }
@@ -102,7 +113,7 @@ struct ExploreBrowsePage<Content: View>: View {
         .diaryScreenBackground().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .principal) { ScrollLinkedBarTitle(resting: "", scrolled: title, state: header) }
+            ToolbarItem(placement: .principal) { ScrollLinkedBarTitle(resting: "", scrolled: title, state: header, pageWidth: width) }
         }
     }
 }

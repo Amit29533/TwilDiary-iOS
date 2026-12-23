@@ -26,7 +26,8 @@ private final class CalendarStub: URLProtocol, @unchecked Sendable {
             let day = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "primary_release_date.gte" }?.value ?? "2026-11-14"
             body = Self.movies(day)
         } else if url.host == "graphql.anilist.co" {
-            body = Self.anime(Self.airingStart)
+            let start = Self.airingStart
+            body = start < 0 ? "{}" : Self.anime(start)
         } else {
             body = #"{"results":{"bindings":[]}}"#
         }
@@ -64,6 +65,22 @@ private final class CalendarStub: URLProtocol, @unchecked Sendable {
 /// the schedule worked out at the same time; the Thread Sanitizer check runs it to catch any
 /// unsafe overlap even when it doesn't crash.
 @MainActor final class UniversalCalendarStressTests: XCTestCase {
+    func testFailedAnimeLoadKeepsOtherReleasesAndAllowsRetry() async throws {
+        URLProtocol.registerClass(CalendarStub.self)
+        defer { CalendarStub.airingStart = 0; URLProtocol.unregisterClass(CalendarStub.self) }
+        let store = DiaryStore(outboxStore: MemorySyncOutboxStore(), providerSettingsStore: MemoryProviderSettingsStore())
+        XCTAssertTrue(store.updateCustomTmdbToken("stub-token-for-the-calendar-test"))
+        let now = try XCTUnwrap(DiaryDate.parse("2028-04-05T12:00:00Z"))
+        CalendarStub.airingStart = -1
+        let partial = try await UniversalReleases.load(store: store, days: 7, filter: .all, genres: [], now: now)
+        XCTAssertTrue(partial.animeUnavailable)
+        XCTAssertFalse(partial.items.isEmpty)
+        CalendarStub.airingStart = now.timeIntervalSince1970
+        let retry = try await UniversalReleases.load(store: store, days: 7, filter: .all, genres: [], now: now)
+        XCTAssertFalse(retry.animeUnavailable)
+        XCTAssertTrue(retry.items.contains { $0.kind == .anime })
+    }
+
     func testEverythingLoadsRepeatedlyBesideTheScheduleWithoutRepeatsOrRaces() async throws {
         URLProtocol.registerClass(CalendarStub.self)
         defer { URLProtocol.unregisterClass(CalendarStub.self) }
@@ -83,12 +100,14 @@ private final class CalendarStub: URLProtocol, @unchecked Sendable {
             async let second = UniversalReleases.load(store: store, days: 7, filter: .all, genres: [], now: now.addingTimeInterval(43 * 86_400))
             let (a, b) = try await (first, second)
             _ = await schedule.value
-            for items in [a, b] {
+            XCTAssertFalse(a.animeUnavailable)
+            XCTAssertFalse(b.animeUnavailable)
+            for items in [a.items, b.items] {
                 XCTAssertEqual(Set(items.map(\.id)).count, items.count, "each release once")
                 XCTAssertFalse(items.contains { $0.name == "Anime on TMDB" && filter == .all }, "TMDB's Japanese animation is left to AniList")
             }
-            XCTAssertFalse(b.isEmpty)
-            if filter != .anime { XCTAssertFalse(a.isEmpty) }
+            XCTAssertFalse(b.items.isEmpty)
+            if filter != .anime { XCTAssertFalse(a.items.isEmpty) }
         }
     }
 }

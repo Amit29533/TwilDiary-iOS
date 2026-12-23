@@ -11,7 +11,8 @@ struct PersonView: View {
     init(route: PersonRoute) { start = .tmdb(route) }
     init(voice: VoiceActorRoute) { start = .voice(voice) }
     @Environment(DiaryStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    /// Set to close the page (see `PageDismiss`).
+    @State private var leaving = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("hideSpoilers") private var hideSpoilers = true
     @State private var person: PersonDetails?
@@ -72,7 +73,8 @@ struct PersonView: View {
                     else { DiaryLoadingPlaceholder(label: "Loading person", layout: .profile).padding(14) }
                 }.diaryScreenBackground().navigationTitle("").toolbar(.visible, for: .navigationBar).tint(.white)
             }
-        }.task(id: start) { if person == nil && actor == nil { await load() } }
+        }.dismisses(when: $leaving)
+            .task(id: start) { if person == nil && actor == nil { await load() } }
             .task(id: "\(person?.id ?? 0):\(actor?.id ?? 0)") { await loadMorePhotos() }
             // On your Jellyfin server? Found by their names, matched by TMDB id.
             .task(id: person?.id) {
@@ -125,7 +127,7 @@ struct PersonView: View {
 
     @ViewBuilder private var intro: some View {
         if case .tmdb(let route) = start, let title = ProfileText.line(route.sourceTitle) {
-            ProfileSourceRow(title: title, role: route.sourceRole) { dismiss() }.accessibilityIdentifier("person-source-role")
+            ProfileSourceRow(title: title, role: route.sourceRole) { leaving = true }.accessibilityIdentifier("person-source-role")
         }
     }
 
@@ -144,13 +146,13 @@ struct PersonView: View {
         return [
             ProfileFact(id: prefix + "-birthday", icon: "calendar", label: "Born", value: born),
             ProfileFact(id: prefix + "-age", icon: "person", label: died == nil ? "Age" : "Age at death", value: age),
+            ProfileFact(id: prefix + "-deathday", icon: "calendar", label: "Died", value: person?.deathday.map(ProfileDate.short)),
             ProfileFact(id: prefix + "-career", icon: "briefcase", label: ProfileText.careerLabel(actor?.yearsActive ?? []), value: actor.flatMap { ProfileText.careerValue($0.yearsActive) }),
             ProfileFact(id: prefix + "-favourites", icon: "heart", label: "Favourites", value: actor.flatMap { ProfileText.favouritesValue($0.favourites) }),
             ProfileFact(id: prefix + "-height", icon: "ruler", label: "Height", value: content?.facts.first { $0.id == "height" }?.markdown),
             ProfileFact(id: "voice-actor-watched", icon: "eye", label: "Watched", value: watchedCount.map { $0.formatted() + " anime" }),
             ProfileFact(id: prefix + (birthplace != nil ? "-birthplace" : "-hometown"), icon: "mappin",
-                        label: birthplace != nil ? "Birthplace" : "Hometown", value: place, wide: true),
-            ProfileFact(id: prefix + "-deathday", icon: "calendar", label: "Died", value: person?.deathday.map(ProfileDate.short), wide: true)
+                        label: birthplace != nil ? "Birthplace" : "Hometown", value: place, wide: true)
         ].compactMap { $0 }
     }
     /// About only when there's something to say (a biography, other names or AniList's details).
@@ -200,7 +202,8 @@ struct PersonView: View {
         let tmdb = person.map { store.personSections($0).watched } ?? []
         if let person, !tmdb.isEmpty || actor == nil {
             VStack(alignment: .leading, spacing: Gap.heading) {
-                sectionHeading("Watched", count: tmdb.isEmpty ? nil : tmdb.count, route: PersonFilmographyRoute(person: person.id, section: .credits, watchedOnly: true))
+                if tmdb.isEmpty { Text("Watched").font(.app(size: 22, weight: .bold)) }
+                else { sectionHeading("Watched", count: tmdb.isEmpty ? nil : tmdb.count, route: PersonFilmographyRoute(person: person.id, section: .credits, watchedOnly: true)) }
                 if tmdb.isEmpty { Text("No watches from these credits yet.").font(.subheadline).foregroundStyle(.secondary) }
                 else if tmdb.count <= 2 {
                     // One or two titles as rows (a shelf of one left a wide empty gap).
@@ -233,7 +236,7 @@ struct PersonView: View {
         let row = HStack(spacing: 13) {
             Artwork(path: item.artwork, title: item.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2)
+                Text(item.name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                 Text([item.year.map(String.init), ProfileText.line(role)].compactMap { $0 }.joined(separator: " · ")).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if let score = item.rating, score > 0 {
@@ -274,8 +277,13 @@ struct PersonView: View {
             }.frame(minHeight: Gap.headingRow)
             ProfileShelf {
                 ForEach(characters.prefix(20)) { role in
-                    VoiceActorRoleCard(role: role, grid: !typeSize.isAccessibilitySize)
-                        .containerRelativeFrame(.horizontal) { width, _ in typeSize.isAccessibilitySize ? width : min(150, max(104, (width - 24) / 2.85)) }
+                    if typeSize.isAccessibilitySize {
+                        VoiceActorRoleCard(role: role, grid: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        VoiceActorRoleCard(role: role, grid: true)
+                            .containerRelativeFrame(.horizontal) { width, _ in min(150, max(104, (width - 24) / 2.85)) }
+                    }
                 }
             }.scrollClipDisabled()
         }
@@ -390,8 +398,8 @@ struct PersonCreditShelf: View {
                     VStack(alignment: .leading, spacing: 4) {
                         let role = (item.character?.isEmpty == false ? item.character : item.job) ?? ""
                         // The role joins the year line ("2008 · Marcus Pike"), so every caption is one height.
-                        if let saved = store.libraryIdentity(item) { CardLink(value: saved) { CatalogPoster(item: item, role: role).zoomSource(ZoomID.title(saved)) } }
-                        else { CardLink(value: item.route) { CatalogPoster(item: item, role: role).zoomSource(ZoomID.catalog(item.route)) } }
+                        if let saved = store.libraryIdentity(item) { CardLink(value: saved) { CatalogPoster(item: item, role: role) } }
+                        else { CardLink(value: item.route) { CatalogPoster(item: item, role: role) } }
                     }.frame(width: posterSize.shelf).buttonStyle(.springPress).shelfTransition()
                 }
             }

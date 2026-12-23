@@ -64,6 +64,7 @@ enum HomeSection: String, CaseIterable, Identifiable {
 
 /// Explore's rows, top to bottom by default.
 enum ExploreRow: String, CaseIterable, Identifiable {
+    static let rotationKey = "explore.featured.autoRotate"
     // Ask CineMind first: right under the cover, above Popular movies (owner).
     case askCineMind, popularMovies, popularShows, cineMovies, cineShows, recommended, loved, trending, seasonal, coming, ratedShows, ratedMovies
     var id: String { rawValue }
@@ -180,13 +181,14 @@ struct PosterMetrics: Equatable, Sendable {
     @AppStorage(PosterSizes.shelfKey) private var shelf = PosterSizes.shelfDefault
     @AppStorage(PosterSizes.rowKey) private var row = PosterSizes.rowDefault
     @AppStorage(PosterSizes.smallKey) private var small = PosterSizes.smallDefault
-    @AppStorage(PosterSizes.gridKey) private var grid = PosterSizes.gridDefault
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(PosterSizes.gridKey) private var grid: Int?
     init() { PosterSizes.migrate() }
     var wrappedValue: PosterMetrics {
         PosterMetrics(shelf: CGFloat(min(PosterSizes.shelfRange.upperBound, max(PosterSizes.shelfRange.lowerBound, shelf))),
                       row: CGFloat(min(PosterSizes.rowRange.upperBound, max(PosterSizes.rowRange.lowerBound, row))),
                       small: CGFloat(min(PosterSizes.smallRange.upperBound, max(PosterSizes.smallRange.lowerBound, small))),
-                      columns: min(PosterSizes.gridRange.upperBound, max(PosterSizes.gridRange.lowerBound, grid)))
+                      columns: min(PosterSizes.gridRange.upperBound, max(PosterSizes.gridRange.lowerBound, grid ?? (typeSize.isAccessibilitySize ? 2 : PosterSizes.gridDefault))))
     }
 }
 

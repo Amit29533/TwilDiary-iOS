@@ -6,6 +6,7 @@ struct TitleDetailView: View {
     let id: String
     var linkedSeason: Int? = nil
     var focusEpisodes = false
+    var presentation: TitlePresentation? = nil
     @State private var pendingScrollTarget: String?
     /// The cover's trailer is showing (the cover under it is drawn blurred).
     @State private var trailerShowing = false
@@ -18,7 +19,10 @@ struct TitleDetailView: View {
     @Environment(AppRouter.self) private var router
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @AppStorage("hideSpoilers") private var hideSpoilers = true
-    @State private var unwatchedOnly = false
+    private enum EpisodeFilter { case all, watched, toWatch }
+    @State private var episodeFilter = EpisodeFilter.all
+    @State private var episodeGridPosition: String?
+    @State private var episodeListStart: String?
     @State private var chosenSeason: Int?
     @State private var initializedEditor = false
     @State private var configuredSeason: Int?
@@ -28,6 +32,7 @@ struct TitleDetailView: View {
     @State private var showAddToList = false
     /// A star burst from Mark watched each time a new watch is confirmed.
     @State private var markSparks = 0
+    @Environment(\.dynamicTypeSize) private var watchTextSize
     /// A perfect 10 deserves its own little burst.
     @State private var perfectSparks = 0
     @State private var showLocation = false
@@ -60,14 +65,21 @@ struct TitleDetailView: View {
     @State private var preparingSeason = false
     @State private var seasonRequest = UUID()
     @State private var seasonLoadError: String?
-    @State private var criticScores: [MDBListSyncEngine.SourceScore] = []
+    @State private var resolvedScores: [MDBListSyncEngine.SourceScore]?
+    private var criticScores: [MDBListSyncEngine.SourceScore] { resolvedScores ?? [] }
     /// TMDB's score read for this page when the diary copy has none (Trakt-only titles).
     @State private var fetchedCommunity: Double?
     /// Companies, tags, status and age rating (TMDB), shown once loaded.
     @State private var extras: TitleExtras?
     @State private var confirmTrash = false
     @AppStorage("confirmDeletions") private var confirmDeletions = true
-    @Environment(\.dismiss) private var dismissPage
+    /// Set to close the page (see `PageDismiss`).
+    @State private var leaving = false
+    /// How much of the page is built. It opens with what the screen shows; the sections further down
+    /// follow just after the opening animation, so the tap answers at once.
+    @State private var built = Built.top
+    private enum Built: Int { case top, episodes, everything }
+    private func shows(_ part: Built) -> Bool { focusEpisodes || built.rawValue >= part.rawValue }
     @State private var newTagText = ""
     var body: some View {
         Group {
@@ -76,34 +88,41 @@ struct TitleDetailView: View {
                     ScrollViewReader { proxy in
                         detailPresentations(title: title, content: ScrollView {
                             VStack(alignment: .leading, spacing: Gap.section) {
-                                header(title, coverStrip: TitleCover.strip(width: geometry.size.width, safeTop: geometry.safeAreaInsets.top))
+                                header(title, coverStrip: TitleCover.strip(width: geometry.size.width, safeTop: geometry.safeAreaInsets.top)) {
+                                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
+                                        proxy.scrollTo("parental-guide", anchor: .center)
+                                    }
+                                }
                                 // On your Jellyfin: play it here (hidden otherwise).
                                 JellyPlayButton(title: title)
                                 progressPanel(title).padding(.top, -8)
-                                if let extras { TitleTagsSection(keywords: extras.keywords, kind: title.isSeries ? .tv : .movie) }
-                                if title.isSeries { SeasonCardsSection(title: title) }
-                                if title.isSeries { episodeSection(title).id("episodes") }
-                                if title.isSeries, let tmdbId = title.tmdbId {
+                                    .opacity(presentation?.returningToSearch == true ? 0 : 1)
+                                    .transaction { if presentation?.returningToSearch == true { $0.disablesAnimations = true } }
+                                // A film's tags are on the first screen; a show's come under its Up next card.
+                                if let extras, !title.isSeries || shows(.episodes) { TitleTagsSection(keywords: extras.keywords, kind: title.isSeries ? .tv : .movie) }
+                                if title.isSeries, shows(.episodes) { SeasonCardsSection(title: title) }
+                                if title.isSeries, shows(.episodes) { episodeSection(title).id("episodes") }
+                                if title.isSeries, let tmdbId = title.tmdbId, shows(.episodes) {
                                     // Every episode of the show in one chart (not just this season).
                                     SeriesRatingCard(show: tmdbId, imdbID: extras?.imdbId, titleID: title.id).id(tmdbId)
                                 }
                                 // Anime characters come from AniList and need no TMDB link; the cast row follows.
                                 let animated = title.category.hasPrefix("anime") || title.genres.contains("Animation") || extras?.genres.contains(where: { $0.id == 16 }) == true
-                                if animated {
+                                if animated, shows(.everything) {
                                     AnimeCharactersRow(title: title.name, year: title.year, movie: !title.isSeries, tmdbID: title.tmdbId, originalLanguage: extras?.originalLanguage,
-                                                       seeAll: title.tmdbId.map { .cast(CatalogRoute(kind: title.isSeries ? .tv : .movie, id: $0), title: title.name, anime: true, year: title.year, originalLanguage: extras?.originalLanguage) })
+                                                       seeAll: title.tmdbId.map { .cast(CatalogRoute(kind: title.isSeries ? .tv : .movie, id: $0), title: title.name, anime: true, year: title.year, originalLanguage: extras?.originalLanguage, voices: true) })
                                 }
-                                if let tmdbId = title.tmdbId {
+                                if let tmdbId = title.tmdbId, shows(.everything) {
                                     let route = CatalogRoute(kind: title.isSeries ? .tv : .movie, id: tmdbId)
                                     // Anime: Related (AniList) above More like this; characters are shown above already.
                                     CastAndRelated(route: route, sourceTitle: title.name, awardsIMDbID: extras?.imdbId,
                                                    relatedAnime: title.category.hasPrefix("anime") ? (title.year, !title.isSeries) : nil,
                                                    seeAll: .cast(route, title: title.name, anime: animated, year: title.year, originalLanguage: extras?.originalLanguage))
-                                    if let extras { CompaniesSection(route: route, title: title.name, extras: extras, animated: title.category.hasPrefix("anime") || title.genres.contains("Animation")) }
+                                    if let extras { CompaniesSection(route: route, title: title.name, extras: extras, animated: animated) }
                                     InListsSection(route: route, title: title.name)
                                     RelatedCollectionsSection(route: route, title: title.name, anime: title.category.hasPrefix("anime"), genres: title.genres)
                                 }
-                                ParentalGuideSection(extras: extras)
+                                if shows(.everything) { ParentalGuideSection(extras: extras).id("parental-guide") }
                             }.padding(.horizontal, 16).padding(.bottom, 32)
                                 .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: extras == nil)
                                 // The height only matters while the page scrolls itself to notes or files. Tracking it
@@ -115,13 +134,31 @@ struct TitleDetailView: View {
                                 }
                                 .onPreferenceChange(TitleTrailerShowing.self) { showing in trailerShowing = showing }
                         }.scrollClipDisabled().scrollDismissesKeyboard(.interactively).diaryScreenBackground(path: title.backdrop ?? title.poster, name: title.name)
-                            .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting { pendingScrollTarget = nil } }
+                            .onScrollPhaseChange { _, phase in
+                                guard phase == .tracking || phase == .interacting else { return }
+                                pendingScrollTarget = nil
+                                if built != .everything { built = .everything }
+                            }
+                            .task {
+                                guard built != .everything else { return }
+                                try? await Task.sleep(for: .milliseconds(420))
+                                if built == .top { built = .episodes }
+                                try? await Task.sleep(for: .milliseconds(40))
+                                built = .everything
+                            }
                             .task(id: ScrollFocus(target: pendingScrollTarget, height: contentHeight, notes: showNotes, files: showLocation)) {
                                 guard let target = pendingScrollTarget else { return }
                                 await Task.yield()
                                 guard !Task.isCancelled, pendingScrollTarget == target else { return }
                                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
                                     proxy.scrollTo(target, anchor: target == "notes-editor" ? .center : .top)
+                                }
+                            }
+                            .onChange(of: showRating) { _, open in
+                                guard open else { return }
+                                pendingScrollTarget = nil
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                                    proxy.scrollTo("rating-editor")
                                 }
                             }
                             .onChange(of: notesFocused) { _, focused in if focused { pendingScrollTarget = nil } }
@@ -135,14 +172,14 @@ struct TitleDetailView: View {
                                 // One ••• button (owner's design) holds every action; files moved here from the page.
                                 ToolbarItem(placement: .topBarTrailing) {
                                     Menu {
-                                        Button("Sentiments", systemImage: "info.circle") { showInformation = true }.accessibilityIdentifier("title-information")
+                                        Button("Community", systemImage: "info.circle") { showInformation = true }.accessibilityIdentifier("title-information")
                                         Button("Ask CineMind", systemImage: "sparkle") { showCineMind = true }.accessibilityIdentifier("title-cinemind")
                                         // "Favourite" either way; the filled heart says it is one.
                                         Button("Favourite", systemImage: title.favorite ? "heart.fill" : "heart") {
                                             Haptics.play(.soft)
                                             Task { await store.patch(title, values: ["favorite": !title.favorite]) }
                                         }.disabled(store.writesBlocked).accessibilityIdentifier("title-favorite")
-                                        Button(title.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: "text.badge.plus") { Task { await store.patch(title, values: ["queued": title.queued != true]) } }.disabled(store.writesBlocked)
+                                        Button(title.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: title.queued == true ? "text.badge.minus" : "play.rectangle") { Task { await store.patch(title, values: ["queued": title.queued != true]) } }.disabled(store.writesBlocked)
                                         // Move to Trash does what Remove from watch history did (every watch off
                                         // the service), then takes the title out; there's no separate item.
                                         Button("Add to list", systemImage: "text.badge.plus") { showAddToList = true }
@@ -150,7 +187,7 @@ struct TitleDetailView: View {
                                         Button("Notes", systemImage: "note.text") { showNotes = true }.accessibilityIdentifier("title-menu-notes")
                                         Button("File locations", systemImage: "folder") { showLocation = true }.accessibilityIdentifier("title-menu-files")
                                         Divider()
-                                        Button("Move to Trash", systemImage: "trash", role: .destructive) { if confirmDeletions { confirmTrash = true } else { Task { if await store.trash(title) { dismissPage() } } } }
+                                        Button("Move to Trash", systemImage: "trash", role: .destructive) { if confirmDeletions { confirmTrash = true } else { Task { if await store.trash(title) { leaving = true } } } }
                                             .disabled(store.writesBlocked).accessibilityIdentifier("title-menu-trash")
                                     } label: { TitleMoreButtonLabel() }.accessibilityLabel("More options for " + title.name).accessibilityIdentifier("title-more")
                                 }
@@ -172,7 +209,7 @@ struct TitleDetailView: View {
                     }
                 }
             } else { ContentUnavailableView("Title unavailable", systemImage: "film") }
-        }
+        }.dismisses(when: $leaving)
     }
     private func detailPresentations(title: MediaTitle, content: some View) -> some View {
         content
@@ -216,15 +253,25 @@ struct TitleDetailView: View {
             }
             .onChange(of: hideSpoilers) { _, hidden in if !hidden { Task { await revealSeason(title) } } }
             .onChange(of: store.sessionRevision) { _, _ in episodeDetails.reset(); revealedEpisodeIDs = []; selectedEpisode = nil }
+            .task(id: title.tmdbId) {
+                guard let id = title.tmdbId else { extras = nil; return }
+                let route = CatalogRoute(kind: title.isSeries ? .tv : .movie, id: id)
+                extras = TitleExtrasCache.cached(route)
+                if let loaded = try? await TitleExtrasCache.load(store: store, route: route), !Task.isCancelled {
+                    extras = loaded
+                }
+            }
             .task(id: title.id) {
                 if !store.isPreview {
                     RecentlyViewed.record(RecentlyViewedTitle(name: title.name, poster: title.poster, libraryID: title.id, movie: !title.isSeries, tmdb: title.tmdbId))
                 }
-                guard let tmdbId = title.tmdbId else { criticScores = []; extras = nil; return }
+                resolvedScores = nil
+                fetchedCommunity = nil
+                guard let tmdbId = title.tmdbId else { extras = nil; return }
                 let route = CatalogRoute(kind: title.isSeries ? .tv : .movie, id: tmdbId)
-                extras = TitleExtrasCache.cached(route)
-                if let loaded = try? await TitleExtrasCache.load(store: store, route: route) { extras = loaded }
-                criticScores = await CriticScores.load(store: store, tmdbId: tmdbId, isSeries: title.isSeries)
+                let scores = await CriticScores.load(store: store, tmdbId: tmdbId, isSeries: title.isSeries)
+                guard !Task.isCancelled else { return }
+                resolvedScores = scores
                 // No score in the diary or from MDBList: ask TMDB, so the community circle and box still show.
                 if communityAverage(title) == nil, fetchedCommunity == nil {
                     if let token = TMDBDirect.token(store) { fetchedCommunity = await TMDBDirect.community(route, token: token) }
@@ -241,7 +288,7 @@ struct TitleDetailView: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text(store.diaryFromService ? "They come off \(store.diaryService?.name ?? "Trakt") too. Your rating, notes and lists stay." : "Your rating, notes and lists stay.") }
             .alert("Move \(title.name) to Trash?", isPresented: $confirmTrash) {
-                Button("Move to Trash", role: .destructive) { Task { if await store.trash(title) { dismissPage() } } }
+                Button("Move to Trash", role: .destructive) { Task { if await store.trash(title) { leaving = true } } }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 Text("It leaves your library. You can restore it from Trash.")
@@ -295,21 +342,15 @@ struct TitleDetailView: View {
         }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible).interactiveDismissDisabled(notesField.isDirty)
     }
     private func locationsSheet(_ title: MediaTitle) -> some View {
-        NavigationStack {
-            EdgeToEdgeScroll {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(serverLabel).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityIdentifier("title-locations")
-                    ForEach(locations) { location in locationRow(location, title: title) }
-                    // Moved here from the page (owner's request): the Jellyfin match when no drive files are mapped.
-                    if locations.isEmpty { JellyfinPresenceRow(tmdb: title.tmdbId, movie: !title.isSeries) }
-                    if locations.isEmpty { Text("No mapped files yet. A Jellyfin sync in Files & drives adds matching locations here.").font(.app(size: 13)).foregroundStyle(.secondary) }
-                    // The sheet has its own stack; Files opens on the page underneath.
-                    Button("All files & drives →") { showLocation = false; router.paths[router.selectedTab, default: NavigationPath()].append(AppDestination.files) }
-                        .font(.app(size: 14, weight: .semibold)).frame(minHeight: 48).accessibilityIdentifier("title-all-files")
-                }.padding(.horizontal, 20).padding(.vertical, 12)
-            }.navigationTitle("File locations").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showLocation = false } } }
-        }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        TitleFileSheet(presented: $showLocation, hasPaths: !locations.isEmpty) {
+            if locations.isEmpty {
+                JellyfinLocationStatus(tmdb: title.tmdbId, movie: !title.isSeries)
+            } else {
+                Text(serverLabel).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("title-locations")
+                ForEach(locations) { location in locationRow(location, title: title) }
+            }
+        }
     }
     private struct ScrollFocus: Equatable {
         let target: String?
@@ -340,12 +381,19 @@ struct TitleDetailView: View {
             .background(theme.field, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color(themed: "#ffffff0d")))
     }
-    private func header(_ title: MediaTitle, coverStrip: CGFloat) -> some View {
-        TitleHero(name: title.name, poster: title.poster, backdrop: title.backdrop, genres: title.genres, year: title.year, category: title.categoryName, runtime: title.runtimeMinutes, series: title.isSeries, summary: title.overview, expanded: $showOverview, extras: extras, ratingsBelow: true, coverStrip: coverStrip, tmdbID: title.tmdbId, onNameScrolled: { headerState.update($0) }) {
-            RatingBoxes(scores: criticScores, tmdbFallback: title.communityScore ?? fetchedCommunity)
+    private func header(_ title: MediaTitle, coverStrip: CGFloat, onGuide: @escaping () -> Void) -> some View {
+        TitleHero(name: title.name, poster: title.poster, backdrop: title.backdrop, genres: title.genres, year: title.year, category: title.categoryName, runtime: title.runtimeMinutes, series: title.isSeries, summary: title.overview, expanded: $showOverview, extras: extras, ratingsBelow: true, coverStrip: coverStrip, tmdbID: title.tmdbId, onNameScrolled: { headerState.update($0) }, onGuide: onGuide) {
+            // The community circle already shows Trakt, or TMDB when Trakt is absent.
+            RatingBoxes(scores: criticScores, tmdbFallback: title.communityScore ?? fetchedCommunity,
+                        representedSource: communitySource(title),
+                        loading: title.tmdbId != nil && resolvedScores == nil && CriticScores.canLoad(store))
         }
     }
-    /// The community average for the ring: Trakt's when MDBList has it, otherwise TMDB's.
+    private func communitySource(_ title: MediaTitle) -> String? {
+        guard communityAverage(title) != nil else { return nil }
+        return criticScores.first(where: { RatingsStrip<EmptyView>.canonical($0.source) == "trakt" })
+            .map { ($0.value ?? $0.score ?? 0) > 0 ? "trakt" : "tmdb" } ?? "tmdb"
+    }
     private func communityAverage(_ title: MediaTitle) -> Double? {
         if let trakt = criticScores.first(where: { RatingsStrip<EmptyView>.canonical($0.source) == "trakt" }), let value = trakt.value ?? trakt.score, value > 0 {
             return value > 10 ? value / 10 : value
@@ -354,32 +402,40 @@ struct TitleDetailView: View {
     }
     private func progressPanel(_ title: MediaTitle) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Menu {
-                    Button(title.queued == true ? "Remove from Queue" : "Queue") { Task { await store.patch(title, values: ["queued": title.queued != true]) } }
-                    ForEach(["planned", "watching", "completed", "dropped"], id: \.self) { status in
-                    Button(status.capitalized) {
-                        if status == "planned" && store.seasonStatus(title, season: season) != "planned" { resetConfirmation = true }
-                        else { Task { await store.setSeasonStatus(title, season: season, status: status, watchedAt: watchInstant); await loadCard(title) } }
-                    }
-                    }
-                    Divider()
-                    Button("Watch date…", systemImage: "calendar") { choosingWatchDate = true }
-                    if store.canChangeWatchDates, !movieViewings.isEmpty {
-                        Button("View dates…", systemImage: "calendar.badge.clock") { showingViewDates = true }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.seasonStatus(title, season: season) == "watching" { Image(systemName: "play.fill").font(.app(size: 12)) }
-                        else { Circle().fill(store.seasonStatus(title, season: season) == "completed" ? Color.mint : Color.secondary).frame(width: 8, height: 8) }
-                        Text(store.seasonStatus(title, season: season).capitalized).font(.app(size: 15, weight: .bold))
-                        DiaryIcon(name: "chevron-down", size: 15)
-                    }.foregroundStyle(HomeStyle.chipText).padding(.horizontal, 18).frame(minWidth: 156, minHeight: 44)
-                        .background(HomeStyle.chip, in: Capsule())
-                }.buttonStyle(.plain).disabled(store.writesBlocked).accessibilityIdentifier("title-watch-status")
-                Spacer(minLength: 0)
-                Text(title.isSeries ? seriesTimeLeft(title) : movieViewings.isEmpty ? title.runtimeMinutes.map { "\(DiaryDate.duration($0)) left" } ?? "Movie" : "Movie")
-                    .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.trailing)
+            let status = Menu {
+                Button(title.queued == true ? "Remove from Queue" : "Queue") { Task { await store.patch(title, values: ["queued": title.queued != true]) } }
+                ForEach(["planned", "watching", "completed", "dropped"], id: \.self) { status in
+                Button(status.capitalized) {
+                    if status == "planned" && store.seasonStatus(title, season: season) != "planned" { resetConfirmation = true }
+                    else { Task { await store.setSeasonStatus(title, season: season, status: status, watchedAt: watchInstant); await loadCard(title) } }
+                }
+                }
+                Divider()
+                Button("Watch date…", systemImage: "calendar") { choosingWatchDate = true }
+                if store.canChangeWatchDates, !movieViewings.isEmpty {
+                    Button("View dates…", systemImage: "calendar.badge.clock") { showingViewDates = true }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if store.seasonStatus(title, season: season) == "watching" { Image(systemName: "play.fill").font(.app(size: 12)) }
+                    else { Circle().fill(store.seasonStatus(title, season: season) == "completed" ? Color.mint : Color.secondary).frame(width: 8, height: 8) }
+                    Text(store.seasonStatus(title, season: season).capitalized).font(.app(size: 15, weight: .bold))
+                    DiaryIcon(name: "chevron-down", size: 15)
+                }.foregroundStyle(HomeStyle.chipText).padding(.horizontal, 18).frame(minWidth: 156, minHeight: 44)
+                    .background(HomeStyle.chip, in: Capsule())
+            }.buttonStyle(.plain).disabled(store.writesBlocked).accessibilityIdentifier("title-watch-status")
+            let remaining = Text(title.isSeries ? seriesTimeLeft(title) : movieViewings.isEmpty ? title.runtimeMinutes.map { "\(DiaryDate.duration($0)) left" } ?? "Movie" : "Movie")
+                .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.trailing)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    status.fixedSize()
+                    Spacer(minLength: 0)
+                    remaining.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    status
+                    remaining
+                }
             }.padding(.bottom, 22)
             // A cached card paints on the first frame instead of a 290 pt placeholder swap.
             if let card = card ?? store.cachedCard(title, season: title.isSeries ? season : nil) {
@@ -390,13 +446,13 @@ struct TitleDetailView: View {
                         // Before the first episode: "Not started · 10 episodes" ("Episode 0 of 10" read oddly).
                         let notStarted = title.isSeries && displayedWatched == 0
                         // Quiet numbers (an unwatched title shouted "0" and a big blue "0%"); they roll when they change.
-                        Text(!title.isSeries ? "\(movieViewings.count)" : notStarted ? "Not started" : "Episode \(displayedWatched)").font(.app(size: 18, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                        Text(!title.isSeries ? "\(movieViewings.count)" : notStarted ? "Not started" : "\(displayedWatched)").font(.app(size: 18, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                             .contentTransition(.numericText()).animation(.smooth, value: displayedWatched)
                         Text(!title.isSeries ? (movieViewings.count == 1 ? "view logged" : "views logged")
-                             : notStarted ? "· \(card.progress.total) " + (card.progress.total == 1 ? "episode" : "episodes") : "of \(card.progress.total)").font(.app(size: 15, weight: .medium)).foregroundStyle(HomeStyle.secondary)
+                             : notStarted ? "· \(card.progress.total) " + (card.progress.total == 1 ? "episode" : "episodes") : "of \(card.progress.total) watched").font(.app(size: 15, weight: .medium)).foregroundStyle(HomeStyle.secondary)
                         Spacer(minLength: 0)
                         Text("\(displayedPercent)%").font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).monospacedDigit()
-                            .contentTransition(.numericText()).animation(.smooth, value: displayedPercent)
+                            .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth, value: displayedPercent)
                     }.frame(minHeight: 29).padding(.bottom, 14)
                         // A film's views: tap to see each one's date and change it.
                         .contentShape(Rectangle())
@@ -418,10 +474,10 @@ struct TitleDetailView: View {
                                 }, onCancel: {})
                             }
                     }
-                    if let next = card.next, let episode = episodes.first(where: { $0.id == next.id }) { nextPreview(title, episode: episode).padding(.top, 8).padding(.bottom, 12) }
-                    else if title.isSeries { Text(seasonCanEdit(title) ? "You’re caught up with available episodes." : "Load the season to see what’s next.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 12) }
-                    // Your rating, the community's, then the main action on one line.
-                    HStack(alignment: .top, spacing: 10) {
+                    let wait = SeasonWait(airDays: episodes.map(\.airedOn), watched: card.progress.watched, today: EpisodeToday.day(store.now))
+                    let stacked = watchTextSize.isAccessibilitySize || watchTextSize >= .xxLarge || TextScale.current > 1.1
+                    let actions = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+                    actions {
                         RatingCircles(mine: title.score, community: communityAverage(title), onRate: { openRating(title) }, onCommunity: { showInformation = true })
                         Button { Task {
                             var recorded = false
@@ -430,8 +486,9 @@ struct TitleDetailView: View {
                             if recorded { markSparks += 1 }
                             await loadCard(title)
                         } } label: {
-                            Label(title.isSeries ? card.next.map { "Mark E\($0.number) watched" } ?? "Season caught up" : movieViewings.isEmpty ? "Log a watch" : "Rewatch", systemImage: !title.isSeries && !movieViewings.isEmpty ? "arrow.counterclockwise" : "checkmark")
-                                .font(.app(size: 15, weight: .bold)).frame(maxWidth: .infinity).frame(minHeight: 48)
+                            Label(title.isSeries ? card.next.map { "Mark E\($0.number) watched" } ?? wait.button : movieViewings.isEmpty ? "Log a watch" : "Rewatch", systemImage: !title.isSeries && !movieViewings.isEmpty ? "arrow.counterclockwise" : title.isSeries && card.next == nil ? wait.symbol : "plus")
+                                .font(.app(size: 15, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+                                .padding(.vertical, 10).frame(maxWidth: .infinity).frame(minHeight: 48)
                                 // The label changes in place when a watch is logged, not with a jump.
                                 .contentTransition(.interpolate)
                                 .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: title.isSeries ? card.next?.number ?? -1 : movieViewings.count)
@@ -444,7 +501,9 @@ struct TitleDetailView: View {
                                 .font(.app(size: 13)).foregroundStyle(Color(themed: "#c5c0cf")).frame(maxWidth: .infinity, minHeight: 36)
                         }.buttonStyle(.plain).accessibilityIdentifier("watch-date")
                     }
-                    if showRating { ratingPanel(title).padding(.top, 10) }
+                    if showRating { ratingPanel(title).padding(.top, 10).padding(.bottom, 8).id("rating-editor") }
+                    if let next = card.next, let episode = episodes.first(where: { $0.id == next.id }) { nextPreview(title, episode: episode).padding(.top, 12) }
+                    else if title.isSeries { Text(seasonCanEdit(title) ? wait.line() : "Load the season to see what’s next.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 12) }
                 }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in if height > 0 { cardHeight = height } }
             } else if let cardError {
                 VStack(alignment: .leading, spacing: 12) {
@@ -499,25 +558,37 @@ struct TitleDetailView: View {
         let shown = inlineEpisodes(nextID: nextID, watched: seen)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Text("Episodes").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
+                Text("Episodes").shelfHeading()
                 if !episodes.isEmpty {
                     CountPill(count: episodes.count)
                 }
                 Spacer(minLength: 0)
+            }
+            HStack {
                 seasonMenu
+                Spacer(minLength: 0)
+                StudioLayoutSwitch(grid: Binding(get: { episodesGrid }, set: { grid in
+                    guard grid != episodesGrid else { return }
+                    if grid { episodeGridPosition = shown.first?.id }
+                    else { episodeListStart = episodeGridPosition }
+                    episodesGrid = grid
+                }), identifier: "episodes-layout", shelfIcon: true)
             }
-            HStack(spacing: 10) {
-                // The same grey control as the Episodes page ("All 10 · To watch 10"), and the grey
-                // two-part layout switch every list uses.
+            VStack(spacing: 8) {
                 let toWatch = episodes.filter { !seen.contains($0.id) }.count
-                NativeSegmentedControl(segments: [NativeSegment(value: false, title: "All \(episodes.count)", id: "episodes-filter-all"),
-                                                  NativeSegment(value: true, title: "To watch \(toWatch)", id: "episodes-filter-unwatched", dimmed: toWatch == 0)],
-                                       selection: $unwatchedOnly)
-                StudioLayoutSwitch(grid: $episodesGrid, identifier: "episodes-layout")
+                NativeSegmentedControl(segments: [
+                    NativeSegment(value: EpisodeFilter.all, title: "All \(episodes.count)", id: "episodes-filter-all"),
+                    NativeSegment(value: EpisodeFilter.watched, title: "Watched \(episodes.count - toWatch)", id: "episodes-filter-watched", dimmed: toWatch == episodes.count),
+                    NativeSegment(value: EpisodeFilter.toWatch, title: "To watch \(toWatch)", id: "episodes-filter-towatch", dimmed: toWatch == 0)
+                ], selection: Binding(get: { episodeFilter }, set: { filter in
+                    guard filter != episodeFilter else { return }
+                    resetEpisodeAnchor()
+                    episodeFilter = filter
+                }))
             }
-            if !seasonCanEdit(title) { Button("Load season episodes") { Task { await store.loadSeason(title, number: season); await loadCard(title) } }.buttonStyle(.glass).disabled(store.writesBlocked) }
+            if !seasonCanEdit(title), !preparingSeason, seasonLoadError == nil { Button("Load season episodes") { Task { await store.loadSeason(title, number: season); await loadCard(title) } }.buttonStyle(.glass).disabled(store.writesBlocked) }
             if let seasonLoadError { RetryNotice(message: seasonLoadError) { Task { await prepareSeason(title, force: true) } } }
-            if let episodeError = episodeDetails.error(for: season) { Text(episodeError).font(.caption).foregroundStyle(.secondary); Button("Retry episode details") { Task { await revealSeason(title) } } }
+            if seasonLoadError == nil, let episodeError = episodeDetails.error(for: season) { RetryNotice(message: episodeError) { Task { await revealSeason(title) } } }
             if episodesGrid {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 12) {
@@ -527,8 +598,12 @@ struct TitleDetailView: View {
                                             score: episodeScore(episode), onOpen: { toggleEpisode(title, episode: episode) }, onToggle: { toggleWatched(title, episode: episode) })
                                 .frame(width: 260)
                         }
-                    }
+                    }.scrollTargetLayout()
                 }.scrollIndicators(.hidden).scrollClipDisabled()
+                    .scrollPosition(id: $episodeGridPosition, anchor: .leading)
+                    // A new filter has its own leading episode, not the old pixel offset.
+                    .id(episodeFilter)
+                    .transition(.identity)
             } else {
                 VStack(spacing: 9) {
                     ForEach(shown) { episode in
@@ -537,26 +612,39 @@ struct TitleDetailView: View {
                                        canToggle: !store.writesBlocked && (seen.contains(episode.id) || hasAired(episode)),
                                        onOpen: { toggleEpisode(title, episode: episode) }, onToggle: { toggleWatched(title, episode: episode) })
                     }
-                }
+                }.transition(.identity)
             }
-            if episodes.isEmpty { Text("No episode metadata yet").font(.subheadline).foregroundStyle(.secondary) }
-            else if unwatchedOnly && episodes.allSatisfy({ seen.contains($0.id) }) { Text("Every episode in this season is watched.").font(.subheadline).foregroundStyle(.secondary) }
+            if episodes.isEmpty {
+                if preparingSeason { DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 3)) }
+                else if seasonLoadError == nil { EpisodeListNote("No episodes yet") }
+            }
+            else if episodeFilter == .watched && shown.isEmpty { EpisodeListNote("None watched yet") }
+            else if episodeFilter == .toWatch && shown.isEmpty { EpisodeListNote("All watched") }
             if !episodes.isEmpty {
                 NavigationLink(value: ShowPageRoute.episodes(titleID: id, season: season)) {
-                    HStack(spacing: 6) { Text("Show all \(episodes.count) episodes"); DiaryIcon(name: "chevron-right", size: 14) }
+                    HStack(spacing: 6) { Text(episodeFilter == .all ? "Show all \(episodes.count) episodes" : "View full season (\(episodes.count) episodes)"); DiaryIcon(name: "chevron-right", size: 14) }
                         .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
                         .frame(maxWidth: .infinity).frame(height: 48)
                         .pillSurface(border: HomeStyle.shortcutBorder)
                 }.buttonStyle(.springPress).accessibilityIdentifier("title-all-episodes")
             }
         }
+        .onChange(of: season) { resetEpisodeAnchor() }
+        .onChange(of: nextID) { resetEpisodeAnchor() }
+    }
+    private func resetEpisodeAnchor() {
+        episodeListStart = nil
+        episodeGridPosition = nil
     }
     /// Three around what's next (one before, two from it); Unwatched shows the next three.
     /// A grid row shows more, as it scrolls sideways.
     private func inlineEpisodes(nextID: String?, watched seen: Set<String>) -> [Episode] {
-        let pool = unwatchedOnly ? episodes.filter { !seen.contains($0.id) } : episodes
+        let unwatchedOnly = episodeFilter == .toWatch
+        let pool = episodes.filter { episodeFilter == .all || seen.contains($0.id) == (episodeFilter == .watched) }
         let focus = nextID.flatMap { id in pool.firstIndex { $0.id == id } } ?? (unwatchedOnly ? 0 : nil)
-        let window = EpisodeWindow(count: pool.count, focus: focus, leading: unwatchedOnly ? 0 : 1, trailing: episodesGrid ? 8 : unwatchedOnly ? 2 : 1)
+        let start = episodesGrid ? nil : episodeListStart.flatMap { anchor in pool.firstIndex { $0.id == anchor } }
+        let leading = unwatchedOnly || start != nil ? 0 : 1
+        let window = EpisodeWindow(count: pool.count, focus: start ?? focus, leading: leading, trailing: episodesGrid ? 8 : 2 - leading)
         return Array(pool[window.shown])
     }
     private func rowState(_ episode: Episode, watched seen: Set<String>, dates: [String: Date], nextID: String?) -> EpisodeRowState {
@@ -619,7 +707,8 @@ struct TitleDetailView: View {
                              .init(name: episodeName(item), summary: episodeSummary(item), artwork: episodeArtworkPath(item, title: title),
                                    hidden: isHidden(item), runtime: episodeDetails.runtime(item), tmdbScore: episodeScore(item),
                                    traktScore: title.tmdbId.flatMap { TraktTitleReads.cachedRatings(show: $0, season: season)[item.number] },
-                                   watched: watched.contains(item.id))
+                                   watched: watched.contains(item.id), loading: episodeDetails.isLoading(season),
+                                   error: episodeDetails.error(for: season), retry: { Task { await revealSeason(title) } })
                          },
                          onToggleWatched: { toggleWatched(title, episode: $0) },
                          onNeighbour: { showNeighbour(of: episode, forward: $0, title: title) },

@@ -78,19 +78,14 @@ private struct CanvasContent: View {
         return filters.applying(recommendations.items).filter { item in wanted.allSatisfy { item.genres?.contains($0) == true } }
     }
     var body: some View {
-        // Movies · Shows · Lists sit in the top bar beside Back (owner's note: move the header to the
-        // top), so the page starts with the filters and the art.
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
+                tabs.frame(maxWidth: .infinity)
                 pills
                 Group { if tab == .lists { listsContent } else { titlesContent } }
                     .smoothChange(of: [tab == .lists, titles.isEmpty, lists.lists.isEmpty])
             }.padding(.horizontal, 12).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
-            .toolbar { ToolbarItem(placement: .principal) { tabs }.sharedBackgroundVisibility(.hidden) }
-            // No back button (the tabs take its place); the back swipes still work.
-            .navigationBarBackButtonHidden(true)
-            .background(EdgeSwipeBack().frame(width: 0, height: 0))
+        }.diaryScreenBackground().diaryPageNavigation("Canvas")
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .sheet(isPresented: $showGenres) {
                 CanvasGenreSheet(names: DiscoveryGenre.names(type: kind.rawValue), genres: $genres, anime: $anime)
@@ -109,7 +104,7 @@ private struct CanvasContent: View {
     /// Movies · Shows · Lists on a Liquid Glass track; the chosen one is a lilac pill that slides across.
     private var tabs: some View {
         // Centred, the same space between each.
-        HStack(alignment: .firstTextBaseline, spacing: 28) {
+        HStack(alignment: .firstTextBaseline, spacing: 20) {
             ForEach(CanvasTab.allCases, id: \.self) { item in
                 let on = tab == item
                 // The page swaps at once (no cross-fade flash); only the words change weight.
@@ -222,7 +217,7 @@ private struct CanvasContent: View {
                 }
             }
         }
-        if lists.loading && lists.lists.isEmpty { DiaryLoadingPlaceholder(label: "Loading lists", layout: .list(rows: 5)) }
+        if lists.loading && lists.lists.isEmpty { DiaryLoadingPlaceholder(label: "Loading lists", layout: .canvasLists) }
         if let error = lists.error { notice(error) { Task { await lists.load(sort: listSort, kind: listKind) } } }
         else if !lists.loading && lists.lists.isEmpty { notice("No lists to show right now.") }
     }
@@ -289,13 +284,14 @@ struct CanvasMosaic: View {
                     Text(item.name).font(.app(size: width * 0.5 > 150 && item == items.first ? 26 : 18, weight: .bold)).tracking(-0.4)
                         .foregroundStyle(.white).lineLimit(1).truncationMode(.tail).padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .top, endPoint: .bottom))
+                        .shadow(color: .black, radius: 2, y: 1)
+                        .background(LinearGradient(colors: [.clear, .black.opacity(0.62), .black.opacity(0.82)], startPoint: .top, endPoint: .bottom))
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 12)).contentShape(RoundedRectangle(cornerRadius: 12))
         Group {
-            if let id = item.inLibraryId { CardLink(value: id) { label.zoomSource(ZoomID.title(id)) } }
-            else { CardLink(value: item.route) { label.zoomSource(ZoomID.catalog(item.route)) } }
+            if let id = item.inLibraryId { CardLink(value: id) { label } }
+            else { CardLink(value: item.route) { label } }
         }.buttonStyle(.springPress).accessibilityLabel(item.name).accessibilityIdentifier("canvas-tile-" + item.displayKey)
     }
 }
@@ -338,7 +334,7 @@ struct CanvasListCard: View {
                 .padding([.horizontal, .top], 10)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.app(size: 16, weight: .bold)).foregroundStyle(Color(themed: "#f3f0f7"))
-                    .lineLimit(2, reservesSpace: true).truncationMode(.tail).multilineTextAlignment(.leading)
+                    .lineLimit(1).truncationMode(.tail).multilineTextAlignment(.leading)
                 if let owner {
                     Text("by " + owner).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.tail)
                 }

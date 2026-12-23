@@ -31,7 +31,7 @@ xcodebuild test-without-building -project ios/TwilDiary.xcodeproj -scheme TwilDi
   -only-testing:TwilDiaryUITests/NativeScreensTests/testHistoryUnknownDatesSearchPagingAndReturnKeepTheSourceFilters \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testUpcomingEpisodeOpensItsLinkedSeasonAndEpisodesWithoutChangingOrdinaryTitleNavigation \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testContinueCarouselSwipesAndRestoresAcrossTabsWithoutOverflowMenu \
-  -only-testing:TwilDiaryUITests/NativeScreensTests/testHomeStatsUsesTodayAndKeepsTheOriginalRangeBar \
+  -only-testing:TwilDiaryUITests/NativeScreensTests/testHomeStatsUsesWeekAndKeepsTheOriginalRangeBar \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testEmptyDiaryScreensRetainNavigationAndSourceEmptyStates \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testFavouritesShelvesViewAllAndIndependentLayoutsKeepProfileNavigation \
   -derivedDataPath "$PWD/ios/.derived/simulator" -resultBundlePath "$ARTIFACTS/HomeDesign.xcresult" \
@@ -42,7 +42,7 @@ python3 - <<'PY'
 import hashlib, json, os, pathlib, plistlib, re, shutil, subprocess
 root = pathlib.Path('ios/.artifacts')
 tests = (root / 'logs/home-design-tests.log').read_text(errors='replace')
-for case in ['testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts', 'testHistoryGridReusesCompactWatchedCardsAndKeepsTitleNavigation', 'testHistoryUnknownDatesSearchPagingAndReturnKeepTheSourceFilters', 'testUpcomingEpisodeOpensItsLinkedSeasonAndEpisodesWithoutChangingOrdinaryTitleNavigation', 'testContinueCarouselSwipesAndRestoresAcrossTabsWithoutOverflowMenu', 'testHomeStatsUsesTodayAndKeepsTheOriginalRangeBar', 'testEmptyDiaryScreensRetainNavigationAndSourceEmptyStates', 'testFavouritesShelvesViewAllAndIndependentLayoutsKeepProfileNavigation']:
+for case in ['testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts', 'testHistoryGridReusesCompactWatchedCardsAndKeepsTitleNavigation', 'testHistoryUnknownDatesSearchPagingAndReturnKeepTheSourceFilters', 'testUpcomingEpisodeOpensItsLinkedSeasonAndEpisodesWithoutChangingOrdinaryTitleNavigation', 'testContinueCarouselSwipesAndRestoresAcrossTabsWithoutOverflowMenu', 'testHomeStatsUsesWeekAndKeepsTheOriginalRangeBar', 'testEmptyDiaryScreensRetainNavigationAndSourceEmptyStates', 'testFavouritesShelvesViewAllAndIndependentLayoutsKeepProfileNavigation']:
     if not re.search(r'Test Case .*' + re.escape(case) + r'.* passed', tests):
         raise SystemExit('Required Home UI case did not pass: ' + case)
 for suite in ['HomeMediaCardsTests', 'DashboardProjectionTests']:

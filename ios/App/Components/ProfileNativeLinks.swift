@@ -57,9 +57,9 @@ struct ProfileNativeLinks: ViewModifier {
         lookup?.cancel(); failure = nil; resolving = false; generation = UUID()
         let tab = router.selectedTab, depth = router.paths[router.selectedTab]?.count ?? 0, session = store.sessionRevision
         switch target {
-        case .character(let id): if kind != .character || ref != id { router.paths[tab, default: NavigationPath()].append(CharacterRoute(id: id)) }
-        case .voice(let id): if (kind != .voice || ref != id) && sameVoice != id { router.paths[tab, default: NavigationPath()].append(VoiceActorRoute(id: id)) }
-        case .person(let id): if (kind != .cast || ref != id) && samePerson != id { router.paths[tab, default: NavigationPath()].append(PersonRoute(id: id)) }
+        case .character(let id): if kind != .character || ref != id { router.push(CharacterRoute(id: id), tab: tab) }
+        case .voice(let id): if (kind != .voice || ref != id) && sameVoice != id { router.push(VoiceActorRoute(id: id), tab: tab) }
+        case .person(let id): if (kind != .cast || ref != id) && samePerson != id { router.push(PersonRoute(id: id), tab: tab) }
         case .anime(let id):
             lookup?.cancel(); failure = nil
             resolving = true
@@ -75,10 +75,10 @@ struct ProfileNativeLinks: ViewModifier {
                     case .saved(let title)?:
                         guard let saved = store.title(title), saved.deletedAt == nil else { throw APIError.message("This title is no longer available in your library.") }
                         router.openTitle(title, tab: tab)
-                    case .catalog(let route)?: router.paths[tab, default: NavigationPath()].append(route)
+                    case .catalog(let route)?: router.push(route, tab: tab)
                     case nil:
                         guard !found.page.library.isEmpty || !found.page.online.isEmpty else { throw APIError.message("No matching title was found.") }
-                        router.paths[tab, default: NavigationPath()].append(appearance)
+                        router.push(appearance, tab: tab)
                     }
                 } catch is CancellationError { }
                 catch { if !Task.isCancelled { failure = FriendlyError.message(error) } }
@@ -133,11 +133,11 @@ struct ProfileWatchedShelf: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Artwork(path: title.poster, title: title.name).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
                                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .overlay(alignment: Studio.badgeCorner(.bottomLeading)) { if let score = title.communityScore, score > 0 { PosterScoreBadge(score: score) } }
+                                        .overlay(alignment: Studio.badgeCorner(.topLeading)) { if let score = title.communityScore, score > 0 { PosterScoreBadge(score: score) } }
                                     ProfileCardCaption(title: title.name)
                                 }.frame(width: posterSize.shelf).foregroundStyle(.primary).shelfTransition()
                             }
-                        }.buttonStyle(.plain).accessibilityIdentifier("profile-watched-" + title.id)
+                        }.buttonStyle(.springPress).accessibilityIdentifier("profile-watched-" + title.id)
                     }
                 }
             }

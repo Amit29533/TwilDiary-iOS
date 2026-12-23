@@ -7,13 +7,17 @@ import Foundation
     nonisolated private static let names: Set<String> = [
         "theme", "nativeAppearance", "publicRatingSource", "hideSpoilers", "launchTab", "use24HourTime", "streamingRegion",
         "animeEnglishTitles", "ignoreTitleArticles", "confirmDeletions", "haptics.enabled", "library.savedFilters", "library.savedLists",
-        "library.list", "library.genreRows", "library.sort",
+        "library.list", "library.genreRows", "library.sort", "textScale.followsSystem", "textScale.custom",
+        "designLab.on", "designLab.badge", "designLab.corners", "designLab.match",
+        "designLab.saved.on", "designLab.saved.badge", "designLab.saved.corners", "designLab.saved.match",
     ]
     nonisolated private static let families = ["jellyspace.", "customise."]
     /// Kept under JellySpace's names but not settings: who's signed in, this install's id, what you've
     /// seen, a session's counters, and what was learned about the server's pictures.
     nonisolated private static let notSettings = [
         "jellyspace.account.", "jellyspace.userID", "jellyspace.userServer", "jellyspace.deviceID", "jellyspace.seenUnwatched",
+        // The servers connected here (their keys are in the Keychain, so a list alone would be no use).
+        "jellyspace.server.", "jellyspace.downloads.",
         "jellyspace.discover.turn", "jellyspace.posterHasTitle", "jellyspace.seerr.on",
         // Which server and user the TV's sign-in is for (the sign-in itself is in the Keychain).
         "jellyspace.cast.",
@@ -35,5 +39,6 @@ import Foundation
         for (key, value) in kept where carries(key) && defaults.object(forKey: key) == nil { defaults.set(value, forKey: key) }
         SavedFilters.shared.reload()
         SavedLists.shared.reload()
+        if defaults === UserDefaults.standard { StudioLab.shared.reload() }
     }
 }

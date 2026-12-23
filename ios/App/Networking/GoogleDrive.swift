@@ -64,6 +64,7 @@ import TwilDiaryCore
         let reply = try await token(["client_id": clientID, "code": code, "code_verifier": verifier, "grant_type": "authorization_code", "redirect_uri": redirect])
         guard let refresh = reply.refresh else { throw APIError.message("Google didn’t allow TwilDiary to stay signed in. Try again.") }
         guard KeychainProviderSecretStore().writeSecret(refresh, for: refreshAccount) else { throw APIError.message("The Google sign-in couldn’t be saved securely.") }
+        UserDefaults.standard.removeObject(forKey: lastKey)
         access = (reply.access, reply.until)
         UserDefaults.standard.set(true, forKey: connectedKey)
         return true
@@ -78,6 +79,9 @@ import TwilDiaryCore
             var failed = 0
             for id in files {
                 do { _ = try await call("DELETE", "https://www.googleapis.com/drive/v3/files/" + id) } catch { failed += 1 }
+            }
+            if failed == 0, !(try await ownFiles()).isEmpty {
+                throw APIError.message("Some files are still in Drive. Drive is still connected so you can try again.")
             }
             if failed > 0 {
                 throw APIError.message((failed == files.count ? "The backup couldn’t be deleted" : "Part of the backup couldn’t be deleted")
@@ -131,7 +135,7 @@ import TwilDiaryCore
     // MARK: Drive
 
     private static func call(_ method: String, _ url: String, body: Data? = nil, type: String? = nil, renewed: Bool = false) async throws -> Data {
-        var request = URLRequest(url: URL(string: url)!, timeoutInterval: 60)
+        var request = URLRequest(url: URL(string: url)!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
         request.httpMethod = method
         request.httpBody = body
         if let type { request.setValue(type, forHTTPHeaderField: "Content-Type") }
@@ -152,16 +156,40 @@ import TwilDiaryCore
     struct File: Sendable { let id: String; let modified: Date?; let size: Int? }
     /// TwilDiary's backup in the app folder, if there is one.
     static func latest(_ name: String = fileName) async throws -> File? {
+        try await versions(name).first
+    }
+    static func versions(_ name: String) async throws -> [File] {
         var list = URLComponents(string: "https://www.googleapis.com/drive/v3/files")!
         list.queryItems = [URLQueryItem(name: "spaces", value: "appDataFolder"), URLQueryItem(name: "q", value: "name = '\(name)' and trashed = false"),
-                           URLQueryItem(name: "fields", value: "files(id,modifiedTime,size)"), URLQueryItem(name: "orderBy", value: "modifiedTime desc")]
-        let data = try await call("GET", list.url!.absoluteString)
-        guard let first = (((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["files"] as? [[String: Any]])?.first,
-              let id = first["id"] as? String else { return nil }
-        return File(id: id, modified: (first["modifiedTime"] as? String).flatMap { try? Date($0, strategy: .iso8601) }, size: (first["size"] as? String).flatMap(Int.init))
+                           URLQueryItem(name: "fields", value: "nextPageToken,files(id,modifiedTime,size)"), URLQueryItem(name: "orderBy", value: "modifiedTime desc")]
+        struct Page: Decodable { let files: [Item]; let nextPageToken: String? }
+        struct Item: Decodable { let id: String; let modifiedTime: String?; let size: String? }
+        let query = list.queryItems ?? []
+        var result: [File] = [], token: String?
+        repeat {
+            list.queryItems = query + (token.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? [])
+            let data = try await call("GET", list.url!.absoluteString)
+            let page = try JSONDecoder().decode(Page.self, from: data)
+            result += page.files.map { File(id: $0.id, modified: $0.modifiedTime.flatMap { DiaryDate.parse($0) }, size: $0.size.flatMap(Int.init)) }
+            token = page.nextPageToken
+        } while token != nil
+        return result
+    }
+
+    // Never PATCH the shared extras file. Concurrent publishers create separate versions.
+    // Only retire inputs actually incorporated in the successfully uploaded snapshot.
+    static func publishExtras(_ data: Data, replacing inputs: [File]) async throws {
+        try Task.checkCancellation()
+        guard connected, ExtrasStorage.drive else { throw CancellationError() }
+        try await upload(data, name: PhoneExtras.driveName, file: nil, createVersion: true)
+        for file in inputs {
+            try Task.checkCancellation()
+            _ = try? await call("DELETE", "https://www.googleapis.com/drive/v3/files/" + file.id)
+        }
     }
     /// Saves the diary (the same snapshot as a server backup), replacing the previous Drive copy.
     @discardableResult static func backUp(store: DiaryStore, automatic: Bool = false) async throws -> Int {
+        guard !store.workspace.titles.isEmpty else { throw APIError.message("Your diary is empty. Restore a backup or add a title first.") }
         var body = try await ServerBackups.snapshot(store: store, label: "Google Drive backup")
         // The phone's part (favourite people above all) rides along with a server too, so this
         // backup is enough to move to Trakt only without losing them.
@@ -171,7 +199,10 @@ import TwilDiaryCore
         let file = try await latest()
         // An automatic backup never replaces one more than twice its size: after a reinstall (or a
         // read that came back short) the diary on the phone may not be all there yet.
-        if automatic, let size = file?.size, packed.count * 2 < size { return 0 }
+        if automatic, let file {
+            guard let last, let modified = file.modified, modified <= last,
+                  let size = file.size, packed.count * 2 >= size else { return 0 }
+        }
         // The one it replaces is kept beside it (a failure there never holds up the backup itself).
         if let file { try? await keepCopy(of: file) }
         try await put(packed, name: fileName, file: file)
@@ -191,9 +222,12 @@ import TwilDiaryCore
         lastUpload = Task { _ = await mine.value }
         try await mine.value.get()
     }
-    private static func upload(_ data: Data, name: String, file: File?) async throws {
+    private static func upload(_ data: Data, name: String, file: File?, createVersion: Bool = false) async throws {
         var existing = file
-        if existing == nil { existing = try await latest(name) }
+        if existing == nil, !createVersion {
+            existing = try await latest(name)
+            guard existing == nil else { throw APIError.message("Another copy appeared in Drive. Refresh before saving.") }
+        }
         if let existing {
             _ = try await call("PATCH", "https://www.googleapis.com/upload/drive/v3/files/\(existing.id)?uploadType=media", body: data, type: "application/octet-stream")
         } else {
@@ -225,8 +259,11 @@ import TwilDiaryCore
                                URLQueryItem(name: "fields", value: "nextPageToken,files(id,name)")] + (page.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? [])
             let data = try await call("GET", list.url!.absoluteString)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw APIError.message("Google Drive’s list couldn’t be read.") }
-            for file in object["files"] as? [[String: Any]] ?? [] {
-                guard let id = file["id"] as? String, let name = file["name"] as? String else { continue }
+            guard let files = object["files"] as? [[String: Any]] else { throw APIError.message("Google Drive’s list couldn’t be verified.") }
+            for file in files {
+                guard let id = file["id"] as? String, let name = file["name"] as? String else {
+                    throw APIError.message("A Google Drive file couldn’t be identified.")
+                }
                 if name == fileName || name == PhoneExtras.driveName || (name.hasPrefix(copyStart) && name.hasSuffix(copyEnd)) { ids.append(id) }
             }
             page = object["nextPageToken"] as? String
@@ -273,7 +310,7 @@ import TwilDiaryCore
         guard now.timeIntervalSince1970 - UserDefaults.standard.double(forKey: attemptKey) > 6 * 3_600 else { return }
         // No server: only once the phone's extras have come back from Drive this time, so the
         // backup carries them.
-        guard !store.phoneOnly || PhoneDriveSync.synced else { return }
+        guard !store.phoneOnly || !ExtrasStorage.drive || PhoneDriveSync.synced else { return }
         UserDefaults.standard.set(now.timeIntervalSince1970, forKey: attemptKey)
         _ = try? await backUp(store: store, automatic: true)
     }
@@ -290,6 +327,8 @@ struct GoogleDriveRow: View {
     @State private var working: String?
     @State private var notice: String?
     @State private var confirmRestore = false
+    @State private var confirmReplace = false
+    @State private var confirmDelete = false
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             SettingsLine(title: "Google Drive", subtitle: subtitle) {
@@ -298,30 +337,33 @@ struct GoogleDriveRow: View {
                     Button("Connect") {
                         run("Connecting…") {
                             if try await GoogleDrive.signIn(using: webAuthenticationSession) {
-                                // What an earlier install saved on Drive comes back first, then the backup.
-                                await PhoneDriveSync.pullIfDue(store: store, force: true)
-                                notice = try await backUpMessage()
+                                if try await GoogleDrive.latest() != nil {
+                                    notice = "Restore the Drive backup or choose “Back up now” to replace it."
+                                    confirmRestore = true
+                                } else {
+                                    await PhoneDriveSync.pullIfDue(store: store, force: true)
+                                    notice = "Connected. Choose Back up now when your diary is ready."
+                                }
                             }
                         }
                     }
                         .buttonStyle(SettingsPillButtonStyle()).accessibilityIdentifier("drive-connect")
                 } else {
                     Menu {
-                        Button("Back up now", systemImage: "icloud.and.arrow.up") { run("Backing up…") { notice = try await backUpMessage() } }
+                        Button("Back up now", systemImage: "icloud.and.arrow.up") { confirmReplace = true }
                         if store.phoneOnly {
                             Button("Sync tags, notes and files", systemImage: "arrow.triangle.2.circlepath") {
                                 run("Syncing…") {
                                     if try await PhoneDriveSync.run() { store.applyDiarySource() }
-                                    notice = "Tags, Queue, notes, file folders, favourite people and Trash are in step with Drive."
+                                    notice = "Extras synced to Google Drive."
                                 }
                             }
                         }
                         Button("Restore from Drive", systemImage: "arrow.counterclockwise") { confirmRestore = true }
                         Divider()
                         Button("Disconnect", systemImage: "xmark.circle") { run("Disconnecting…") { try await GoogleDrive.signOut(deleteBackup: false); notice = "Google Drive disconnected. Your backup stays in Drive." } }
-                        Button("Disconnect and delete the backup", systemImage: "trash", role: .destructive) {
-                            run("Deleting…") { try await GoogleDrive.signOut(deleteBackup: true); notice = "Google Drive disconnected and the backup deleted." }
-                        }
+                        // Asked first, as replacing and restoring are: it sat a finger's width under Disconnect.
+                        Button("Disconnect and delete backup and synced extras", systemImage: "trash", role: .destructive) { confirmDelete = true }
                     } label: {
                         Image(systemName: "ellipsis").font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -330,13 +372,23 @@ struct GoogleDriveRow: View {
             }.accessibilityIdentifier("sync-backup-drive")
             if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.bottom, 8).fixedSize(horizontal: false, vertical: true) }
         }
+        .alert("Save this diary to Google Drive?", isPresented: $confirmReplace) {
+            Button("Replace backup", role: .destructive) { run("Backing up…") { notice = try await backUpMessage() } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Replaces your Drive backup. Restore it first to keep any missing watches.") }
         .alert("Restore from Google Drive?", isPresented: $confirmRestore) {
             Button("Restore") { run("Restoring…") { notice = try await GoogleDrive.restore(store: store) } }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The backup is merged into your diary; anything newer stays.") }
+        } message: { Text("Merges with your diary and keeps newer changes.") }
+        .alert("Delete your Drive backups?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                run("Deleting…") { try await GoogleDrive.signOut(deleteBackup: true); notice = "Drive disconnected. Backup and synced extras removed." }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Removes every TwilDiary backup in Drive and disconnects. Your diary stays here.") }
     }
     private var subtitle: String {
-        guard connected else { return store.phoneOnly ? "Backups, and sync for tags, notes, files and Trash" : "A private copy in your own Drive" }
+        guard connected else { return store.phoneOnly ? "Backups and extras sync" : "A private copy in your own Drive" }
         guard let last = GoogleDrive.last else { return "Connected. Backs up on your schedule" }
         return "Last: " + last.formatted(.dateTime.day().month(.abbreviated).hour().minute().locale(.diaryClock))
     }

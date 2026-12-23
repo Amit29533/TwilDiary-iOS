@@ -153,5 +153,7 @@ public enum DiscoveryTools {
 public struct ExploreSectionRoute: Hashable, Sendable {
     public let section: DiscoverySection
     public let filters: DiscoveryFilters
+    /// Display context for a company opened from an animated title. It does not filter the results.
+    public var isAnimationStudio = false
     public init(section: DiscoverySection, filters: DiscoveryFilters? = nil) { self.section = section; self.filters = filters ?? DiscoveryFilters(section: section) }
 }

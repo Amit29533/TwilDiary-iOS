@@ -114,8 +114,8 @@ struct EpisodeTick: View {
     private var theme: DiaryTheme { TilePrefs.shared.theme }
     var body: some View {
         ZStack {
-            if watched { Circle().fill(theme.accent) } else { Circle().strokeBorder(next ? theme.accent : Color(themed: "#3a3a46"), lineWidth: 2) }
-            Image(systemName: "checkmark").font(.app(size: 14, weight: .bold)).foregroundStyle(watched ? ThemeStore.current.accentInk : next ? theme.accent : Color(themed: "#3a3a46"))
+            if watched { Circle().fill(theme.accent) } else { Circle().strokeBorder(next ? theme.accent : HomeStyle.secondary, lineWidth: 2) }
+            Image(systemName: watched ? "checkmark" : "plus").font(.app(size: 14, weight: .bold)).foregroundStyle(watched ? ThemeStore.current.accentInk : next ? theme.accent : HomeStyle.secondary)
         }.frame(width: 32, height: 32).frame(width: 44, height: 44).contentShape(Rectangle())
     }
 }
@@ -146,7 +146,7 @@ struct EpisodeCardRow: View {
                     VStack(alignment: .leading, spacing: 5) {
                         // The number isn't a spoiler: hidden rows keep it ("9. A story for later").
                         Text(name.hasPrefix("Episode ") ? name : "\(number). \(name)")
-                            .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).multilineTextAlignment(.leading)
+                            .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).multilineTextAlignment(.leading)
                         // State, score and length on one line: the state shortens before anything wraps.
                         ViewThatFits(in: .horizontal) {
                             facts(state.text)
@@ -212,7 +212,7 @@ struct EpisodeGridCard: View {
                     .padding(1).background(HomeStyle.round, in: RoundedRectangle(cornerRadius: 22))
                     .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
                     .overlay(alignment: .topLeading) {
-                        Text(state == .next ? "UP NEXT" : "E\(number)").font(.app(size: 12, weight: .bold))
+                        Text(state == .next ? "E\(number) · UP NEXT" : "E\(number)").font(.app(size: 12, weight: .bold))
                             .foregroundStyle(state == .next ? HomeStyle.chipText : HomeStyle.primary)
                             .padding(.horizontal, 10).frame(height: 24).background(HomeStyle.card.opacity(0.8), in: Capsule()).padding(10)
                     }
@@ -223,17 +223,16 @@ struct EpisodeGridCard: View {
                         ZStack {
                             Circle().fill(watched ? AnyShapeStyle(theme.accent) : AnyShapeStyle(HomeStyle.card.opacity(0.8)))
                             Circle().strokeBorder(state == .next || watched ? theme.accent : Color(themed: "#3a3a46"), lineWidth: 2)
-                            Image(systemName: "checkmark").font(.app(size: 14, weight: .bold))
+                            Image(systemName: watched ? "checkmark" : "plus").font(.app(size: 14, weight: .bold))
                                 .foregroundStyle(watched ? ThemeStore.current.accentInk : state == .next ? theme.accent : HomeStyle.secondary)
                         }.frame(width: 34, height: 34).frame(width: 48, height: 48).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("Mark episode \(number) \(watched ? "unwatched" : "watched")")
                         .accessibilityIdentifier("episode-watch-\(number)").padding(4)
                     }
                 }
-            // The name on up to two lines (room for two is always kept), then one details line, so
-            // every card in a row is one height ("Before the Firewor…" showed less than it could).
-            Text(hidden ? name : "\(number) · \(name)").font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading).padding(.top, 11)
+            // One title line and one details line keep all episode cards aligned.
+            Text(name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                .shelfNameLines().padding(.top, 11)
             HStack(spacing: 4) {
                 if let score, score > 0 {
                     HStack(spacing: 3) {
@@ -243,14 +242,14 @@ struct EpisodeGridCard: View {
                 }
                 if let runtime { Text(((score ?? 0) > 0 ? "· " : "") + "\(runtime) min").fixedSize() }
                 Text((runtime != nil || (score ?? 0) > 0 ? "· " : "") + subtitle).lineLimit(1).truncationMode(.tail)
-            }.font(.caption).foregroundStyle(HomeStyle.secondary).padding(.top, 4)
+            }.font(.app(size: 13)).foregroundStyle(HomeStyle.soft).padding(.top, 4)
         }.frame(width: fills ? nil : 232, alignment: .leading).frame(maxWidth: fills ? .infinity : nil, alignment: .leading)
     }
     private var subtitle: String {
         if case .watched = state { return state.text }
         guard let airedOn, let date = DiaryDate.parse(airedOn + "T12:00:00Z") else { return state.text }
         if date > .now { return date.formatted(.dateTime.day().month(.abbreviated).year()) }
-        return date.formatted(.relative(presentation: .named))
+        return "Aired " + date.formatted(.relative(presentation: .named))
     }
 }
 
@@ -261,14 +260,14 @@ struct ShowPageDestination: View {
     var body: some View {
         switch route {
         case .episodes(let id, let season): EpisodesPage(titleID: id, initialSeason: season)
-        case .cast(let catalog, let title, let anime, let year, let language): CastCreditsPage(route: catalog, title: title, anime: anime, year: year, originalLanguage: language)
-        case .titleAwards(let route, let title, let imdbID): TitleAwardsPage(route: route, title: title, imdbID: imdbID).id(route)
+        case .cast(let catalog, let title, let anime, let year, let language, let voices): CastCreditsPage(route: catalog, title: title, anime: anime, year: year, originalLanguage: language, startsWithVoices: voices)
+        case .titleAwards(let route, let title, let imdbID, let ceremony): TitleAwardsPage(route: route, title: title, imdbID: imdbID, initialCeremony: ceremony).id(route)
         case .lists(let catalog, let title): InListsPage(route: catalog, title: title)
         case .collections(let route, let title, let anime): RelatedCollectionsPage(route: route, title: title, anime: anime)
         case .tmdbCollection(let id, let name): TMDbCollectionPage(id: id, name: name)
         case .catalogEpisodes(let route, let season): PreviewEpisodesPage(route: route, initialSeason: season)
         case .related(let route, let title): RelatedTitlesPage(route: route, title: title)
-        case .companies(let catalog, let title): CompaniesPage(route: catalog, title: title)
+        case .companies(let catalog, let title, let animated): CompaniesPage(route: catalog, title: title, animated: animated)
         }
     }
 }
@@ -278,9 +277,13 @@ struct ShowPageTitle: ToolbarContent {
     let title: String
     let subtitle: String
     var body: some ToolbarContent {
-        // One centred title, as on Favourites; the content scrolls under a feathered, frosted band.
         ToolbarItem(placement: .principal) {
-            Text(title).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
+            VStack(spacing: 0) {
+                Text(title).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                }
+            }.accessibilityElement(children: .ignore)
                 .accessibilityLabel(subtitle.isEmpty ? title : "\(title), \(subtitle)").accessibilityAddTraits(.isHeader)
         }
     }
@@ -321,6 +324,8 @@ struct EpisodesPage: View {
     @State private var forward = true
     @State private var showNotes = false
     @State private var confirmSeason = false
+    @State private var preparing = false
+    @State private var seasonError: String?
     init(titleID: String, initialSeason: Int) { self.titleID = titleID; _season = State(initialValue: initialSeason) }
 
     var body: some View {
@@ -344,7 +349,12 @@ struct EpisodesPage: View {
                                                   NativeSegment(value: Filter.watched, title: "Watched \(count)", id: "episodes-filter-watched", dimmed: count == 0),
                                                   NativeSegment(value: Filter.toWatch, title: "To watch \(episodes.count - count)", id: "episodes-filter-towatch", dimmed: episodes.count == count)],
                                        selection: $filter)
-                if episodes.isEmpty { Text("No episode metadata yet").font(.subheadline).foregroundStyle(.secondary).padding(.top, 8) }
+                if let seasonError { RetryNotice(message: seasonError) { Task { await prepare(title, force: true) } } }
+                else if let error = details.error(for: season) { RetryNotice(message: error) { Task { await reveal(title) } } }
+                if episodes.isEmpty {
+                    if preparing { DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 6)) }
+                    else if seasonError == nil { EpisodeListNote("No episodes yet") }
+                }
                 else if filter == .all && episodes.count <= EpisodeFolding.shownAtOnce {
                     // Up to 16 episodes show at once; only a longer season folds.
                     list(episodes, title: title, watched: watched, dates: dates, next: nextIndex.map { episodes[$0].id })
@@ -355,7 +365,7 @@ struct EpisodesPage: View {
                     if !window.after.isEmpty { group("after", Array(episodes[window.after]), title: title, watched: watched, dates: dates, nextIndex: nextIndex) }
                 } else {
                     let shown = episodes.filter { filter == .watched ? watched.contains($0.id) : !watched.contains($0.id) }
-                    if shown.isEmpty { Text(filter == .watched ? "Nothing watched in this season yet." : "Every episode in this season is watched.").font(.subheadline).foregroundStyle(.secondary).padding(.top, 8) }
+                    if shown.isEmpty { EpisodeListNote(filter == .watched ? "None watched yet" : "All watched") }
                     list(shown, title: title, watched: watched, dates: dates, next: nextIndex.map { episodes[$0].id })
                 }
                 if !episodes.isEmpty {
@@ -386,15 +396,33 @@ struct EpisodesPage: View {
             }
         }
         .task(id: season) {
-            if hideSpoilers { await details.loadMissingRuntimes(title, season: season, store: store) }
-            else { await details.load(season) { try await store.revealedSeason(title, number: season) } }
+            await prepare(title)
+            guard !Task.isCancelled else { return }
+            if hideSpoilers && revealed.isEmpty { await details.loadMissingRuntimes(title, season: season, store: store) }
+            else { await reveal(title) }
         }
+        .onChange(of: hideSpoilers) { _, hides in if !hides { Task { await reveal(title) } } }
         .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
             if let episode = selected ?? sheetEpisode { sheet(title, episode: episode, episodes: episodes, watched: watched) }
         }
         .onChange(of: selected) { _, episode in if let episode { sheetEpisode = episode } }
         .onChange(of: season) { _, _ in revealed = []; selected = nil; openGroups = [] }
         .sheet(isPresented: $showNotes) { TitleNotesSheet(titleID: titleID) }
+    }
+
+    /// The season's episodes, when the diary hasn't them yet (as the title page does).
+    private func prepare(_ title: MediaTitle, force: Bool = false) async {
+        if store.isPreview && !store.canMutate { return }
+        let selected = season
+        seasonError = nil
+        guard force || SeasonMetadata.needsPreparation(title: title, workspace: store.titleScope(titleID), season: selected, now: store.now) else { preparing = false; return }
+        preparing = true; defer { if season == selected { preparing = false } }
+        do { try await store.prepareSavedSeason(title, number: selected, force: force) }
+        catch { if season == selected, !Task.isCancelled, !(error is CancellationError) { seasonError = FriendlyError.message(error) } }
+    }
+    private func reveal(_ title: MediaTitle) async {
+        let selected = season
+        await details.load(selected) { try await store.revealedSeason(title, number: selected) }
     }
 
     private func seasonCard(_ title: MediaTitle) -> some View {
@@ -463,7 +491,8 @@ struct EpisodesPage: View {
                                     .init(name: name(item, watched: watched), summary: summary(item), artwork: artwork(item, title: title),
                                           hidden: hidden(item, watched: watched), runtime: details.runtime(item), tmdbScore: score(item),
                                           traktScore: title.tmdbId.flatMap { TraktTitleReads.cachedRatings(show: $0, season: season)[item.number] },
-                                          watched: watched.contains(item.id))
+                                          watched: watched.contains(item.id), loading: details.isLoading(season),
+                                          error: details.error(for: season), retry: { Task { await reveal(title) } })
                                 },
                                 onToggleWatched: { toggle($0, title: title, watched: watched) },
                                 onNeighbour: { neighbour(of: episode, forward: $0, episodes: episodes, title: title) },
@@ -489,7 +518,7 @@ struct EpisodesPage: View {
     private func open(_ episode: Episode, title: MediaTitle, watched: Set<String>) {
         if hidden(episode, watched: watched) { revealed.insert(episode.id) }
         else { selected = episode }
-        if details.episodes[episode.id] == nil { Task { await details.load(season) { try await store.revealedSeason(title, number: season) } } }
+        if details.episodes[episode.id] == nil { Task { await reveal(title) } }
     }
     private func toggle(_ episode: Episode, title: MediaTitle, watched: Set<String>) {
         Haptics.play(watched.contains(episode.id) ? .light : .success)
@@ -502,7 +531,7 @@ struct EpisodesPage: View {
         guard let index = episodes.firstIndex(where: { $0.id == episode.id }), episodes.indices.contains(index + (forward ? 1 : -1)) else { return }
         let next = episodes[index + (forward ? 1 : -1)]
         revealed.insert(next.id)
-        if details.episodes[next.id] == nil { Task { await details.load(season) { try await store.revealedSeason(title, number: season) } } }
+        if details.episodes[next.id] == nil { Task { await reveal(title) } }
         self.forward = forward
         // The sheet has already slid to it; animating this too re-animated the whole page behind.
         selected = next
@@ -543,12 +572,15 @@ struct RelatedTitlesPage: View {
 /// The diary models of a title that isn't in your diary, so the title page's own episode sheet can
 /// show its episodes (the preview page and its Episodes page use these).
 @MainActor enum PreviewDiaryModels {
-    static func title(_ route: CatalogRoute, details: CatalogDetails) -> MediaTitle? {
+    /// Without its details (they failed, or are still on their way) it has no name or pictures; its
+    /// episodes still open.
+    static func title(_ route: CatalogRoute, details: CatalogDetails?) -> MediaTitle? {
         let object: [String: Any] = [
-            "id": "preview-\(route.id)", "name": details.name, "category": details.suggestedCategory, "year": details.year as Any? ?? NSNull(),
-            "overview": details.overview, "poster": CatalogTools.image(details.posterPath) as Any? ?? NSNull(),
-            "backdrop": CatalogTools.image(details.backdropPath, size: "w780") as Any? ?? NSNull(), "communityScore": details.communityScore as Any? ?? NSNull(),
-            "tmdbId": route.id, "genres": details.genres, "tags": [], "runtimeMinutes": details.runtimeMinutes as Any? ?? NSNull(),
+            "id": "preview-\(route.id)", "name": details?.name ?? "", "category": details?.suggestedCategory ?? (route.kind == .tv ? "show" : "movie"),
+            "year": details?.year as Any? ?? NSNull(),
+            "overview": details?.overview ?? "", "poster": CatalogTools.image(details?.posterPath) as Any? ?? NSNull(),
+            "backdrop": CatalogTools.image(details?.backdropPath, size: "w780") as Any? ?? NSNull(), "communityScore": details?.communityScore as Any? ?? NSNull(),
+            "tmdbId": route.id, "genres": details?.genres ?? [], "tags": [], "runtimeMinutes": details?.runtimeMinutes as Any? ?? NSNull(),
             "status": "planned", "favorite": false, "queued": false, "score": NSNull(), "notes": "", "deletedAt": NSNull(), "version": 1, "seasons": []
         ]
         return (try? JSONSerialization.data(withJSONObject: object)).flatMap { try? JSONDecoder().decode(MediaTitle.self, from: $0) }
@@ -563,13 +595,13 @@ struct RelatedTitlesPage: View {
         return made
     }
     private static var kept: (key: String, value: [Episode])?
-    static func keptTitle(_ route: CatalogRoute, details: CatalogDetails) -> MediaTitle? {
-        if let keptPreview, keptPreview.route == route, keptPreview.name == details.name { return keptPreview.title }
+    static func keptTitle(_ route: CatalogRoute, details: CatalogDetails?) -> MediaTitle? {
+        if let keptPreview, keptPreview.route == route, keptPreview.name == details?.name { return keptPreview.title }
         let made = title(route, details: details)
-        keptPreview = (route, details.name, made)
+        keptPreview = (route, details?.name, made)
         return made
     }
-    private static var keptPreview: (route: CatalogRoute, name: String, title: MediaTitle?)?
+    private static var keptPreview: (route: CatalogRoute, name: String?, title: MediaTitle?)?
     static func episodes(_ items: [CatalogEpisode], route: CatalogRoute, season: Int, artwork: (CatalogEpisode) -> String?) -> [Episode] {
         items.compactMap { episode in
             let object: [String: Any] = [
@@ -594,13 +626,14 @@ struct PreviewEpisodesPage: View {
     @AppStorage("episodesPageGrid") private var grid = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var details: CatalogDetails?
+    @State private var detailsError: String?
     @State private var controller: CatalogEpisodeController?
     @State private var openGroups = Set<String>()
     @State private var revealed = Set<Int>()
     @State private var selected: Int?
     @State private var sheetEpisode: Int?
     @State private var forward = true
-    private enum Filter { case all, watched, toWatch }
+    private enum Filter { case all, aired }
     @State private var filter = Filter.all
     init(route: CatalogRoute, initialSeason: Int) { self.route = route; _season = State(initialValue: initialSeason) }
     private func makeController() -> CatalogEpisodeController {
@@ -610,31 +643,52 @@ struct PreviewEpisodesPage: View {
         return made
     }
 
+    private var phase: CatalogEpisodeController.Phase { controller?.phase(for: season) ?? .loading }
+    /// The episodes the page shows, and the sheet pages through.
+    private var listed: [CatalogEpisode] {
+        let all = controller?.items(for: season) ?? []
+        return filter == .all ? all : all.filter(aired)
+    }
+    private func loadDetails() async {
+        guard details == nil else { return }
+        detailsError = nil
+        do { details = try await store.browse(route).details }
+        catch { if !Task.isCancelled { detailsError = FriendlyError.message(error) } }
+    }
+    /// Only what failed, the reveal you asked for included.
+    private func retry() {
+        if details == nil { Task { await loadDetails() } }
+        if controller?.error(for: season) != nil || phase == .empty { Task { await makeController().retry(season) } }
+    }
+
     var body: some View {
-        let items = controller?.items ?? []
+        let all = controller?.items(for: season) ?? []
+        let airedItems = all.filter(aired)
+        let items = filter == .all ? all : airedItems
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                if let details { seasonCard(details, count: items.count) }
-                if !items.isEmpty {
-                    NativeSegmentedControl(segments: [NativeSegment(value: Filter.all, title: "All \(items.count)", id: "episodes-filter-all"),
-                                                      NativeSegment(value: Filter.watched, title: "Watched 0", id: "episodes-filter-watched", dimmed: true),
-                                                      NativeSegment(value: Filter.toWatch, title: "To watch \(items.count)", id: "episodes-filter-towatch")],
+                seasonCard(count: all.count)
+                if !all.isEmpty {
+                    NativeSegmentedControl(segments: [NativeSegment(value: Filter.all, title: "All \(all.count)", id: "episodes-filter-all"),
+                                                      NativeSegment(value: Filter.aired, title: "Aired \(airedItems.count)", id: "episodes-filter-aired")],
                                            selection: $filter)
                 }
-                if controller?.loading == true && items.isEmpty { DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 6)) }
-                if let error = controller?.error { RetryNotice(message: error) { Task { await controller?.load(season, reveal: !hideSpoilers, force: true) } } }
-                if items.isEmpty && controller?.loading == false { Text("No episode metadata yet").font(.subheadline).foregroundStyle(.secondary).padding(.top, 8) }
+                if let error = controller?.error(for: season) ?? detailsError { RetryNotice(message: error, retry: retry) }
+                switch phase {
+                case .loading: DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 6))
+                case .empty: EpisodeListNote("No episodes yet")
+                case .loaded: if items.isEmpty { EpisodeListNote("None aired yet") }
+                case .failed: EmptyView()
+                }
                 if !items.isEmpty {
-                    if filter == .all && items.count <= EpisodeFolding.shownAtOnce {
+                    if items.count <= EpisodeFolding.shownAtOnce {
                         list(items)
-                    } else if filter == .all {
+                    } else {
                         // A long season: the first episodes, then the rest folded until tapped.
                         let window = EpisodeWindow(count: items.count, focus: 0)
                         list(Array(items[window.shown]))
                         if !window.after.isEmpty { group("after", Array(items[window.after])) }
-                    } else if filter == .watched {
-                        Text("Nothing watched in this season yet.").font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
-                    } else { list(items) }
+                    }
                 }
             }.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 40)
         }.diaryScreenBackground().navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
@@ -646,20 +700,34 @@ struct PreviewEpisodesPage: View {
                     .haptic(.selection, trigger: grid)
             }
         }
-        .task(id: route) { if details == nil { details = try? await store.browse(route).details } }
-        .task(id: season) { await makeController().load(season, reveal: !hideSpoilers) }
+        .task(id: route) { await loadDetails() }
+        .task(id: season) { await makeController().load(season, reveal: !hideSpoilers || !revealed.isEmpty) }
         .onChange(of: season) { _, _ in revealed = []; selected = nil; openGroups = [] }
+        .onChange(of: hideSpoilers) { _, hides in if !hides { Task { await makeController().load(season, reveal: true) } } }
         .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
             if let number = selected ?? sheetEpisode { sheet(number) }
         }
         .onChange(of: selected) { _, number in if let number { sheetEpisode = number } }
     }
 
-    private func seasonCard(_ details: CatalogDetails, count: Int) -> some View {
-        let expected = details.seasons?.first(where: { $0.number == season })?.expectedEpisodes ?? 0
+    private func seasonCard(count: Int) -> some View {
+        let seasons = details?.seasons ?? []
+        let expected = seasons.first(where: { $0.number == season })?.expectedEpisodes ?? 0
         let total = max(count, expected)
-        return SeasonProgressCard(season: $season, seasons: (details.seasons ?? []).map(\.number), watched: 0, total: total,
-                                  remainingMinutes: details.runtimeMinutes.map { $0 * total })
+        return HStack {
+            Menu {
+                Picker("Season", selection: $season) {
+                    ForEach(seasons, id: \.number) { item in
+                        Text(item.number == 0 ? "Specials" : "Season \(item.number)").tag(item.number)
+                    }
+                }
+            } label: {
+                Label(season == 0 ? "Specials" : "Season \(season)", systemImage: "chevron.down")
+                    .font(.app(size: 16, weight: .semibold)).frame(minHeight: 44)
+            }.disabled(seasons.count < 2)
+            Spacer()
+            if total > 0 { Text(total.counted("episode", "episodes")).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary) }
+        }.padding(.horizontal, 14).padding(.vertical, 4).background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func list(_ episodes: [CatalogEpisode]) -> some View { listBody(episodes).layoutFade(grid) }
@@ -706,11 +774,11 @@ struct PreviewEpisodesPage: View {
         }
     }
     private func sheet(_ number: Int) -> some View {
-        let items = controller?.items ?? []
+        let items = listed
         let episodes = PreviewDiaryModels.keptEpisodes(items, route: route, season: season, artwork: artwork)
         let ratings = TraktTitleReads.cachedRatings(show: route.id, season: season)
         return Group {
-            if let details, let title = PreviewDiaryModels.keptTitle(route, details: details), let source = items.first(where: { $0.number == number }),
+            if let title = PreviewDiaryModels.keptTitle(route, details: details), let source = items.first(where: { $0.number == number }),
                let episode = episodes.first(where: { $0.number == number }) {
                 EpisodeInfoSheet(title: title, season: season, episodes: episodes, episode: episode,
                                  page: { item in
@@ -718,11 +786,15 @@ struct PreviewEpisodesPage: View {
                                      return .init(name: source.name.isEmpty ? "Episode \(item.number)" : source.name,
                                                   summary: source.overview.isEmpty ? "No episode summary available." : source.overview,
                                                   artwork: artwork(source), hidden: false, runtime: source.runtimeMinutes, tmdbScore: source.communityScore,
-                                                  traktScore: ratings[item.number], watched: false)
+                                                  traktScore: ratings[item.number], watched: false,
+                                                  loading: controller?.revealed != true && controller?.loading == true,
+                                                  error: controller?.revealed == true ? nil : controller?.error, retry: retry)
                                  },
                                  onToggleWatched: { _ in }, onNeighbour: { neighbour(of: number, forward: $0) },
                                  onNote: {}, onClose: { selected = nil }, inDiary: false)
                     .presentationDetents([.large]).presentationDragIndicator(.visible)
+            } else {
+                EpisodeSheetStatus(phase: phase, retry: retry) { selected = nil }
             }
         }
     }
@@ -736,7 +808,8 @@ struct PreviewEpisodesPage: View {
         else { selected = episode.number }
     }
     private func neighbour(of number: Int, forward: Bool) {
-        let items = controller?.items ?? []
+        // The sheet's own pages: with Aired picked, the next one could be an episode it hasn't got.
+        let items = listed
         guard let index = items.firstIndex(where: { $0.number == number }), items.indices.contains(index + (forward ? 1 : -1)) else { return }
         let next = items[index + (forward ? 1 : -1)]
         revealed.insert(next.number)
@@ -770,6 +843,7 @@ struct CastCreditsPage: View {
     var originalLanguage: String? = nil
     @Environment(DiaryStore.self) private var store
     @AppStorage("theme") private var theme = DiaryTheme.twilight
+    var startsWithVoices = false
     private enum Tab: String { case cast = "Cast", crew = "Crew", voices = "Voice cast" }
     @State private var selection: Tab?
     @State private var characters: [AniCharacter]?
@@ -777,18 +851,16 @@ struct CastCreditsPage: View {
     @State private var creditsFailure: String?
     @State private var voiceFailure: String?
     @State private var cover: String?
-    private var selected: Tab { selection ?? (anime && characters?.isEmpty != true ? .voices : .cast) }
+    private var selected: Tab { selection ?? (startsWithVoices && anime && characters?.isEmpty != true ? .voices : .cast) }
 
     var body: some View {
         ExploreBrowsePage(title: anime ? "Cast and characters" : "Cast and crew", symbol: "person.2", subtitle: title, artwork: backdrop,
                           titleIdentifier: "cast-credits-title") {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 4) {
-                    if anime && characters?.isEmpty != true { segment(.voices) }
-                    segment(.cast)
-                    segment(.crew)
-                }.padding(4).background(Color.primary.opacity(0.06), in: Capsule())
-                creditContent
+                NativeSegmentedControl(segments: creditTabs, selection: Binding(
+                    get: { selected }, set: { selection = $0 }
+                ))
+                creditContent.transaction { $0.animation = nil }
             }.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 40)
         }
             .task(id: route) { await load() }
@@ -801,15 +873,11 @@ struct CastCreditsPage: View {
     private var backdrop: String? {
         savedBackdrop ?? cover ?? TitlePageCover.cached(route) ?? characters?.lazy.compactMap(\.image).first
     }
-    private func segment(_ tab: Tab) -> some View {
-        let on = selected == tab
-        return Button { selection = tab } label: {
-            Text(tab.rawValue).font(.app(size: 15, weight: .semibold)).foregroundStyle(on ? theme.ink : Color(themed: "#c5c0cf"))
-                .frame(maxWidth: .infinity).frame(height: 40)
-                .background { if on { Capsule().fill(theme.accent) } }
-        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    private var creditTabs: [NativeSegment<Tab>] {
+        var tabs: [Tab] = [.cast, .crew]
+        if anime && characters?.isEmpty != true { tabs.insert(.voices, at: 0) }
+        return tabs.map { NativeSegment(value: $0, title: $0.rawValue, id: "credits-" + $0.rawValue) }
     }
-
     @ViewBuilder private var creditContent: some View {
         if selected == .voices {
             if let voiceFailure {
@@ -872,7 +940,7 @@ struct CastCreditsPage: View {
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel("Voiced by " + actor.name)
                     }
-                }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+                }.padding(10).background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 18))
                     .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HomeStyle.outline(0.07)))
             }
         }
@@ -904,7 +972,7 @@ struct CastCreditsPage: View {
             }
             Spacer(minLength: 0)
             DiaryIcon(name: "chevron-right", size: 13).foregroundStyle(.secondary)
-        }.padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+        }.padding(12).background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HomeStyle.outline(0.07))).contentShape(Rectangle())
     }
     private func load() async {
@@ -941,41 +1009,57 @@ struct InListsPage: View {
     let route: CatalogRoute
     let title: String
     @Environment(DiaryStore.self) private var store
+    @State private var cardWidth: CGFloat = 170
     private enum Tab: String, CaseIterable { case popular = "Popular", recent = "Recent", yours = "Yours" }
     @State private var tab = Tab.popular
     @State private var lists: [CanvasList] = []
+    @State private var retry = 0
     @State private var loading = false
     @State private var failure: String?
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) { ForEach(Tab.allCases, id: \.self) { item in ShowFilterChip(label: item.rawValue, on: tab == item) { tab = item } } }
-                if loading && lists.isEmpty { DiaryLoadingPlaceholder(label: "Loading lists", layout: .list(rows: 4)) }
-                else if lists.isEmpty {
-                    Text(failure ?? (tab == .yours ? "None of your Trakt lists has this title." : "No public Trakt lists have this title yet."))
-                        .font(.subheadline).foregroundStyle(.secondary).padding(.top, 8)
+                NativeSegmentedControl(segments: Tab.allCases.map {
+                    NativeSegment(value: $0, title: $0.rawValue, id: "title-lists-" + $0.rawValue)
+                }, selection: $tab)
+                if tab == .yours && !store.traktSignedInOnPhone {
+                    ConnectTraktForLists()
+                } else if loading && lists.isEmpty {
+                    DiaryLoadingPlaceholder(label: "Loading lists", layout: .list(rows: 4))
+                } else if let failure {
+                    RetryNotice(message: failure) { retry += 1 }
+                } else if lists.isEmpty {
+                    Text(tab == .yours ? "Not in your Trakt lists" : "No public lists yet")
+                        .font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).padding(.top, 8)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     ForEach(lists) { list in
-                        NavigationLink(value: CanvasListRoute(id: list.id, name: list.name, user: list.user)) {
-                            GeometryReader { proxy in ListCollageCard(list: list, width: proxy.size.width) }.frame(height: 280)
-                        }.buttonStyle(.springPress)
+                        ListCollageLink(list: list, width: cardWidth)
                     }
+                }.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if width > 68 { cardWidth = (width - 12) / 2 }
                 }
             }.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 40)
         }.diaryScreenBackground().navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
             .toolbar { ShowPageTitle(title: "In lists", subtitle: title) }
-            .task(id: tab) { await load() }
+            .task(id: "\(tab.rawValue)-\(retry)-\(store.traktSignedInOnPhone)") { await load() }
     }
     private func load() async {
         loading = true; failure = nil; lists = []
-        defer { loading = false }
+        defer { if !Task.isCancelled { loading = false } }
         do {
+            let found: [CanvasList]
             switch tab {
-            case .popular: lists = try await TitleListsCache.load(store: store, route: route, sort: "popular")
-            case .recent: lists = try await TitleListsCache.load(store: store, route: route, sort: "updated")
-            case .yours: lists = try await TraktTitleReads.yourLists(store: store, route: route)
+            case .popular: found = try await TitleListsCache.load(store: store, route: route, sort: "popular")
+            case .recent: found = try await TitleListsCache.load(store: store, route: route, sort: "updated")
+            case .yours:
+                guard store.traktSignedInOnPhone else { return }
+                let result = try await TraktTitleReads.yourLists(store: store, route: route)
+                guard !Task.isCancelled else { return }
+                found = result.lists
+                if result.incomplete { failure = "Some lists couldn’t be checked." }
             }
+            if !Task.isCancelled { lists = found }
         } catch { if !Task.isCancelled { failure = FriendlyError.message(error) } }
     }
 }
@@ -1048,7 +1132,7 @@ struct TMDbCollectionPage: View {
             Artwork(path: item.artwork, title: item.name, initialsOnly: false).aspectRatio(2 / 3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
-            Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 9)
+            Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, 9)
             Text(item.year.map(String.init) ?? "Movie").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).padding(.top, 4)
         }
     }
@@ -1066,6 +1150,7 @@ struct TMDbCollectionPage: View {
 struct CompaniesPage: View {
     let route: CatalogRoute
     let title: String
+    let animated: Bool
     @Environment(DiaryStore.self) private var store
     private enum Filter: String, CaseIterable { case all = "All", studios = "Studios", networks = "Networks" }
     @State private var filter = Filter.all
@@ -1082,7 +1167,7 @@ struct CompaniesPage: View {
                 }
                 LazyVStack(spacing: 10) {
                     ForEach(companies, id: \.key) { company in
-                        NavigationLink(value: CompanyRoutes.explore(company, kind: route.kind)) {
+                        NavigationLink(value: CompanyRoutes.explore(company, kind: route.kind, animated: animated)) {
                             HStack(spacing: 14) {
                                 CompanyLogo(company: company).frame(width: 108, height: 66)
                                 VStack(alignment: .leading, spacing: 3) {
@@ -1091,7 +1176,7 @@ struct CompaniesPage: View {
                                 }
                                 Spacer(minLength: 0)
                                 DiaryIcon(name: "chevron-right", size: 13).foregroundStyle(.secondary)
-                            }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+                            }.padding(10).background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 18))
                                 .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HomeStyle.outline(0.07))).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("companies-page-\(company.key)")
                     }
@@ -1101,10 +1186,6 @@ struct CompaniesPage: View {
         }.diaryScreenBackground().navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
             .toolbar { ShowPageTitle(title: "Companies", subtitle: title) }
             .task(id: route) { await load() }
-    }
-    private var animated: Bool {
-        guard let saved = store.activeTitles.first(where: { $0.tmdbId == route.id && $0.isSeries == (route.kind == .tv) }) else { return false }
-        return saved.genres.contains("Animation") || saved.category.hasPrefix("anime")
     }
     private func load() async {
         failure = nil

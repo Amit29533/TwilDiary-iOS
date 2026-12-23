@@ -21,23 +21,17 @@ struct TrashView: View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 16) {
 
-                // Design (boards 11 and 14): a 44 pt tile, "Removed titles", and the count or Empty on the right.
+                if !archived.isEmpty {
                 HStack(spacing: 14) {
                     SettingsTile(symbol: "trash", size: 44)
                     Text("Removed titles").font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                     Spacer(minLength: 0)
-                    if archived.isEmpty {
-                        Text("Empty").font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.secondary)
-                            .padding(.horizontal, 12).frame(height: 25).pillSurface(border: nil)
-                            .overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
-                    } else {
                         Menu {
                             Button("Empty Trash", systemImage: "trash", role: .destructive) { confirmEmpty = true }.disabled(store.writesBlocked)
                         } label: {
                             Text(archived.count.counted("title", "titles")).font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.chipText)
                                 .padding(.horizontal, 12).frame(height: 24).background(HomeStyle.chip, in: Capsule())
                         }.accessibilityLabel("Empty Trash").accessibilityIdentifier("empty-trash")
-                    }
                 }.padding(17).frame(maxWidth: .infinity, alignment: .leading).modifier(SettingsCard())
                 CategoryPicker(selection: $category, pills: true).padding(.horizontal, -14)
                 HStack(spacing: 8) {
@@ -47,7 +41,7 @@ struct TrashView: View {
                     }.font(.app(size: 18, weight: .bold))
                     Spacer(minLength: 0)
                     if selecting {
-                        Button(allSelected ? "Select none" : "Select all") { toggleAll() }.buttonStyle(SettingsPillButtonStyle(outlined: true)).disabled(shown.isEmpty)
+                        CollectionBatchPicker(titles: shown, selected: $selected).buttonStyle(SettingsPillButtonStyle(outlined: true)).disabled(shown.isEmpty)
                     } else {
                         Menu {
                             Picker("Trash order", selection: $sort) {
@@ -64,6 +58,7 @@ struct TrashView: View {
                     }
                 }
                 CollectionLayout(grid: grid) { ForEach(shown) { title in trashCard(title) } }
+                }
                 if shown.isEmpty {
                     DiaryEmptyState(title: archived.isEmpty ? "Trash is clear" : "No removed titles in this category", description: archived.isEmpty ? "Removed titles and their history will appear here." : "Choose another category to see your removed titles.")
                         .padding(.top, 16)
@@ -97,12 +92,13 @@ struct TrashView: View {
             }
             .animation(.smooth(duration: 0.25), value: selecting)
             .toolbar {
+                if !archived.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    // Design: "Select" (dimmed when empty), "Done" in the accent pill while selecting.
                     Button(selecting ? "Done" : "Select") { selecting.toggle(); selected = [] }
                         .font(.app(size: 15, weight: selecting ? .bold : .semibold))
                         .foregroundStyle(selecting ? HomeStyle.chipText : archived.isEmpty ? Color(themed: "#7a7a88") : HomeStyle.primary)
                         .disabled(archived.isEmpty).accessibilityIdentifier("trash-select")
+                }
                 }
             }
             .refreshable { await store.refresh(); await store.loadPublicRatings(archived, source: ratingSource) }
@@ -118,12 +114,6 @@ struct TrashView: View {
     private var archived: [MediaTitle] {
         // No server: the phone's own Trash.
         store.phoneOnly ? PhoneTrash.shared.titles : store.workspace.titles.filter { $0.deletedAt != nil }
-    }
-    /// Every title that can be picked at once (up to the limit) is picked.
-    private var allSelected: Bool { selected.count == min(shown.count, CollectionRequest.limit) }
-    private func toggleAll() {
-        let ids: Set<String> = allSelected ? [] : Set(shown.prefix(CollectionRequest.limit).map(\.id))
-        selected = ids
     }
     private var shown: [MediaTitle] {
         var query = LibraryQuery()

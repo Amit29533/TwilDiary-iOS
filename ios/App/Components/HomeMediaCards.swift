@@ -55,18 +55,16 @@ struct WatchActivityCard: View {
                 .frame(height: 120).clipped()
                 .overlay(alignment: model.isUpcoming ? .topLeading : .topTrailing) { ActivityStatusBadge(model: model).padding(8) }
             VStack(alignment: .leading, spacing: 6) {
-                Text(model.name).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                Text(model.name).font(.subheadline.weight(.semibold)).shelfNameLines()
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     episode.lineLimit(1).fixedSize(horizontal: true, vertical: true)
-                    date.font(.caption2).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    date.font(.app(size: 13)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .frame(maxWidth: .infinity, alignment: .trailing).multilineTextAlignment(.trailing)
                 }
-            }.padding(12).frame(maxWidth: .infinity, alignment: .topLeading)
+            }.padding(.horizontal, 12).padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .topLeading)
         }.foregroundStyle(Color(themed: "#f3f0f7"))
-            .background(Color(themed: "#111115"), in: RoundedRectangle(cornerRadius: 14))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(HomeStyle.outline(0.12)))
-            .multilineTextAlignment(.leading).contentShape(RoundedRectangle(cornerRadius: 14))
+            .mediaSurface()
+        .multilineTextAlignment(.leading).contentShape(RoundedRectangle(cornerRadius: 14))
             .accessibilityElement(children: .ignore).accessibilityLabel(model.accessibilityLabel)
     }
     private var episode: some View { Text(model.episode).font(.footnote).foregroundStyle(.secondary) }
@@ -108,7 +106,7 @@ struct HomeEpisodeCard: View {
                         .containerRelativeFrame(.horizontal) { width, _ in min(120, width * 0.3) }
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     VStack(alignment: .leading, spacing: 5) {
-                        title.lineLimit(2)
+                        title.lineLimit(1).fixedSize(horizontal: false, vertical: true)
                         episode
                         if typeSize.isAccessibilitySize { dateColumn }
                     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -146,9 +144,7 @@ private struct EpisodeRowSurface: ViewModifier {
         if ThemeStore.current.native {
             content.overlay(alignment: .bottom) { Rectangle().fill(Color(uiColor: .separator)).frame(height: 1 / 3).padding(.leading, 6) }
         } else {
-            content.background(Color(themed: "#111115"), in: RoundedRectangle(cornerRadius: 12))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(HomeStyle.outline(0.12)))
+            content.mediaSurface()
         }
     }
 }

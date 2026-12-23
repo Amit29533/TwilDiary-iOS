@@ -18,6 +18,8 @@ import TwilDiaryCore
     private(set) var shuffled = false
     private(set) var repeatMode = Repeat.off
     @ObservationIgnored private var engine: AetherEngine?
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var revision = UUID()
     @ObservationIgnored private var watchers: Set<AnyCancellable> = []
     /// The queue before shuffling (shuffle off puts it back).
     @ObservationIgnored private var original: [JellyfinClient.Item] = []
@@ -35,11 +37,11 @@ import TwilDiaryCore
         shuffled = false; original = []
         queue = tracks
         index = min(max(0, start), max(0, tracks.count - 1))
-        Task { await load() }
+        scheduleLoad()
     }
     func toggle() {
         guard let engine else { return }
-        if let parked, current != nil { Task { await load(from: parked) }; return }
+        if let parked, current != nil { scheduleLoad(from: parked); return }
         if playing { engine.pause() } else { engine.play() }
     }
     func pause() { if playing { engine?.pause() } }
@@ -56,13 +58,13 @@ import TwilDiaryCore
         if index + 1 < queue.count { index += 1 }
         else if repeatMode == .all, !queue.isEmpty { index = 0 }
         else { return }
-        Task { await load() }
+        scheduleLoad()
     }
     /// A song in Up Next, played now.
     func jump(to position: Int) {
         guard queue.indices.contains(position) else { return }
         index = position
-        Task { await load() }
+        scheduleLoad()
     }
     /// Shuffle: the rest of the queue in a random order after this song; off: back as it was.
     func toggleShuffle() {
@@ -84,7 +86,7 @@ import TwilDiaryCore
     }
     /// At a song's end: again (repeat one), else the next (from the top with repeat all).
     private func finished() {
-        if repeatMode == .one { Task { await load() } } else { next() }
+        if repeatMode == .one { scheduleLoad() } else { next() }
     }
     private func updateCommands() {
         let hasNext = index + 1 < queue.count || repeatMode == .all
@@ -104,21 +106,42 @@ import TwilDiaryCore
     func previous() {
         if time > 3 || index == 0 { Task { await seek(0) }; return }
         index -= 1
-        Task { await load() }
+        scheduleLoad()
     }
     func seek(_ seconds: Double) async {
         if parked != nil { parked = seconds; time = seconds; return }
         _ = await engine?.seek(to: seconds)
     }
     func stop() {
+        revision = UUID()
+        loading?.cancel()
+        watchers.removeAll()
         if let reported { report("stop", reported) }
         reported = nil
         engine?.stop()
         parked = nil; failures = 0
+        engine = nil
         queue = []; index = 0; state = .idle; time = 0; duration = 0
     }
 
-    private func load(from place: Double = 0) async {
+    private func scheduleLoad(from place: Double = 0) {
+        let previous = loading, run = UUID()
+        revision = run
+        previous?.cancel()
+        if let reported { report("stop", reported) }
+        reported = nil
+        engine?.stop()
+        time = 0; duration = 0
+        loading = Task { [weak self] in
+            // Even if the decoder ignores cancellation, only one load may own it at once.
+            await previous?.value
+            guard let self, !Task.isCancelled, self.revision == run else { return }
+            await self.load(run, from: place)
+            if self.revision == run { self.loading = nil }
+        }
+    }
+
+    private func load(_ run: UUID, from place: Double = 0) async {
         guard let client = JellySpace.client, let track = current, let url = client.audioURL(track.Id) else { return }
         parked = nil
         if engine == nil { start() }
@@ -126,33 +149,33 @@ import TwilDiaryCore
         engine.ownsAudioNowPlaying = true
         engine.setNowPlayingInfo(nowPlaying(track, artwork: nil))
         updateCommands()
-        if let reported { report("stop", reported) }
-        reported = nil
-        time = 0; duration = 0
         do {
             if place > 1 { try await engine.load(url: url, startPosition: place) } else { try await engine.load(url: url) }
             // Another song was picked (or a video took over) while this one opened.
-            guard current?.Id == track.Id, parked == nil else { return }
+            guard !Task.isCancelled, revision == run, current?.Id == track.Id, parked == nil else { return }
             engine.play()
             failures = 0
             reported = track.Id
             report("start", track.Id)
         } catch {
-            guard current?.Id == track.Id, parked == nil else { return }
+            guard !Task.isCancelled, revision == run, current?.Id == track.Id, parked == nil else { return }
             // A song that won't play (its file gone, say): on to the next, rather than silence. Three in
             // a row is the server, not the songs: it stops there.
             failures += 1
             if failures < 3, index + 1 < queue.count {
                 index += 1
-                await load()
+                await load(run)
                 return
             }
             failures = 0
             state = .idle
             return
         }
-        if let art = JellyMusic.artwork(track, base: client.base), let image = await JellyfinPosterCache.shared.image(art), current?.Id == track.Id {
-            engine.setNowPlayingInfo(nowPlaying(track, artwork: image))
+        if let art = JellyMusic.artwork(track, base: client.base) {
+            Task { [weak self] in
+                guard let image = await JellyfinPosterCache.shared.image(art), let self, self.revision == run, self.current?.Id == track.Id, self.parked == nil else { return }
+                self.engine?.setNowPlayingInfo(self.nowPlaying(track, artwork: image))
+            }
         }
     }
     private func start() {
@@ -163,7 +186,7 @@ import TwilDiaryCore
                 guard let self else { return }
                 let was = self.state
                 self.state = value
-                if value == .ended { self.finished() }
+                if value == .ended, self.reported != nil { self.finished() }
                 else if let id = self.reported, (value == .paused && was == .playing) || (value == .playing && was == .paused) {
                     self.report("progress", id)
                 }
@@ -311,7 +334,7 @@ struct JellyNowPlaying: View {
                     lyricsLoading = false
                 }
                 VStack(spacing: 4) {
-                    Text(track.Name ?? "Song").font(.app(size: 21, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(2).multilineTextAlignment(.center)
+                    Text(track.Name ?? "Song").font(.app(size: 21, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1).multilineTextAlignment(.center)
                     Text([JellyMusic.artist(track), track.Album].compactMap { $0 }.joined(separator: " · "))
                         .font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                 }

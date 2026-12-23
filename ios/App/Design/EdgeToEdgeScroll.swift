@@ -8,13 +8,15 @@ struct FeatheredHeaderBackdrop: View {
     let height: CGFloat
     /// Pages whose title or switcher lives in the bar keep it frosted from the start.
     var always = false
+    @Environment(\.colorScheme) private var scheme
     // `height` is the page's top inset: the status bar, plus the navigation bar on pushed pages.
     // Covering all of it (and feathering a little below) keeps scrolled text from showing through
     // under the compact title and the toolbar buttons.
     var body: some View {
-        Rectangle().fill(.ultraThinMaterial).overlay(.black.opacity(0.35))
+        // Black here in Light made the bar mid-grey, its black title hard to read.
+        Rectangle().fill(.regularMaterial).overlay(scheme == .dark ? Color.black.opacity(0.48) : Color.white.opacity(0.48))
             .mask(LinearGradient(stops: [.init(color: .white, location: 0),
-                .init(color: .white, location: 0.78), .init(color: .clear, location: 1)],
+                .init(color: .white, location: height / (height + 14)), .init(color: .clear, location: 1)],
                 startPoint: .top, endPoint: .bottom))
             .opacity(always ? 1 : Double(state.progress)).frame(height: height + 14)
             .allowsHitTesting(false).accessibilityHidden(true)
@@ -26,6 +28,8 @@ struct FeatheredHeaderBackdrop: View {
 struct EdgeToEdgeScroll<Content: View>: View {
     /// Keep the top bar frosted even at the top (for pages with a title or switcher in the bar).
     var frosted = false
+    /// Dense filters and lists must not show through the title or system clock.
+    var opaqueHeader = false
     /// A decorative image may start behind the system bars at the top of the scroll view.
     var artworkUnderBar = false
     /// Set once the page has scrolled past its first `scrolledPast.distance` points (Canvas puts
@@ -52,12 +56,50 @@ struct EdgeToEdgeScroll<Content: View>: View {
                 .onScrollGeometryChange(for: Bool.self, of: { value in
                     value.contentOffset.y + top > pastDistance
                 }) { _, past in if let scrolledPast, scrolledPast.value.wrappedValue != past { scrolledPast.value.wrappedValue = past } }
+                .overlay { FloatingTabShade() }
                 .overlay(alignment: .top) {
                     if geometry.safeAreaInsets.top > 0 {
-                        FeatheredHeaderBackdrop(state: header, height: geometry.safeAreaInsets.top, always: frosted)
-                            .offset(y: -geometry.safeAreaInsets.top)
+                        if opaqueHeader {
+                            ThemeStore.current.canvas
+                                .frame(height: geometry.safeAreaInsets.top)
+                                .offset(y: -geometry.safeAreaInsets.top)
+                                .allowsHitTesting(false).accessibilityHidden(true)
+                        } else {
+                            FeatheredHeaderBackdrop(state: header, height: geometry.safeAreaInsets.top, always: frosted)
+                                .offset(y: -geometry.safeAreaInsets.top)
+                        }
                     }
                 }
         }.toolbarBackground(.hidden, for: .navigationBar)
+    }
+}
+
+/// Dim scrolled content beneath the floating tabs without intercepting taps.
+/// A keyboard or a page without tabs has a different bottom inset.
+struct FloatingTabShade: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        GeometryReader { geometry in
+            let inset = geometry.safeAreaInsets.bottom
+            if scheme == .dark, ThemeStore.current.native, inset > 48, inset < 160 {
+                LinearGradient(stops: [.init(color: .clear, location: 0),
+                                       .init(color: .black.opacity(0.88), location: 0.34),
+                                       .init(color: .black.opacity(0.96), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: inset + 20)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .offset(y: inset)
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+extension View {
+    func filterFooter(_ color: Color) -> some View {
+        background(color.ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) {
+                LinearGradient(colors: [color.opacity(0), color], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 18).offset(y: -18).allowsHitTesting(false).accessibilityHidden(true)
+            }
     }
 }

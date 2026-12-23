@@ -18,15 +18,12 @@ import ObjectiveC
     /// The title's details, cast and related titles answering 0.7 s late, as a phone's network does:
     /// they arrive around Back and after it.
     func testWithZoomSlowMetadata() { probe(zoom: true, slow: true) }
-    /// Back, then the other title tapped 0.15 s later, as in the owner's videos. With UIKit's zoom the
-    /// tap waited for the pop's end (0.86 s; the title opened about 1.2 s after Back); with the card
-    /// (CardTransition) the pop is immediate. ("--ui-no-zoom" no longer changes anything.)
+    /// Repeat the same rapid retap on the native zoom cover and the plain stack.
     func testTapDuringZoomBack() { tapDuringBack(zoom: true) }
     /// Pictures of a title opening as a card and closing into its poster, a few moments apart (for
     /// looking at: the card growing out of the right poster and shrinking back into it).
     func testCardFrames() { cardFrames(animationsOff: false) }
-    /// The same with UIKit's animations off while the page appears, as on the owner's iPhone (the
-    /// card jumped to full size there).
+    /// Keep the full-screen presentation but omit the zoom for comparison.
     func testCardFramesAnimationsOff() { cardFrames(animationsOff: true) }
     private func cardFrames(animationsOff: Bool) {
         executionTimeAllowance = 200

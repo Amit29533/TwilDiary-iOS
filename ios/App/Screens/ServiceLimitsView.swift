@@ -195,11 +195,11 @@ struct ServiceLimitsView: View {
                 } else {
                     Text("\(usage.count.formatted()) \(usage.count == 1 ? "request" : "requests") from TwilDiary today")
                         .font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).monospacedDigit()
-                    Text("Simkl’s count for your account shows after TwilDiary’s next request.")
+                    Text("Account total appears after the next request.")
                         .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if reached {
-                    Text("Simkl’s daily limit is reached. Sending resumes at \(time).")
+                    Text("Daily limit reached. Sending resumes at \(time).")
                         .font(.app(size: 14, weight: .semibold)).foregroundStyle(Color(themed: "#f5c26b")).fixedSize(horizontal: false, vertical: true)
                 }
                 if waiting > 0 {
@@ -214,20 +214,20 @@ struct ServiceLimitsView: View {
         case .trakt: "Trakt has no daily request cap."
         case .mdblist: "MDBList didn't report today's count."
         case .wetrakr: "Shows after the next WeTrakr read."
-        case .simkl: "Simkl doesn’t report today’s count. If the limit is reached, TwilDiary waits until it resets."
+        case .simkl: "Daily count unavailable. Sending pauses at the limit until reset."
         }
     }
     private var dailyNote: String {
         switch tracker {
-        case .trakt: "Trakt allows 1,000 reads every 5 minutes and one change a second; TwilDiary waits when Trakt asks it to."
-        case .mdblist: "Free accounts get 1,000 requests a day. Supporter tiers raise it to 10,000, 25,000, 100,000 or 250,000."
-        case .wetrakr: "WeTrakr is still testing daily quotas: going over keeps working for now."
-        case .simkl: "Free accounts get 500 requests a day, PRO 1,000 and VIP 10,000. The allowance belongs to your Simkl account, so every app you connect draws on the same pool. Simkl takes one change a second; TwilDiary keeps its look-ups on this iPhone to stay within it."
+        case .trakt: "Trakt allows 1,000 reads per 5 minutes and one change per second. TwilDiary waits when asked."
+        case .mdblist: "Daily requests — Free 1,000 · Supporter 10k, 25k, 100k or 250k."
+        case .wetrakr: "WeTrakr’s daily limits are advisory for now."
+        case .simkl: "Daily requests across all apps — Free 500 · PRO 1,000 · VIP 10,000. One change per second."
         }
     }
     private var planNote: String {
         switch tracker {
-        case .trakt: "Trakt sets these per account; VIP raises them. Lists, watchlist, favourites and notes show what you use."
+        case .trakt: "Trakt limits apply per account. VIP raises them."
         case .mdblist: "MDBList's plan."
         case .wetrakr: "From WeTrakr's plan usage. VIP raises the caps."
         case .simkl: "Simkl’s plan. Rewatches need PRO or VIP."

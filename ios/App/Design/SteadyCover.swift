@@ -1,0 +1,130 @@
+import SwiftUI
+import UIKit
+
+/// A full-screen cover whose content is made once and stays until it closes.
+///
+/// `fullScreenCover` from a page in the app's tabs keeps its controller but makes what's in it again when
+/// the screen turns, or when a menu opens in it (iOS 26). For JellySpace's player that meant a black
+/// screen and the video from the start, with the menu gone. UIKit presents this one, so nothing makes
+/// it again. The same slide up, `dismiss` and `onDismiss` as the system's. `still`: no slide either way
+/// and the page stays in sight under it, for one that comes and goes by itself (the photo viewer).
+extension View {
+    func steadyCover<Item: Identifiable, Cover: View>(item: Binding<Item?>, still: Bool = false, onDismiss: @escaping () -> Void = {},
+                                                      @ViewBuilder content: @escaping (Item) -> Cover) -> some View {
+        modifier(SteadyCover(item: item, still: still, onDismiss: onDismiss, cover: content))
+    }
+    func steadyCover<Cover: View>(isPresented: Binding<Bool>, still: Bool = false, @ViewBuilder content: @escaping () -> Cover) -> some View {
+        steadyCover(item: Binding<SteadyCoverShown?>(get: { isPresented.wrappedValue ? SteadyCoverShown() : nil },
+                                                     set: { if $0 == nil { isPresented.wrappedValue = false } }), still: still) { _ in content() }
+    }
+}
+private struct SteadyCoverShown: Identifiable { let id = 0 }
+
+private struct SteadyCover<Item: Identifiable, Cover: View>: ViewModifier {
+    @Binding var item: Item?
+    let still: Bool
+    let onDismiss: () -> Void
+    let cover: (Item) -> Cover
+    // What a page gets from the app around it, handed on: UIKit doesn't.
+    @Environment(DiaryStore.self) private var store
+    @Environment(AppRouter.self) private var router
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var stage = SteadyCoverStage()
+
+    func body(content: Content) -> some View {
+        content.onChange(of: item?.id, initial: true) { _, _ in
+            guard let item else { stage.close(); return }
+            stage.open(AnyView(SteadyCoverScene { cover(item) }
+                .environment(store).environment(router).environment(\.locale, locale).dynamicTypeSize(textSize)
+                .tint(ThemeStore.accent).buttonBorderShape(.capsule)),
+                still: still, closing: { self.item = nil }, closed: onDismiss)
+        }
+    }
+}
+
+/// The app's coming and going, which a controller presented by UIKit isn't told as `scenePhase`.
+private struct SteadyCoverScene<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var phase = ScenePhase.active
+    var body: some View {
+        let center = NotificationCenter.default
+        content().environment(\.scenePhase, phase)
+            .onReceive(center.publisher(for: UIScene.didActivateNotification)) { _ in phase = .active }
+            .onReceive(center.publisher(for: UIScene.willDeactivateNotification)) { _ in phase = .inactive }
+            .onReceive(center.publisher(for: UIScene.didEnterBackgroundNotification)) { _ in phase = .background }
+            .onReceive(center.publisher(for: UIScene.willEnterForegroundNotification)) { _ in phase = .inactive }
+    }
+}
+
+@MainActor private final class SteadyCoverStage {
+    private weak var shown: SteadyCoverController?
+    private var waiting: Task<Void, Never>?
+
+    func open(_ content: AnyView, still: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
+        waiting?.cancel()
+        let next = SteadyCoverController(rootView: content)
+        next.still = still
+        next.modalPresentationStyle = still ? .overFullScreen : .fullScreen
+        next.modalPresentationCapturesStatusBarAppearance = true
+        next.view.backgroundColor = still ? .clear : .black
+        next.closing = closing
+        next.closed = closed
+        // Another one in its place: the first closes without a word to the page.
+        if let shown { shown.closing = {}; shown.closed = {}; shown.dismiss(animated: false) }
+        shown = next
+        // Just after SwiftUI's own update, not inside it; or, chosen in a menu or sheet that's still
+        // closing, once that has gone (UIKit presents nothing over it).
+        waiting = Task { [weak self] in
+            for _ in 0..<120 {
+                guard !Task.isCancelled, let self, self.shown === next else { return }
+                if Self.present(next) { return }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            next.closing(); next.closed()
+        }
+    }
+    /// The page let go of it (closed from inside, it's on its way already).
+    func close() {
+        waiting?.cancel()
+        guard let shown, shown.presentingViewController != nil, !shown.isBeingDismissed else { return }
+        shown.dismiss(animated: true)
+    }
+    private static func present(_ next: SteadyCoverController) -> Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.windows.first(where: \.isKeyWindow)
+        guard var top = window?.rootViewController else { return false }
+        while let over = top.presentedViewController {
+            // An open menu is a controller too, and takes what's over it along as it closes.
+            guard !over.isBeingDismissed, !String(describing: type(of: over)).contains("ContextMenu") else { return false }
+            top = over
+        }
+        guard !top.isBeingPresented else { return false }
+        top.present(next, animated: !next.still)
+        return true
+    }
+}
+
+private final class SteadyCoverController: UIHostingController<AnyView> {
+    var still = false
+    var closing: () -> Void = {}
+    var closed: () -> Void = {}
+    /// Going for good, and not only out of sight under something it opened.
+    private var leaving: Bool { isBeingDismissed || presentingViewController == nil }
+
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        // Its own closing, not that of something it opened. The pages under it are all upright.
+        if presentedViewController == nil { OrientationLock.leaving() }
+        super.dismiss(animated: flag && !(still && presentedViewController == nil), completion: completion)
+    }
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if leaving { OrientationLock.leaving(); closing(); closing = {} }
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard leaving else { return }
+        closing(); closing = {}
+        closed(); closed = {}
+    }
+}

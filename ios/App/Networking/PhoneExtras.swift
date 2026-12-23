@@ -14,6 +14,12 @@ import TwilDiaryCore
 @MainActor @Observable final class PhoneExtras {
     static let shared = PhoneExtras()
 
+    struct History: Codable, Equatable, Sendable {
+        let episodes: [Episode]
+        let events: [WatchEvent]
+        let locations: [FileLocation]
+    }
+
     struct Entry: Codable, Equatable, Sendable {
         var tags: [String]?
         var queued: Bool?
@@ -24,6 +30,7 @@ import TwilDiaryCore
         var at: Date?
         /// Keeps a permanently deleted title out of the Library even if a tracker still has it.
         var purged: Bool?
+        var archivedHistory: History?
         var isEmpty: Bool { (tags ?? []).isEmpty && queued != true && (notes ?? "").isEmpty && status == nil && favorite == nil }
     }
     /// What a backup carries for the phone: these, favourite people, the phone's Trash and the app's
@@ -48,6 +55,13 @@ import TwilDiaryCore
         var favourites: [Favourite]
         var trash: [MediaTitle]
         var changed: [String: Date]
+        var parents: [String]?
+        var priorLists: PriorLists?
+    }
+    struct PriorLists: Codable, Sendable {
+        var locations: [FileLocation]
+        var favourites: [Favourite]
+        var trash: [MediaTitle]
     }
     static let driveName = "twildiary_phone_v1.json"
     enum Part: String { case locations, favourites, trash }
@@ -88,6 +102,32 @@ import TwilDiaryCore
 
     func isPurged(_ title: MediaTitle) -> Bool { entries[Self.key(title)]?.purged == true }
 
+    func archive(_ title: MediaTitle, scope: Workspace) throws {
+        let snapshot = try scope.validatingIdentities()
+        guard snapshot.titles.first?.id == title.id else { throw APIError.message("Reload this title before moving it to Trash.") }
+        var next = entries
+        let key = Self.key(title)
+        var entry = next[key] ?? Entry()
+        entry.archivedHistory = History(episodes: snapshot.episodes, events: snapshot.activeEvents, locations: snapshot.locations)
+        entry.at = .now
+        next[key] = entry
+        try persist(next, changed: changed)
+    }
+
+    func finishRestore(_ title: MediaTitle) throws {
+        let key = Self.key(title)
+        guard var entry = entries[key], let history = entry.archivedHistory else { return }
+        var next = entries
+        entry.archivedHistory = nil
+        entry.at = .now
+        next[key] = entry
+        var ids = Set(locations.map(\.id))
+        let restored = locations + history.locations.filter { ids.insert($0.id).inserted }
+        var parts = changed
+        if restored != locations { parts[Part.locations.rawValue] = .now }
+        try persist(next, changed: parts, folders: restored)
+    }
+
     /// Replace any local diary fields with a marker before removing the restorable Trash row.
     func recordPurge(_ titles: [MediaTitle]) throws {
         let now = Date.now
@@ -95,7 +135,10 @@ import TwilDiaryCore
         for title in titles { updated[Self.key(title)] = Entry(at: now, purged: true) }
         var updatedParts = changed
         updatedParts[Part.trash.rawValue] = now
-        try persist(updated, changed: updatedParts)
+        let removed = Set(titles.flatMap { [$0.id, Self.key($0)] })
+        let folders = locations.filter { !removed.contains($0.titleId) }
+        if folders != locations { updatedParts[Part.locations.rawValue] = now }
+        try persist(updated, changed: updatedParts, folders: folders)
     }
 
     /// An explicit Add is allowed to bring a permanently deleted title back.
@@ -107,8 +150,10 @@ import TwilDiaryCore
         try persist(updated, changed: changed)
     }
 
-    private func persist(_ updated: [String: Entry], changed parts: [String: Date]) throws {
+    private func persist(_ updated: [String: Entry], changed parts: [String: Date], folders: [FileLocation]? = nil) throws {
+        let locations = folders ?? self.locations
         try BackgroundFiles.saveImmediately(Saved(entries: updated, locations: locations, changed: parts), to: Self.file)
+        self.locations = locations
         entries = updated
         changed = parts
         scheduleSync()
@@ -116,7 +161,7 @@ import TwilDiaryCore
 
     /// Saves an edit's extras: "tags", "queued", "notes", "status" (nil: the service keeps it now)
     /// and "favorite". Only the keys given change.
-    func update(_ title: MediaTitle, _ values: [String: Any]) {
+    func update(_ title: MediaTitle, _ values: [String: Any]) throws {
         let key = Self.key(title)
         var entry = entries[key] ?? Entry()
         guard entry.purged != true else { return }
@@ -129,8 +174,9 @@ import TwilDiaryCore
         if values.keys.contains("status") { entry.status = values["status"] as? String }
         if let favourite = values["favorite"] as? Bool { entry.favorite = favourite }
         entry.at = .now
-        entries[key] = entry
-        save()
+        var next = entries
+        next[key] = entry
+        try persist(next, changed: changed)
     }
     /// The folders a Jellyfin "Sync now" found replace the previous ones.
     func setJellyfin(_ found: [FileLocation]) {
@@ -149,7 +195,7 @@ import TwilDiaryCore
     }
     /// A backup's phone extras come back, merging (what's on the phone now wins). An older backup
     /// (or your server's) carries them on its titles instead: tags, Queue, long notes and statuses.
-    func restore(_ backup: Backup?, archive: DiaryExport) {
+    func restore(_ backup: Backup?, archive: DiaryExport) throws {
         var merged = entries
         for (key, entry) in backup?.entries ?? [:] where merged[key] == nil { merged[key] = entry }
         var keyForID: [String: String] = [:]
@@ -164,7 +210,6 @@ import TwilDiaryCore
             if ["completed", "paused", "on_hold"].contains(title.status) || (!title.isSeries && title.status == "dropped") { entry.status = title.status }
             if !entry.isEmpty { entry.at = .now; merged[key] = entry }
         }
-        entries = merged
         // Each location once by its id: a backup carries the phone's copy and the archive's, with the same
         // id, and both were added (a diary with two of one location breaks its own integrity rule). The
         // phone's copy wins: it's already filed under the phone's key for its title. A duplicate an
@@ -172,8 +217,9 @@ import TwilDiaryCore
         let fromArchive = archive.locations.compactMap { location in keyForID[location.titleId].map { location.moved(to: $0) } }
         var seen = Set<String>()
         let unique = (locations + (backup?.locations ?? []) + fromArchive).filter { seen.insert($0.id).inserted }
-        if unique.count != locations.count || unique.map(\.id) != locations.map(\.id) { locations = unique; changed[Part.locations.rawValue] = .now }
-        save()
+        var parts = changed
+        if unique != locations { parts[Part.locations.rawValue] = .now }
+        try persist(merged, changed: parts, folders: unique)
         if let favourites = backup?.favourites { FavouritesStore.shared.merge(favourites) }
         if let trash = backup?.trash { PhoneTrash.shared.merge(trash) }
         SettingsBackup.restore(backup?.settings)
@@ -220,6 +266,57 @@ extension PhoneExtras {
     var driveCopy: DriveCopy {
         DriveCopy(entries: entries, locations: locations, favourites: FavouritesStore.shared.items, trash: PhoneTrash.shared.titles, changed: changed)
     }
+    /// On a rejected conditional write, keep additions from both writers and respect
+    /// deletions relative to the version they originally read.
+    nonisolated static func reconcile<Row: Identifiable & Equatable>(_ prior: [Row], local: [Row], remote: [Row]) -> [Row] {
+        let original = Set(prior.map(\.id))
+        let incoming = Set(remote.map(\.id))
+        var kept = local.filter { !original.contains($0.id) || incoming.contains($0.id) }
+        var known = Set(kept.map(\.id))
+        kept += remote.filter { !original.contains($0.id) && known.insert($0.id).inserted }
+        return kept
+    }
+
+    /// Coalesce sibling uploads before applying the result to this phone. Applying them
+    /// one at a time can let the phone's timestamp hide one of the two branches.
+    static func combinedVersions(_ copies: [DriveCopy], now: Date) -> DriveCopy? {
+        guard var joined = copies.first else { return nil }
+        for remote in copies.dropFirst() {
+            for (key, entry) in remote.entries where joined.entries[key] == nil || (entry.at ?? .distantPast) > (joined.entries[key]?.at ?? .distantPast) {
+                joined.entries[key] = entry
+            }
+            let prior = remote.priorLists
+            joined.locations = reconcile(prior?.locations ?? [], local: joined.locations, remote: remote.locations)
+            joined.favourites = reconcile(prior?.favourites ?? [], local: joined.favourites, remote: remote.favourites)
+            joined.trash = reconcile(prior?.trash ?? [], local: joined.trash, remote: remote.trash)
+            for name in ["favourites", "trash", "locations"] {
+                let newest = max(joined.changed[name] ?? .distantPast, remote.changed[name] ?? .distantPast)
+                joined.changed[name] = max(now, newest.addingTimeInterval(0.001))
+            }
+        }
+        return joined
+    }
+
+    func mergeListEdits(since base: DriveCopy, remote: DriveCopy) {
+        func advance(_ part: Part) {
+            changed[part.rawValue] = max(Date.now, (remote.changed[part.rawValue] ?? .distantPast).addingTimeInterval(0.001))
+        }
+        let mine = driveCopy
+        if mine.favourites != base.favourites, remote.favourites != base.favourites {
+            FavouritesStore.shared.replace(Self.reconcile(base.favourites, local: mine.favourites, remote: remote.favourites))
+            advance(.favourites)
+        }
+        if mine.trash != base.trash, remote.trash != base.trash {
+            PhoneTrash.shared.replace(Self.reconcile(base.trash, local: mine.trash, remote: remote.trash))
+            advance(.trash)
+        }
+        if mine.locations != base.locations, remote.locations != base.locations {
+            locations = Self.reconcile(base.locations, local: mine.locations, remote: remote.locations)
+            advance(.locations)
+        }
+        save(push: false)
+    }
+
     /// Merges Drive's copy into the phone's: each title's extras by the newer change, and each
     /// whole list (Jellyfin folders, favourite people, Trash) by when it last changed. Returns
     /// whether the phone's copy changed, and whether Drive's is missing the phone's newer changes.
@@ -288,28 +385,55 @@ extension PhoneExtras {
     /// missing something. Reading first means a new, empty install never overwrites Drive's copy.
     /// Returns whether the phone's copy changed. Quietly does nothing without Drive.
     @discardableResult static func run() async throws -> Bool {
-        guard GoogleDrive.connected, ExtrasStorage.drive, !running else { return false }
+        guard GoogleDrive.connected, ExtrasStorage.drive else { throw APIError.message("Enable Drive extras sync first.") }
+        guard !running else { throw APIError.message("A Drive sync is already running.") }
         running = true; defer { running = false }
         let extras = PhoneExtras.shared
-        let file = try await GoogleDrive.latest(PhoneExtras.driveName)
-        lastPull = .now
-        var result: (local: Bool, remote: Bool) = (false, true)
-        if let file {
-            let data = try await GoogleDrive.get(file)
-            // A copy this app can't read (a newer version's) is left alone, not overwritten.
-            guard let remote = try? JSONDecoder().decode(PhoneExtras.DriveCopy.self, from: data) else { return false }
-            result = extras.merge(remote, first: !extras.hasMerged(.drive))
-        } else if extras.driveCopy.entries.isEmpty, extras.driveCopy.locations.isEmpty,
-                  FavouritesStore.shared.items.isEmpty, PhoneTrash.shared.titles.isEmpty {
+        var changedHere = false
+        synced = false
+        for attempt in 0..<3 {
+            try Task.checkCancellation()
+            let files = try await GoogleDrive.versions(PhoneExtras.driveName)
+            var copies: [(file: GoogleDrive.File, copy: PhoneExtras.DriveCopy)] = []
+            do {
+                for file in files {
+                    let data = try await GoogleDrive.get(file)
+                    copies.append((file, try JSONDecoder().decode(PhoneExtras.DriveCopy.self, from: data)))
+                }
+            } catch {
+                // A concurrent publisher may have retired a file between list and download.
+                if attempt < 2, !Task.isCancelled { continue }
+                throw error
+            }
+            let superseded = Set(copies.flatMap { $0.copy.parents ?? [] })
+            let current = copies.filter { !superseded.contains($0.file.id) }
+            guard files.isEmpty || !current.isEmpty else { throw APIError.message("Drive versions could not be reconciled.") }
+            var publish = current.count != 1
+            if current.isEmpty, extras.driveCopy.entries.isEmpty, extras.driveCopy.locations.isEmpty,
+               FavouritesStore.shared.items.isEmpty, PhoneTrash.shared.titles.isEmpty {
+                synced = true
+                return changedHere
+            }
+            if let remote = PhoneExtras.combinedVersions(current.map({ $0.copy }), now: .now) {
+                let result = extras.merge(remote, first: !extras.hasMerged(.drive))
+                changedHere = changedHere || result.local
+                publish = publish || result.remote
+            }
+            if publish {
+                var snapshot = extras.driveCopy
+                snapshot.parents = files.map(\.id)
+                if current.count == 1, let base = current.first?.copy {
+                    snapshot.priorLists = PhoneExtras.PriorLists(locations: base.locations, favourites: base.favourites, trash: base.trash)
+                }
+                try await GoogleDrive.publishExtras(try JSONEncoder().encode(snapshot), replacing: files)
+                if try await GoogleDrive.versions(PhoneExtras.driveName).count > 1 { continue }
+            }
+            lastPull = .now
+            extras.setMerged(.drive)
             synced = true
-            return false
+            return changedHere
         }
-        if result.remote {
-            try await GoogleDrive.put(try JSONEncoder().encode(extras.driveCopy), name: PhoneExtras.driveName, file: file)
-        }
-        extras.setMerged(.drive)
-        synced = true
-        return result.local
+        throw APIError.message("Drive changed during sync. Your copies are kept. Try again shortly.")
     }
     /// When the app opens (at most once a minute) and right after Drive connects: Drive's newer
     /// changes come in, the phone's go out, and the diary shows them.

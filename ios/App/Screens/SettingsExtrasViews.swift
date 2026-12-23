@@ -9,16 +9,26 @@ import TwilDiaryCore
 struct SettingsLine<Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
+    @Environment(\.settingsMatchTitle) private var match
     @ViewBuilder let trailing: Trailing
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let subtitle { Text(subtitle).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
             }
             Spacer(minLength: 8)
-            trailing
-        }.padding(.horizontal, 15).frame(minHeight: 64).contentShape(Rectangle())
+            trailing.layoutPriority(1)
+        }.padding(.horizontal, 15).padding(.vertical, 8).frame(minHeight: 64).contentShape(Rectangle())
+        .background {
+            if match == title {
+                RoundedRectangle(cornerRadius: 14).fill(Color.accentColor.opacity(0.16))
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor.opacity(0.72), lineWidth: 2) }
+                    .preference(key: MatchedSettingRow.self, value: true)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -32,13 +42,13 @@ struct ExtrasStorageGroup: View {
     @AppStorage(GoogleDrive.connectedKey) private var driveConnected = false
     private var sync: PhoneServerSync { PhoneServerSync.shared }
     var body: some View {
-        SettingsGroup(label: "Where extras live", info: "Tags, Queue, full notes, statuses Trakt can’t keep, file folders, favourite people and Trash. The iPhone always has a copy; turn on Google Drive here, or your server in Connections, to keep one there too.") {
+        SettingsGroup(label: "Where extras live", info: "Tags, Queue, full notes, extra statuses, folders, favourite people and Trash stay on this iPhone. Sync via Drive or your server in Connections.") {
             SettingsLine(title: "On this iPhone", subtitle: "Tags, Queue, notes, folders and more") {
                 Image(systemName: "checkmark").font(.app(size: 15, weight: .semibold)).foregroundStyle(theme.accent)
             }
             SettingsDivider()
-            SettingsLine(title: "Google Drive", subtitle: driveConnected ? "Kept in step through TwilDiary's Drive folder" : "Connect Google Drive below to keep them there") {
-                Toggle("", isOn: $drive).labelsHidden().tint(theme.accent)
+            SettingsLine(title: "Google Drive", subtitle: driveConnected ? "Sync via TwilDiary’s Drive folder" : "Connect Google Drive below") {
+                Toggle("", isOn: $drive).labelsHidden().tint(theme.switchTint)
             }.accessibilityIdentifier("extras-drive")
             SettingsDivider()
             // The switch lives in Connections only (owner's request: one switch, one place).
@@ -61,6 +71,7 @@ struct ExtrasStorageGroup: View {
 // MARK: Language & region
 
 struct LanguageRegionView: View {
+    @Environment(DiaryStore.self) private var store
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @AppStorage("streamingRegion") private var region = Locale.current.region?.identifier ?? "US"
     @AppStorage("use24HourTime") private var use24Hour = false
@@ -94,14 +105,20 @@ struct LanguageRegionView: View {
                             HStack(spacing: 6) { Text(Self.regionName(region)).foregroundStyle(.secondary); DiaryIcon(name: "chevron-right", size: 13).foregroundStyle(.secondary) }
                         }
                     }.buttonStyle(.plain).accessibilityIdentifier("settings-region")
+                    .onChange(of: region) { _, _ in
+                        Task {
+                            await ReleaseAlerts.clear()
+                            await ReleaseAlerts.refresh(store: store)
+                        }
+                    }
                     SettingsDivider()
-                    row("clock", "24-hour time", subtitle: "Instead of AM/PM") { Toggle("", isOn: $use24Hour).labelsHidden().tint(theme.accent) }
+                    row("clock", "24-hour time", subtitle: "Instead of AM/PM") { Toggle("", isOn: $use24Hour).labelsHidden().tint(theme.switchTint) }
                 }
                 SettingsGroup(label: "Titles") {
-                    SettingsLine(title: "Anime titles in English", subtitle: "Instead of romaji, for anime names from AniList") { Toggle("", isOn: $animeEnglish).labelsHidden().tint(theme.accent) }
+                    SettingsLine(title: "Anime titles in English", subtitle: "Instead of romaji, for anime names from AniList") { Toggle("", isOn: $animeEnglish).labelsHidden().tint(theme.switchTint) }
                         .onChange(of: animeEnglish) { _, _ in Task { await AniListClient.shared.forgetTitles() } }
                     SettingsDivider()
-                    SettingsLine(title: "Ignore \u{201C}A\u{201D}, \u{201C}An\u{201D}, \u{201C}The\u{201D}", subtitle: "When sorting titles") { Toggle("", isOn: $ignoreArticles).labelsHidden().tint(theme.accent) }
+                    SettingsLine(title: "Ignore \u{201C}A\u{201D}, \u{201C}An\u{201D}, \u{201C}The\u{201D}", subtitle: "When sorting titles") { Toggle("", isOn: $ignoreArticles).labelsHidden().tint(theme.switchTint) }
                 }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }.diaryScreenBackground().diaryPageNavigation("Language & region")
@@ -162,18 +179,18 @@ struct NotificationsSettingsView: View {
                         Toggle("", isOn: Binding(get: { episodeAlerts }, set: { on in
                             if on { Task { if await !EpisodeNotifications.enable(store: store) { notice = "Allow notifications for TwilDiary in the Settings app." } } }
                             else { EpisodeNotifications.disable() }
-                        })).labelsHidden().tint(theme.accent)
+                        })).labelsHidden().tint(theme.switchTint)
                     }.accessibilityIdentifier("sync-episode-alerts")
                     SettingsDivider()
                     SettingsLine(title: "Releases", subtitle: "Releases, new seasons and returns") {
                         Toggle("", isOn: Binding(get: { releaseAlerts }, set: { on in
                             releaseAlerts = on
                             Task { if await !ReleaseAlerts.setEnabled(on, store: store) { releaseAlerts = false; notice = "Allow notifications for TwilDiary in the Settings app." } }
-                        })).labelsHidden().tint(theme.accent)
+                        })).labelsHidden().tint(theme.switchTint)
                     }.accessibilityIdentifier("sync-release-alerts")
                 }
                 if episodeAlerts || releaseAlerts, let summary { SettingsFootnote(text: summary) }
-                SettingsFootnote(text: "A check-in also tells you when its watch is logged, while alerts are allowed.")
+                SettingsFootnote(text: "With alerts on, you’ll know when a check-in is logged.")
                 if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }.diaryScreenBackground().diaryPageNavigation("Notifications")
@@ -201,7 +218,7 @@ struct SyncBackupView: View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 22) {
                 SettingsGroup(label: "Sync") {
-                    SettingsLine(title: "Background sync", subtitle: refresh == .available ? "Syncs now and then while the app is closed" : "Otherwise it syncs when you open the app") {
+                    SettingsLine(title: "Background sync", subtitle: refresh == .available ? "iOS schedules updates while the app is closed" : "Otherwise it syncs when you open the app") {
                         Text(refresh == .available ? "On" : "Off").font(.app(size: 15)).foregroundStyle(.secondary)
                     }
                     Button { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } } label: {
@@ -209,7 +226,7 @@ struct SyncBackupView: View {
                             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).padding(.horizontal, 16)
                     }.buttonStyle(.plain).accessibilityHint("Background App Refresh is turned on in the Settings app")
                     SettingsDivider()
-                    SettingsLine(title: "Confirm deletions", subtitle: "Ask before removing titles") { Toggle("", isOn: $confirmDeletions).labelsHidden().tint(theme.accent) }
+                    SettingsLine(title: "Confirm deletions", subtitle: "Ask before removing titles") { Toggle("", isOn: $confirmDeletions).labelsHidden().tint(theme.switchTint) }
                 }
                 if ServerBackups.available(store) {
                 SettingsGroup(label: "Backup") {
@@ -224,8 +241,8 @@ struct SyncBackupView: View {
                 }
                 if store.phoneOnly { ExtrasStorageGroup() }
                 SettingsGroup(label: ServerBackups.available(store) ? "Extra backup" : "Backup") {
-                    SettingsLine(title: "Back up to Files", subtitle: "A daily copy in the Files app") {
-                        Toggle("", isOn: $filesBackup).labelsHidden().tint(theme.accent)
+                    SettingsLine(title: "Back up to Files", subtitle: "Daily backup") {
+                        Toggle("", isOn: $filesBackup).labelsHidden().tint(theme.switchTint)
                     }.accessibilityIdentifier("sync-backup-files")
                     SettingsDivider()
                     GoogleDriveRow()

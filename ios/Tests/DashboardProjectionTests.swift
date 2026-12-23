@@ -52,6 +52,28 @@ import TwilDiaryCore
                 StatsOverview(workspace: store.workspace, period: .today, year: nil, now: date, timeZone: zone))
         }
     }
+    func testAllTimeAxisUsesTheStartYearAndKeepsShortRangesReadable() throws {
+        let overview = StatsOverview(workspace: Workspace(), period: .all, now: now, timeZone: try XCTUnwrap(TimeZone(secondsFromGMT: 0)))
+        let bucket = try XCTUnwrap(overview.trend.buckets.first)
+        XCTAssertEqual(StatsAxis.label(bucket, multiYear: false, days: 1), bucket.label)
+        XCTAssertEqual(StatsAxis.label(bucket, multiYear: true, days: 20), "23 Oct ’26")
+        XCTAssertEqual(StatsAxis.label(bucket, multiYear: true, days: 3600), "Oct ’26")
+    }
+
+    func testStudioRankingIsIndependentOfResponseOrderAndExcludesNetworks() {
+        let show = CatalogRoute(kind: .tv, id: 1)
+        let film = CatalogRoute(kind: .movie, id: 1)
+        let studio = TitleCompany(id: 99, name: "Studio", logoPath: nil, kind: "studio", country: nil)
+        let network = TitleCompany(id: 99, name: "Network", logoPath: nil, kind: "network", country: nil)
+        let extras = TitleExtras(status: nil, certification: nil, studios: [studio, studio], networks: [network], keywords: [])
+        let partial = StatsStudiosCard.ranked([show, film], extras: [film: extras])
+        XCTAssertEqual(partial.map { $0.count }, [1])
+        let complete = StatsStudiosCard.ranked([show, film], extras: [film: extras, show: extras])
+        XCTAssertEqual(complete.map { $0.count }, [2])
+        XCTAssertEqual(complete.first?.company.key, studio.key)
+        XCTAssertEqual(complete.first?.movie, false)
+    }
+
     func testStatsRangeYearAndSnapshotChangesNeverReuseThePreviousChart() {
         let store = DiaryStore(); store.workspace = PreviewData.workspace
         for (period, year) in [(Period.today, nil as Int?), (.all, nil), (.year, 2025), (.month, nil)] {

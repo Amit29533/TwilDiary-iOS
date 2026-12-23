@@ -290,6 +290,12 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         var lastError: String?
         /// The setting it assigns, for merging (see `PendingMerge`).
         var merge: String?
+        /// New writes keep the identity through reconnects and manual retries.
+        var destination: String?
+        func belongs(to identity: String?) -> Bool {
+            guard let destination, !destination.isEmpty else { return false }
+            return destination == identity
+        }
     }
     /// Each service's edits, kept on the phone in order until it takes them.
     private(set) var pending: [MainTracker: [PendingWrite]] = TrackerPreviewStore.loadPending() {
@@ -317,18 +323,54 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         if store.isPreview { throw APIError.message("Writing to \(tracker.name) needs a real \(tracker.name) connection.") }
         let data = try JSONSerialization.data(withJSONObject: body)
         let merge = PendingMerge.key(path, body)
+        let destination = DiaryStore.destination(store.providerSettings.config(for: tracker.provider))
         if let merge {
             // A newer choice for the same setting replaces one still waiting (not the one being sent).
             let sendingNow = sending.contains(tracker) ? pending[tracker]?.first?.id : nil
-            pending[tracker]?.removeAll { $0.merge == merge && $0.id != sendingNow }
+            pending[tracker]?.removeAll { $0.merge == merge && $0.id != sendingNow && $0.belongs(to: destination) }
         }
-        pending[tracker, default: []].append(PendingWrite(path: path, body: data, merge: merge))
+        pending[tracker, default: []].append(PendingWrite(path: path, body: data, merge: merge, destination: destination))
         flush(tracker, store: store)
     }
-    @ObservationIgnored private var flushing: Set<MainTracker> = []
+    private(set) var flushing: Set<MainTracker> = []
     @ObservationIgnored private var sending: Set<MainTracker> = []
     @ObservationIgnored private var retries: [MainTracker: Int] = [:]
     @ObservationIgnored private var retryTasks: [MainTracker: Task<Void, Never>] = [:]
+    func confirmLegacy(_ tracker: MainTracker, ids: Set<String>, destination: String, store: DiaryStore) throws {
+        guard !store.isPreview, !store.needsSignIn,
+              DiaryStore.destination(store.providerSettings.config(for: tracker.provider)) == destination else {
+            throw APIError.message("The connection changed. Review the account again.")
+        }
+        var writes = pending[tracker] ?? []
+        for index in writes.indices where writes[index].destination == nil {
+            guard let id = writes[index].id, ids.contains(id) else { continue }
+            writes[index].destination = destination
+        }
+        pending[tracker] = writes
+        flush(tracker, store: store)
+    }
+    func retryOne(_ tracker: MainTracker, write: PendingWrite, failure: UUID?, store: DiaryStore) async {
+        guard !flushing.contains(tracker), !sending.contains(tracker), running != tracker, writing != tracker, !store.isPreview,
+              let id = write.id, let identity = DiaryStore.destination(store.providerSettings.config(for: tracker.provider)) else { return }
+        guard write.belongs(to: identity) else { return }
+        if let failure {
+            guard (pending[tracker] ?? []).isEmpty,
+                  SyncActivity.shared.failed.contains(where: { $0.id == failure && $0.destination == identity && $0.payload == .tracker(tracker, write) }) else { return }
+            var restored = write
+            restored.attempts = nil
+            restored.lastError = nil
+            pending[tracker, default: []].append(restored)
+            SyncActivity.shared.remove(failure)
+        } else if pending[tracker]?.first != write { return }
+        let session = generation
+        flushing.insert(tracker)
+        let sent = await sendPending(tracker, store: store, session: session, only: id)
+        guard session == generation else { return }
+        flushing.remove(tracker)
+        if sent && (pending[tracker] ?? []).isEmpty { refreshSoon(tracker, store: store) }
+        else if !sent { retryLater(tracker, store: store) }
+    }
+
     func flush(_ tracker: MainTracker, store: DiaryStore) {
         guard !flushing.contains(tracker), !store.isPreview, !(pending[tracker] ?? []).isEmpty else { return }
         flushing.insert(tracker)
@@ -354,35 +396,50 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         }
     }
     /// Sends the service's waiting edits, oldest first; false while it can't take them yet.
-    private func sendPending(_ tracker: MainTracker, store: DiaryStore, session: UUID) async -> Bool {
+    private func sendPending(_ tracker: MainTracker, store: DiaryStore, session: UUID, only: String? = nil) async -> Bool {
         guard !sending.contains(tracker) else { return false }
         sending.insert(tracker)
         defer { if session == generation { sending.remove(tracker) } }
         let config = await store.freshProviderConfig(tracker.provider)
-        while let next = pending[tracker]?.first {
+        let destination = DiaryStore.destination(config)
+        while let next = pending[tracker]?.first, only == nil || next.id == only {
+            @MainActor func failed(_ reason: String) -> Bool {
+                SyncActivity.shared.refused(tracker.provider, .tracker(tracker, next), reason: reason, store: store, destination: destination)
+            }
             guard session == generation, !Task.isCancelled else { return false }
             do {
                 try await pace()
                 guard session == generation else { return false }
+                guard destination != nil, destination == DiaryStore.destination(store.providerSettings.config(for: tracker.provider)),
+                      next.belongs(to: destination) else { return false }
+                if SyncActivity.shared.archived(tracker.provider, id: next.id, destination: destination) {
+                    pending[tracker]?.removeAll { $0.id == next.id }
+                    continue
+                }
                 let reply = try await store.directClient.write(config, path: next.path, body: next.body, idempotency: tracker == .wetrakr ? next.id : nil)
                 guard session == generation else { return false }
-                pending[tracker]?.removeAll { $0.id == next.id }
                 // MDBList answered without saying anything changed: the phone already
                 // shows the edit, and their change stamps won't move for one they didn't apply, so
                 // the next read is a full one (otherwise the phone's guess would stay for good).
                 if tracker == .mdblist, !ProviderDeliveryPlanner.confirms(reply) { libraries[tracker]?.activities = nil }
                 // Taking off what the service doesn't hold answers "not found" too: nothing to fix.
                 if TraktDirectStore.notFoundCount(reply) > 0, !ProviderDeliveryPlanner.nothingToRemove(path: next.path, reply: reply) {
-                    refused(tracker, "\(tracker.name) couldn’t find a title by its TMDB id, so it wasn’t changed there.", store: store)
+                    let message = "\(tracker.name) could not find a title. Check the match before retrying."
+                    guard failed(message) else { return false }
+                    refused(tracker, message, store: store)
+                } else {
+                    let payload = SyncPayload.tracker(tracker, next)
+                    SyncActivity.shared.completed(tracker.name, payload.title(store), payload.action)
                 }
+                pending[tracker]?.removeAll { $0.id == next.id }
             } catch {
                 guard session == generation, !Task.isCancelled else { return false }
                 // The answer was lost: WeTrakr may have logged it. Sent again unchanged, with the same
                 // Idempotency-Key, so WeTrakr applies it once (a rewatch stays a rewatch).
                 switch Self.delivery(error) {
                 case .rejected:
+                    guard failed(FriendlyError.message(error)) else { return false }
                     pending[tracker]?.removeAll { $0.id == next.id }
-                    DeadLetters.add(tracker.provider, title: Self.describe(next.body, store: store), reason: FriendlyError.message(error))
                     refused(tracker, "\(tracker.name) refused a change: " + FriendlyError.message(error), store: store)
                 case .authBlocked:
                     errors[tracker] = FriendlyError.message(error)
@@ -397,8 +454,8 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                     pending[tracker]?[index].attempts = tries
                     pending[tracker]?[index].lastError = FriendlyError.message(error)
                     guard tries >= Self.retryBudget else { return false }
+                    guard failed(FriendlyError.message(error)) else { return false }
                     pending[tracker]?.removeAll { $0.id == next.id }
-                    DeadLetters.add(tracker.provider, title: Self.describe(next.body, store: store), reason: FriendlyError.message(error))
                     refused(tracker, "\(tracker.name) kept failing on a change, so it was set aside: " + FriendlyError.message(error), store: store)
                 }
             }
@@ -551,7 +608,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         if let failure = errors[tracker] { throw APIError.message("\(tracker.name) couldn’t be read, so nothing was added. " + failure) }
         guard let library = libraries[tracker] else { throw APIError.message("\(tracker.name) couldn’t be read, so nothing was added.") }
         let plan = TraktWritePlan.make(library: library, workspace: backup, tracker: tracker, fillOnly: true)
-        guard !plan.isEmpty else { return "\(tracker.name) already has everything in it." }
+        guard !plan.isEmpty else { return plan.skippedPlays == 0 ? "\(tracker.name) already has everything in it." : "Nothing added." + plan.skipReport }
         writing = tracker
         defer { if session == generation { writing = nil; writeProgress = nil } }
         let config = await store.freshProviderConfig(tracker.provider)
@@ -574,7 +631,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         libraries[tracker]?.activities = nil
         await check(tracker, store: store)
         return "Added to \(tracker.name): " + plan.summary.joined(separator: "; ") + ". " + tally.text(service: tracker.name)
-            + (plan.skippedPlays > 0 ? " \(plan.skippedPlays) watches have no date and were left out." : "")
+            + plan.skipReport
     }
     /// Sends the plan one request a second (each service's own endpoints, within what it keeps),
     /// then reads the service again so the comparison shows the result.
@@ -613,7 +670,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                 tally.add(reply)
             }
             writeResults[tracker] = "Sent to \(tracker.name): " + plan.summary.joined(separator: "; ") + ". " + tally.text(service: tracker.name)
-                + (plan.skippedPlays > 0 ? " \(plan.skippedPlays) diary watches have no date and were left out." : "")
+                + plan.skipReport
         } catch {
             if !Task.isCancelled, session == generation { errors[tracker] = (sent > 0 ? "Sent \(sent) before stopping. " : "") + FriendlyError.message(error) }
         }

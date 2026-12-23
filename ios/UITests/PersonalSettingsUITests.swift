@@ -10,17 +10,66 @@ import XCTest
         app.launchEnvironment["TZ"] = "Asia/Kolkata"; app.launch()
         XCTAssertTrue(app.tabBars.buttons["Profile"].waitForExistence(timeout: 15)); return app
     }
+    func testUnifiedSearchOpensSyncCentre() {
+        let app = launch()
+        app.tabBars.buttons["Profile"].tap()
+        let search = app.textFields["settings-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("sync center")
+        let result = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Sync Centre")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        capture("Settings search for Sync Centre", app)
+        result.tap()
+        XCTAssertTrue(app.buttons["sync-tracker-filter"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sync-status-filter"].exists)
+        capture("Unified Sync Centre", app)
+    }
+    /// A fast swipe can leave a row moving after XCTest reports it hittable.
+    /// Hold the drag before release and keep the tap clear of the floating bars.
+    private func reveal(_ row: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+        for _ in 0..<16 {
+            let visible = row.exists
+            let above = visible ? row.frame.midY < app.frame.height * 0.13 : towardTop
+            if visible && !above && row.frame.midY <= app.frame.height * 0.84 && row.isHittable { return }
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.27 : 0.77))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: above ? 0.77 : 0.27))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(row.isHittable, row.identifier)
+    }
+
     private func capture(_ name: String, _ app: XCUIApplication) {
         let image = XCTAttachment(screenshot: app.screenshot()); image.name = name; image.lifetime = .keepAlways; add(image)
+    }
+    func testSearchRevealsStyledSubtitleControlBelowTheFold() {
+        let app = launch()
+        app.tabBars.buttons["Profile"].tap()
+        let search = app.textFields["settings-search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        search.tap()
+        let name = "Styled subtitle rendering"
+        search.typeText(name)
+        let result = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        XCTAssertTrue(app.navigationBars["Subtitles"].waitForExistence(timeout: 5))
+        let control = app.buttons[name].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        capture("Preview Subtitles", app)
+        XCTAssertTrue(control.isHittable, "Search should reveal the actual setting without another swipe")
+        XCTAssertGreaterThan(control.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThan(control.frame.maxY, app.tabBars.firstMatch.frame.minY)
     }
     func testTheTVDBOpensFromKeysBelowTMDB() {
         let app = launch()
         app.tabBars.buttons["Profile"].tap()
         let connections = app.buttons["settings-connections"]
-        for _ in 0..<8 { if connections.isHittable { break }; app.swipeUp() }
-        XCTAssertTrue(connections.isHittable); connections.tap()
+        reveal(connections, in: app)
+        connections.tap()
+        XCTAssertTrue(app.navigationBars["Connections"].waitForExistence(timeout: 5))
         let tvdb = app.buttons["settings-tvdb"]
-        for _ in 0..<8 { if tvdb.isHittable { break }; app.swipeUp() }
+        reveal(tvdb, in: app)
         XCTAssertTrue(tvdb.isHittable)
         XCTAssertLessThan(app.buttons["settings-tmdb"].frame.minY, tvdb.frame.minY)
         XCTAssertLessThan(tvdb.frame.minY, app.buttons["settings-apis"].frame.minY)
@@ -46,7 +95,7 @@ import XCTest
         capture("Profile menu identity then Statistics then Your diary", app)
         personal.tap()
         let avatar = app.buttons["profile-avatar"]
-        XCTAssertTrue(avatar.waitForExistence(timeout: 5)); XCTAssertEqual(app.tabBars.count, 0)
+        XCTAssertTrue(avatar.waitForExistence(timeout: 5)); XCTAssertEqual(app.tabBars.count, 1)
         // Profile redesign: characters and your own photo are chosen from the avatar picker (tap the picture).
         XCTAssertFalse(app.buttons["profile-custom-photo"].exists, "Custom photo is reached by tapping the picture")
         capture("Personal profile before avatar selection", app)
@@ -55,7 +104,10 @@ import XCTest
         XCTAssertTrue(frieren.waitForExistence(timeout: 5)); frieren.tap(); XCTAssertEqual(frieren.value as? String, "Selected")
         capture("Avatar tap presents custom photo and character picker", app)
         app.buttons["Done"].tap()
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["profile-custom-photo"].waitForNonExistence(timeout: 5))
+        let back = app.navigationBars.buttons.element(boundBy: 0)
+        XCTAssertTrue(back.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        back.tap()
         XCTAssertTrue(app.buttons["settings-statistics"].waitForExistence(timeout: 5))
     }
     func testNameAndCharacterPersistAcrossRelaunch() {
@@ -81,7 +133,10 @@ import XCTest
     func testStatisticsIsNestedAndFunFactsAreRemoved() {
         let app = launch(); app.tabBars.buttons["Profile"].tap(); app.buttons["settings-statistics"].tap()
         XCTAssertTrue(app.navigationBars["Statistics"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["7D"].exists); XCTAssertTrue(app.buttons["1Y"].exists)
+        app.selectStatisticsOverview()
+        let ranges = app.descendants(matching: .any)["stats-range"].buttons
+        XCTAssertTrue(ranges["Week"].waitForExistence(timeout: 5))
+        XCTAssertTrue(ranges["Year"].exists)
         XCTAssertFalse(app.buttons["search-stats"].exists)
         for _ in 0..<6 { XCTAssertFalse(app.staticTexts["Fun facts"].exists); app.swipeUp() }
         XCTAssertFalse(app.otherElements["stats-fun-facts"].exists)
@@ -95,12 +150,12 @@ import XCTest
     }
     func testUniversalSearchTrendingLocalMatchAndReturnToSearch() {
         let app = launch(); app.tabBars.buttons["Search"].tap()
-        XCTAssertTrue(app.staticTexts["Trending shows this week"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Trending shows today"].waitForExistence(timeout: 5))
         app.buttons["search-kind-movies"].tap()
-        XCTAssertTrue(app.staticTexts["Trending movies this week"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Trending movies today"].waitForExistence(timeout: 5))
         app.buttons["search-kind-people"].tap()
         XCTAssertTrue(app.buttons["search-browse-more-actors"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["Trending movies this week"].exists)
+        XCTAssertFalse(app.staticTexts["Trending movies today"].exists)
         app.buttons["search-kind-all"].tap()
         capture("Universal Search with weekly TMDB trends", app)
         let field = app.textFields["Search library and online"]
@@ -117,13 +172,13 @@ import XCTest
     }
     func testSearchBrowseScrollsBelowTheChartAndOpensAwards() {
         let app = launch(); app.tabBars.buttons["Search"].tap()
-        let chart = app.staticTexts["Trending shows this week"]
+        let chart = app.staticTexts["Trending shows today"]
         let field = app.textFields["Search library and online"]
         XCTAssertTrue(chart.waitForExistence(timeout: 5))
         XCTAssertTrue(field.exists)
 
         let awards = app.buttons["search-browse-more-awards"]
-        for _ in 0..<10 { if awards.isHittable { break }; app.swipeUp() }
+        reveal(awards, in: app)
         XCTAssertTrue(awards.isHittable)
         XCTAssertFalse(field.isHittable)
         XCTAssertFalse(app.staticTexts["Trending movies"].exists)
@@ -207,7 +262,7 @@ import XCTest
         let app = launch()
         app.tabBars.buttons["Search"].tap()
         let find = app.buttons["search-browse-more-tags"]
-        for _ in 0..<8 { if find.isHittable { break }; app.swipeUp() }
+        reveal(find, in: app)
         XCTAssertTrue(find.isHittable); find.tap()
         let field = app.textFields["Find tags"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -224,6 +279,10 @@ import XCTest
         for _ in 0..<6 { if lab.isHittable { break }; app.swipeDown() }
         XCTAssertTrue(lab.isHittable); lab.tap()
         XCTAssertTrue(app.navigationBars["Search Lab"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["search-lab-keyword"].waitForExistence(timeout: 5))
+        capture("Search Lab", app)
+        app.navigationBars["Search Lab"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(lab.waitForExistence(timeout: 5))
     }
     func testSearchLabLoadsOnPastAnEmptyFilteredPage() {
         let app = launch(searchRegression: true)
@@ -235,8 +294,9 @@ import XCTest
         XCTAssertTrue(keyword.waitForExistence(timeout: 5))
         keyword.tap(); keyword.typeText("Library filter sample\n")
         let inLibrary = app.buttons["In library"]
-        for _ in 0..<12 { if inLibrary.isHittable { break }; app.swipeUp() }
+        reveal(inLibrary, in: app)
         XCTAssertTrue(inLibrary.isHittable); inLibrary.tap()
+        XCTAssertTrue(inLibrary.wait(for: \.isSelected, toEqual: true, timeout: 5))
         app.buttons["search-lab-show"].tap()
         // An empty filtered page loads the next one by itself (no button to tap).
         XCTAssertTrue(app.buttons["search-lab-title-tv:990102"].waitForExistence(timeout: 8))
@@ -246,7 +306,7 @@ import XCTest
     func testPopularFranchisesOpensTwilDiaryPosterGrid() {
         let app = launch(); app.tabBars.buttons["Search"].tap()
         let all = app.buttons["search-browse-more-franchises"]
-        for _ in 0..<14 { if all.isHittable { break }; app.swipeUp() }
+        reveal(all, in: app)
         XCTAssertTrue(all.isHittable)
         all.tap()
         XCTAssertTrue(app.navigationBars["Featured franchises"].waitForExistence(timeout: 5))
@@ -257,7 +317,7 @@ import XCTest
     func testSearchThemesOpensFilteredBrowsePage() {
         let app = launch(); app.tabBars.buttons["Search"].tap()
         let more = app.buttons["search-browse-more-themes"]
-        for _ in 0..<10 { if more.isHittable { break }; app.swipeUp() }
+        reveal(more, in: app)
         XCTAssertTrue(more.isHittable)
         more.tap()
         XCTAssertTrue(app.navigationBars["Themes"].waitForExistence(timeout: 5))
@@ -300,9 +360,10 @@ import XCTest
             XCTAssertGreaterThanOrEqual(page.frame.maxY, app.frame.maxY - 2, tab + " content extends behind floating tabs")
             capture(tab + " edge-to-edge scroll with Cast-style feathered top blur", app)
         }
-        app.tabBars.buttons["Profile"].tap()
+        // Profile is already selected. A second tab tap races the scroll to the top.
         let statistics = app.buttons["settings-statistics"]
-        for _ in 0..<8 { if statistics.isHittable { break }; app.swipeDown() }
+        reveal(statistics, in: app, towardTop: true)
+        XCTAssertTrue(statistics.isHittable)
         statistics.tap(); XCTAssertTrue(app.navigationBars["Statistics"].waitForExistence(timeout: 5))
         app.swipeUp()
         XCTAssertLessThanOrEqual(app.scrollViews.firstMatch.frame.minY, 1)
@@ -312,7 +373,7 @@ import XCTest
         let app = launch(large: true); app.tabBars.buttons["Profile"].tap()
         app.buttons["settings-personal-profile"].tap()
         XCTAssertTrue(app.buttons["profile-avatar"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.tabBars.count, 0)
+        XCTAssertEqual(app.tabBars.count, 1)
         for _ in 0..<3 { app.swipeUp() }
         capture("Large text personal profile minimal milestones", app)
         XCTAssertFalse(app.buttons["profile-custom-photo"].exists)

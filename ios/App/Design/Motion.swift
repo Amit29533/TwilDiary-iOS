@@ -36,38 +36,6 @@ enum SheetFit {
     }
 }
 
-/// Source IDs for the zoom from a poster into its title page.
-enum ZoomID {
-    static func title(_ id: String) -> String { "title:" + id }
-    static func catalog(_ route: CatalogRoute) -> String { "catalog:\(route.kind.rawValue):\(route.id)" }
-    static func scoped(_ scope: String, _ id: String) -> String { scope + "/" + id }
-}
-
-private struct ZoomNamespaceKey: EnvironmentKey {
-    static var defaultValue: Namespace.ID? { nil }
-}
-private struct ZoomScopeKey: EnvironmentKey {
-    static var defaultValue: String { "" }
-}
-extension EnvironmentValues {
-    /// The app's navigation namespace; posters zoom into the pages they open.
-    var zoomNamespace: Namespace.ID? {
-        get { self[ZoomNamespaceKey.self] }
-        set { self[ZoomNamespaceKey.self] = newValue }
-    }
-    /// The tab a source belongs to, so the same title in two tabs never zooms from the wrong one.
-    var zoomScope: String {
-        get { self[ZoomScopeKey.self] }
-        set { self[ZoomScopeKey.self] = newValue }
-    }
-}
-
-private struct ZoomSource: ViewModifier {
-    let id: String
-    /// The poster the title's card grows out of and shrinks back into (CardTransition).
-    func body(content: Content) -> some View { content.background(CardSourceMarker()) }
-}
-
 /// Changes to the content animate with `Motion.smooth` when `value` changes (never under Reduce Motion).
 private struct SmoothChange<Value: Equatable>: ViewModifier {
     let value: Value
@@ -116,8 +84,6 @@ extension View {
     func shelfTransition() -> some View { modifier(ShelfTransition()) }
     /// For a collection a list/grid switch changes: it fades into the new layout when `value` changes.
     func layoutFade<V: Equatable & Sendable>(_ value: V) -> some View { modifier(LayoutFade(value: value)) }
-    /// Marks the poster a title page opens out of as a card, and closes back into (CardTransition).
-    func zoomSource(_ id: String) -> some View { modifier(ZoomSource(id: id)) }
     /// A sideways swipe moves between All, Movies, Shows and Anime; it never changes app tabs.
     /// `ignoring` is a sideways-scrolling row (in `Motion.swipeSpace`): drags that start there scroll it instead.
     func categorySwipe(_ selection: Binding<LibraryCategory>, enabled: Bool = true, ignoring exempt: CGRect = .null) -> some View {
@@ -203,5 +169,49 @@ private struct SidePan: UIGestureRecognizerRepresentable {
         }
         // Side by side with the scroll view and the cards' own buttons.
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    }
+}
+
+/// Shared by the cast gallery and JellySpace. Panning a zoomed image
+/// or paging horizontally must never start a dismissal.
+enum PhotoMotion {
+    static let controls = Animation.easeInOut(duration: 0.2)
+    static func opacity(_ progress: CGFloat) -> Double { 1 - Double(progress) * 0.8 }
+    static func canBegin(zoom: CGFloat, minimum: CGFloat, velocity: CGPoint) -> Bool {
+        zoom <= minimum + 0.01 && velocity.y > abs(velocity.x) * 1.3
+    }
+    static func shouldClose(distance: CGFloat, velocity: CGFloat) -> Bool {
+        distance > 110 || (distance > 0 && velocity > 900)
+    }
+    @MainActor static func pull(_ pan: UIPanGestureRecognizer, in scroll: UIScrollView,
+                                target: UIView, progress: (CGFloat) -> Void, close: () -> Void) {
+        let delta = pan.translation(in: scroll.superview)
+        let down = max(0, delta.y)
+        let share = min(1, down / 320)
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        switch pan.state {
+        case .changed:
+            let scale = reduced ? 1 : 1 - share * 0.12
+            target.transform = CGAffineTransform(translationX: reduced ? 0 : delta.x * 0.4, y: down)
+                .scaledBy(x: scale, y: scale)
+            progress(share)
+        case .ended, .cancelled, .failed:
+            if pan.state == .ended, shouldClose(distance: down, velocity: pan.velocity(in: scroll.superview).y) {
+                if !reduced {
+                    UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseIn) {
+                        target.transform = CGAffineTransform(translationX: delta.x * 0.4, y: scroll.bounds.height)
+                            .scaledBy(x: 0.88, y: 0.88)
+                    }
+                }
+                close()
+            } else {
+                UIView.animate(withDuration: reduced ? 0 : 0.3, delay: 0, usingSpringWithDamping: 0.85,
+                               initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    target.transform = .identity
+                }
+                progress(0)
+            }
+        default: break
+        }
     }
 }

@@ -8,17 +8,8 @@ struct CollectionLayoutToggle: View {
     var small = false
     /// Home uses a horizontal card shelf; other collections keep their existing grid label.
     var gridName = "grid"
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Button {
-            // A quick settle without bounce: the whole collection re-lays out, so a spring made it wobble.
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) { grid.toggle() }
-        } label: {
-            RoundTool(icon: grid ? "list" : "layout-grid", size: small ? 36 : 44)
-        }.buttonStyle(.springPress)
-            .accessibilityLabel("Show " + collection + (grid ? " as list" : " as " + gridName))
-            .accessibilityValue(grid ? gridName.capitalized : "List").accessibilityIdentifier(collection + "-layout")
-            .haptic(.selection, trigger: grid)
+        StudioLayoutSwitch(grid: $grid, identifier: collection + "-layout", gridTitle: gridName.capitalized)
     }
 }
 

@@ -9,17 +9,13 @@ struct ExploreView: View {
                 .padding(.bottom, 100)
         }
         .diaryScreenBackground()
-        .navigationTitle("Explore")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
+        .diaryPageNavigation("Explore")
         .background(EdgeSwipeBack().frame(width: 0, height: 0))
     }
 }
 
-/// A page without a back button (Explore hides its bar, Canvas its back button) loses UIKit's
-/// back swipes: the one from the left edge, and the one across the page. While such a page is on
-/// screen this lets both go back again, and gives UIKit its own handling back as soon as another
-/// page covers it.
+/// Keep edge and content swipes available on pages with horizontal shelves.
+/// Return control to UIKit as soon as another page covers this one.
 struct EdgeSwipeBack: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {}
@@ -183,6 +179,7 @@ private struct ExploreContent: View {
 /// while Explore is on screen.
 private struct ExploreHeroCarousel: View {
     let titles: [MediaTitle]
+    @AppStorage(ExploreRow.rotationKey) private var rotateFeatured = true
     /// The title on screen: swiped to by hand (paging), or moved on every five seconds.
     @State private var selected: String?
     /// On screen: shown (not under another page) and not scrolled away.
@@ -190,20 +187,25 @@ private struct ExploreHeroCarousel: View {
     @State private var scrolledInto = true
     /// Your finger is on it (or it's settling after a swipe): a tick per page.
     @State private var swiping = false
+    @State private var idle = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let current = titles.firstIndex { $0.id == selected } ?? 0
         ScrollView(.horizontal) {
             LazyHStack(spacing: 0) {
                 ForEach(titles) { title in
-                    DailyDiscoveryHero(title: title).containerRelativeFrame(.horizontal).id(title.id)
+                    DailyDiscoveryHero(title: title, compactFallback: titles.count == 1 && title.backdrop == nil && title.poster == nil).containerRelativeFrame(.horizontal).id(title.id)
                 }
             }.scrollTargetLayout()
         }
         .scrollTargetBehavior(.paging)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $selected)
-        .onScrollPhaseChange { _, phase in swiping = phase == .interacting || phase == .decelerating }
+        .onScrollPhaseChange { _, phase in
+            idle = phase == .idle
+            swiping = phase == .interacting || phase == .decelerating
+        }
         .haptic(.selection, trigger: selected) { _, _ in swiping }
         .overlay(alignment: .bottomTrailing) {
             if titles.count > 1 {
@@ -213,7 +215,7 @@ private struct ExploreHeroCarousel: View {
                             .frame(width: position == current ? 14 : 5, height: 5)
                     }
                 }
-                .animation(.snappy(duration: 0.25), value: current)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: current)
                 .padding(.trailing, 18).padding(.bottom, 16)
                 .accessibilityHidden(true)
             }
@@ -222,13 +224,7 @@ private struct ExploreHeroCarousel: View {
         .onDisappear { shown = false }
         .onScrollVisibilityChange(threshold: 0.25) { scrolledInto = $0 }
         // Five seconds on each title; a swipe by hand starts the five seconds again.
-        .task(id: "\(shown && scrolledInto)|\(selected ?? "")") {
-            guard shown, scrolledInto, titles.count > 1 else { return }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            let next = titles[(current + 1) % titles.count].id
-            withAnimation(.smooth(duration: 0.6)) { selected = next }
-        }
+        .modifier(HeroRotation(ids: titles.map(\.id), selected: $selected, visible: rotateFeatured && shown && scrolledInto, idle: idle))
     }
 }
 
@@ -237,7 +233,7 @@ private struct ExploreHeading: View {
     var filters: DiscoveryFilters? = nil
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(section.label).font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
+            Text(section.label).shelfHeading()
             Spacer(minLength: 0)
             SectionMoreLink(label: "View more " + section.label, value: ExploreSectionRoute(section: section, filters: filters),
                             identifier: "explore-more-" + section.id)
@@ -247,6 +243,7 @@ private struct ExploreHeading: View {
 
 private struct DailyDiscoveryHero: View {
     let title: MediaTitle
+    var compactFallback = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// One height for every title (bigger with larger text), so the page doesn't move as it changes.
     @ScaledMetric(relativeTo: .largeTitle) private var height: CGFloat = 340
@@ -286,10 +283,13 @@ private struct DailyDiscoveryHero: View {
         .padding(.top, 70)
         .padding(.bottom, 22)
         .frame(maxWidth: .infinity, alignment: .bottomLeading)
-        .frame(height: verticalSizeClass == .compact ? 240 : min(height, 520), alignment: .bottomLeading)
+        .frame(height: compactFallback ? 196 : verticalSizeClass == .compact ? 240 : min(height, 520), alignment: .bottomLeading)
         .background {
             CardLink(value: title.id) {
-                Artwork(path: title.backdrop ?? title.poster, initialsOnly: false)
+                Group {
+                    if let art = title.backdrop ?? title.poster { Artwork(path: art, initialsOnly: false) }
+                    else { LinearGradient(colors: [HomeStyle.chip, HomeStyle.card], startPoint: .topTrailing, endPoint: .bottomLeading) }
+                }
                     .overlay {
                         LinearGradient(stops: [
                             .init(color: .black.opacity(0.35), location: 0),
@@ -302,7 +302,6 @@ private struct DailyDiscoveryHero: View {
                                                  .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
                     .contentShape(Rectangle())
-                    .zoomSource(ZoomID.title(title.id))
             }
             .buttonStyle(.plain)
             .accessibilityHidden(true)
@@ -339,8 +338,8 @@ private struct DiscoveryTrack: View {
                 LazyHStack(alignment: .top, spacing: 12) {
                     ForEach(items, id: \.displayKey) { item in
                         Group {
-                            if let id = item.inLibraryId { CardLink(value: id) { CatalogPoster(item: item).zoomSource(ZoomID.title(id)) } }
-                            else { CardLink(value: item.route) { CatalogPoster(item: item).zoomSource(ZoomID.catalog(item.route)) } }
+                            if let id = item.inLibraryId { CardLink(value: id) { CatalogPoster(item: item) } }
+                            else { CardLink(value: item.route) { CatalogPoster(item: item) } }
                         }.buttonStyle(.springPress).frame(width: posterSize.shelf).shelfTransition().accessibilityIdentifier("catalog-" + item.displayKey)
                     }
                 }
@@ -394,7 +393,7 @@ struct ExploreSectionView: View {
     @State private var service: LiveDiscoveryService
     init(route: ExploreSectionRoute, store: DiaryStore) { self.route = route; self.store = store; _service = State(initialValue: LiveDiscoveryService(store: store)) }
     var body: some View {
-        DiscoveryBrowser(section: route.section, service: service, store: store, initialFilters: route.filters)
+        DiscoveryBrowser(section: route.section, service: service, store: store, initialFilters: route.filters, isAnimationStudio: route.isAnimationStudio)
     }
 }
 
@@ -425,13 +424,16 @@ private struct DiscoveryBrowser: View {
     let service: any DiscoveryServing
     let store: DiaryStore
     var promptForGenre: Bool
+    let isAnimationStudio: Bool
     @State private var filters: DiscoveryFilters
     @State private var localLimit = 40
     /// The filters the list was last shown with: coming back from a title keeps its length.
     @State private var shownFilters: DiscoveryFilters?
+    @State private var finishedFilters: DiscoveryFilters?
     @State private var results: DiscoveryResults
     @State private var recommendations: DiscoveryRecommendations
-    init(section: DiscoverySection, service: any DiscoveryServing, store: DiaryStore, initialFilters: DiscoveryFilters? = nil, promptForGenre: Bool = false) {
+    init(section: DiscoverySection, service: any DiscoveryServing, store: DiaryStore, initialFilters: DiscoveryFilters? = nil, promptForGenre: Bool = false, isAnimationStudio: Bool = false) {
+        self.isAnimationStudio = isAnimationStudio
         _section = State(initialValue: section); self.service = service; self.store = store; self.promptForGenre = promptForGenre
         _filters = State(initialValue: initialFilters ?? DiscoveryFilters(section: section))
         _results = State(initialValue: DiscoveryResults(service: service)); _recommendations = State(initialValue: DiscoveryRecommendations(service: service))
@@ -442,12 +444,12 @@ private struct DiscoveryBrowser: View {
         if section != .daily { return DiscoveryGenre.names(type: filters.type) }
         return Set(DiscoveryTools.unwatched(store.workspace).filter { filters.type == "all" || ($0.isSeries ? "tv" : "movie") == filters.type }.flatMap(\.genres)).sorted()
     }
-    private var busy: Bool { section == .recommended ? (recommendations.loading || !recommendations.checked) : results.loading }
+    private var busy: Bool { section == .recommended ? (recommendations.loading || !recommendations.checked) : results.loading || (section.source == "tmdb" && finishedFilters != filters) }
     var body: some View {
         let title = filters.label ?? section.label
         let tag = filters.keyword != nil
         let symbol = filters.network != nil ? "tv" : filters.company != nil ? "building.2" : section.browseSymbol
-        let subtitle = tag ? "Tag" : filters.network != nil ? "Network" : filters.company != nil ? "Production company" : nil
+        let subtitle = tag ? "Tag" : filters.network != nil ? "Network" : filters.company != nil ? (isAnimationStudio ? "Animation studio" : "Production company") : nil
         ExploreBrowsePage(title: title, symbol: symbol, emoji: tag ? TagEmoji.symbol(for: title) : nil,
                           subtitle: subtitle, artwork: ExploreBrowseHeader.artwork(in: displayed)) {
             VStack(alignment: .leading, spacing: 16) {
@@ -459,7 +461,14 @@ private struct DiscoveryBrowser: View {
             if shownFilters != filters { localLimit = 40; shownFilters = filters }
             guard section.source == "tmdb" else { return }
             guard filters.error(section: section) == nil, !promptForGenre || !filters.genre.isEmpty else { results.clear(); return }
-            do { try await Task.sleep(for: .milliseconds(250)); try Task.checkCancellation(); await results.load(filters.query(section: section)) } catch { }
+            let requested = filters
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                try Task.checkCancellation()
+                await results.load(requested.query(section: section))
+                try Task.checkCancellation()
+                finishedFilters = requested
+            } catch { }
         }.task(id: store.discoveryRevision) { if section == .recommended { await recommendations.load(limit: 24) } }
     }
     private var genreToolbar: some View {

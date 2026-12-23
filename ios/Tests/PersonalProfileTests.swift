@@ -30,7 +30,7 @@ import UIKit
     }
     func testStatisticsShortcutUsesTheProfileStackAndSearchKeepsItsOwnStack() {
         let router = AppRouter(); router.selectedTab = .home
-        router.statsToday()
+        router.statsWeek()
         XCTAssertEqual(router.selectedTab, .more); XCTAssertEqual(router.paths[.more]?.count, 1)
         XCTAssertEqual(router.statsRevision, 1)
         router.search(); XCTAssertEqual(router.selectedTab, .search); XCTAssertEqual(router.paths[.more]?.count, 1)

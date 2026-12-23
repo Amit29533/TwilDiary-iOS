@@ -59,7 +59,7 @@ import BackgroundTasks
     }
 
     /// Schedules background refresh and outbox processing tasks with `BGTaskScheduler`.
-    func scheduleBackgroundTasks(hasPendingOutbox: Bool) {
+    func scheduleBackgroundTasks(store: DiaryStore) {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--ui-testing") { return }
         #endif
@@ -68,14 +68,23 @@ import BackgroundTasks
         refreshRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
         try? BGTaskScheduler.shared.submit(refreshRequest)
 
-        if hasPendingOutbox {
+        if let start = Self.outboxStart(store: store) {
             let processingRequest = BGProcessingTaskRequest(identifier: Self.outboxTaskIdentifier)
             processingRequest.requiresNetworkConnectivity = true
             processingRequest.requiresExternalPower = false
-            processingRequest.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+            processingRequest.earliestBeginDate = start
             try? BGTaskScheduler.shared.submit(processingRequest)
         }
         #endif
+    }
+
+    /// When the waiting edits are worth a background run (nil: nothing is waiting). Simkl's alone
+    /// wait for the time Simkl gave.
+    static func outboxStart(store: DiaryStore, now: Date = .now) -> Date? {
+        let soon = now.addingTimeInterval(15 * 60)
+        if store.hasWaitingEdits || JellyDiary.hasWaiting || (AniListSyncAccount.shared.canSend && !AniListSync.shared.waiting.isEmpty) { return soon }
+        guard SimklAccount.shared.canSend, let simkl = SimklMirror.shared.nextTry else { return nil }
+        return max(soon, simkl)
     }
 
     func endBackgroundExecution() {
@@ -119,7 +128,9 @@ import BackgroundTasks
     private func applyLiveActivityState(_ state: SyncLiveActivityState) {
         currentActivityState = state
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") { return }
+        // Not in tests. One left up by the unit tests had iOS start the app again on its own, just before
+        // the first screen test did: that test got a copy without its options, on the sign-in page.
+        if ProcessInfo.processInfo.arguments.contains("--ui-testing") || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         #endif
         #if canImport(ActivityKit)
         if let id = liveActivityID {
@@ -166,30 +177,15 @@ import BackgroundTasks
 
     #if canImport(BackgroundTasks)
     private func handleAppRefresh(task: BGTask, store: DiaryStore) async {
-        await run(task: task, store: store, includeTransfer: false)
+        await run(task: task, store: store, includeAnime: false)
     }
 
     private func handleOutboxProcessing(task: BGTask, store: DiaryStore) async {
-        await run(task: task, store: store, includeTransfer: true)
+        await run(task: task, store: store, includeAnime: true)
     }
 
-    private func run(task: BGTask, store: DiaryStore, includeTransfer: Bool) async {
-        let work = Task { @MainActor in
-            await store.flushDirectProviders()
-            guard !Task.isCancelled else { return }
-            // Edits waiting for the service your diary is on (sent before it's read) and for the
-            // other services, so they go out without opening the app (Cinopsys's periodic worker).
-            await store.readDiaryServiceIfDue(olderThan: 0)
-            guard !Task.isCancelled else { return }
-            await store.flushDirectProviders()
-            guard !Task.isCancelled else { return }
-            await store.refreshOnForeground()
-            // Alerts kept current without opening the app (a new date learned in the background).
-            if !Task.isCancelled { await EpisodeNotifications.reschedule(store: store) }
-            if includeTransfer, !Task.isCancelled { await store.resumeTraktOnForeground() }
-            if !Task.isCancelled { await ServerBackups.runIfDue(store: store) }
-            if !Task.isCancelled { await GoogleDrive.runIfDue(store: store) }
-        }
+    private func run(task: BGTask, store: DiaryStore, includeAnime: Bool) async {
+        let work = Task { @MainActor in await SyncLanes.background(store, includeAnime: includeAnime) }
         // Told the time is up: the work is stopped and the task said done at once. It was said done only
         // once the work had unwound, and a request slow to notice the cancel kept iOS waiting past its
         // limit, which ends the app.
@@ -201,7 +197,7 @@ import BackgroundTasks
         }
         await work.value
         finisher.finish(success: !work.isCancelled && !store.hasWaitingEdits)
-        scheduleBackgroundTasks(hasPendingOutbox: store.hasWaitingEdits)
+        scheduleBackgroundTasks(store: store)
     }
     #endif
 }

@@ -75,6 +75,7 @@ struct SavedList: Codable, Identifiable, Equatable, Sendable {
 
 /// A list page's bookmark: saves the list to Lists, or takes it back out.
 struct SaveListButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let list: SavedList
     /// In a navigation bar (a plain symbol) rather than a page header (a round icon).
     var inBar = false
@@ -82,13 +83,13 @@ struct SaveListButton: View {
     var body: some View {
         let saved = lists.contains(list)
         Button {
-            withAnimation(.snappy(duration: 0.2)) { lists.toggle(list) }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { lists.toggle(list) }
         } label: {
             if inBar { Image(systemName: saved ? "bookmark.fill" : "bookmark") }
             else { HomeRoundIcon(system: saved ? "bookmark.fill" : "bookmark") }
         }
         .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: saved)
+        .haptic(.selection, trigger: saved)
         .accessibilityLabel(saved ? "Remove from saved lists" : "Save list")
         .accessibilityIdentifier("save-list")
     }
@@ -119,6 +120,7 @@ struct SavedListLink<Label: View>: View {
 /// Lists' Saved section: each saved list as a row (its picture or symbol, name and where it's from).
 /// Long-press to take one out.
 struct SavedListsSection: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var lists: SavedLists { .shared }
     var body: some View {
         if !lists.all.isEmpty {
@@ -131,7 +133,7 @@ struct SavedListsSection: View {
                             .buttonStyle(.plain)
                             .contextMenu {
                                 Button("Remove", systemImage: "bookmark.slash", role: .destructive) {
-                                    withAnimation(.snappy(duration: 0.2)) { lists.remove(list.id) }
+                                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { lists.remove(list.id) }
                                 }
                             }
                             .accessibilityIdentifier("saved-list-" + list.id)

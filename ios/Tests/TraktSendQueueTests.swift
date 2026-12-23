@@ -7,6 +7,31 @@ import TwilDiaryCore
 @MainActor final class TraktSendQueueTests: XCTestCase {
     private func body(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
 
+    func testReconnectingTraktUsesTheQueuedOwnerEvenAfterDisconnect() {
+        let write = TraktDirectStore.PendingWrite(path: "/sync/history", body: Data(), owner: "original")
+        XCTAssertTrue(write.belongs(to: "Original", previous: nil))
+        XCTAssertFalse(write.belongs(to: "other", previous: "other"))
+        let legacy = TraktDirectStore.PendingWrite(path: "/sync/history", body: Data())
+        XCTAssertTrue(legacy.belongs(to: "original", previous: "original"))
+        XCTAssertFalse(legacy.belongs(to: "other", previous: nil))
+    }
+
+    func testQueuedNoteResolvesServerIDAndNeverUsesTemporaryID() throws {
+        let movie = TraktTitleRef(kind: .movie, traktId: 2, tmdbId: 603, name: "Movie")
+        let temporary = TraktNote(id: -42, title: movie, text: "one", updatedAt: nil)
+        let remote = TraktNote(id: 12, title: movie, text: "one", updatedAt: nil)
+        func note(_ text: String) throws -> Data { try body(["movie": ["ids": ["tmdb": 603]], "notes": text]) }
+        let create = try TraktDirectStore.noteDelivery(note("two"), notes: [temporary])
+        XCTAssertEqual(create.path, "/notes")
+        XCTAssertNotNil(create.body)
+        let edit = try TraktDirectStore.noteDelivery(note("two"), notes: [temporary, remote])
+        XCTAssertEqual(edit.path, "/notes/12")
+        XCTAssertEqual(edit.method, "PUT")
+        XCTAssertEqual(try TraktDirectStore.noteDelivery(note(""), notes: [remote]).method, "DELETE")
+        XCTAssertNil(try TraktDirectStore.noteDelivery(note(""), notes: []).body)
+        XCTAssertNil(try TraktDirectStore.noteDelivery(note("one"), notes: [remote]).body)
+    }
+
     func testRemovalFindsJustAddedPlaysByTheirTime() throws {
         let show = TraktTitleRef(kind: .show, traktId: 1, tmdbId: 1399, name: "Show")
         let movie = TraktTitleRef(kind: .movie, traktId: 2, tmdbId: 603, name: "Movie")

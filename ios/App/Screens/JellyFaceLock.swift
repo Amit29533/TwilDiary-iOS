@@ -9,6 +9,7 @@ import LocalAuthentication
     static let shared = JellyFaceLock()
 
     private(set) var unlocked = false
+    private(set) var problem: String?
     /// The phone has no passcode (nor Face ID) to check against: the lock stays shut and says so.
     private(set) var unavailable = false
     /// Whether the phone can check it's you (a passcode is set; Face ID is offered on top).
@@ -31,7 +32,7 @@ import LocalAuthentication
         // lock that let anyone in; now it stays shut and the cover says how to go on.
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else { unavailable = true; return }
         unavailable = false
-        if (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock JellySpace")) == true {
+        if (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock JellySpace")) == true, !covered, enabled {
             unlocked = true
         }
     }
@@ -39,30 +40,50 @@ import LocalAuthentication
     /// anyone holding the phone could.
     func confirm(_ reason: String) async -> Bool {
         let context = LAContext()
-        var problem: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem) else { return true }
-        return (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
+        problem = nil
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+            problem = "Device authentication is unavailable. Check the passcode in iOS Settings."
+            return false
+        }
+        let confirmed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)) == true
+        if !confirmed { problem = "Authentication failed or was cancelled. The lock stays on." }
+        return confirmed
     }
     /// Just turned on: you're here, so it starts unlocked (it locks the next time you leave).
     func turnedOn() { unlocked = true }
     /// About to open JellySpace: Face ID first when it's locked. True when it may open.
     func enter() async -> Bool {
-        guard enabled, !unlocked else { return true }
+        guard enabled else { return true }
+        guard !covered else { return false }
+        if unlocked { return true }
         await unlock()
-        // No passcode to unlock with: the page opens behind its cover, which offers to turn the lock off.
-        return unlocked || unavailable
+        return unlocked && !covered
     }
     /// Left JellySpace: the next time in, Face ID first.
     func relock() { if enabled { unlocked = false } }
 
-    // JellySpace's home locks again as you leave it. Its pages and its player open from the diary too
+    // JellySpace locks again as you go back to the diary. Its pages and its player open from the diary too
     // (a title's page has Play and Open in JellySpace), and leaving those left it unlocked.
 
     /// Where JellySpace's pages begin in each tab's stack.
     @ObservationIgnored private var roots: [AppTab: Int] = [:]
     @ObservationIgnored private var depths: [AppTab: Int] = [:]
     @ObservationIgnored private var check: Task<Void, Never>?
+    /// JellySpace itself is open, with its own tabs (AppRouter.inSpace): nothing in it locks it again.
+    @ObservationIgnored private var spaceOpen = false
 
+    /// Into JellySpace, or back to the diary: then it locks once its pages are off the screen (sooner,
+    /// it would ask for your face on the way out).
+    func spaceChanged(open: Bool) {
+        spaceOpen = open
+        check?.cancel()
+        guard !open else { return }
+        check = Task {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, !spaceOpen, roots.isEmpty else { return }
+            relock()
+        }
+    }
     /// A JellySpace page has opened in this tab, at this depth.
     func opened(_ tab: AppTab, depth: Int) { roots[tab] = min(roots[tab] ?? depth, depth) }
     /// A tab's stack has changed. Looked at once the page going has gone: locked sooner, it would ask
@@ -77,11 +98,11 @@ import LocalAuthentication
             let open = roots.filter { (depths[$0.key] ?? 0) >= $0.value }
             guard open.count < roots.count else { return }
             roots = open
-            if open.isEmpty { relock() }
+            if open.isEmpty, !spaceOpen { relock() }
         }
     }
     /// A video opened from a diary page has closed.
-    func leftPlayer() { if roots.isEmpty { relock() } }
+    func leftPlayer() { if roots.isEmpty, !spaceOpen { relock() } }
 
     /// The app's coming and going (from the root view).
     func phase(_ phase: ScenePhase) {
@@ -112,19 +133,15 @@ private struct JellyFaceLockCover: ViewModifier {
                 ZStack {
                     Rectangle().fill(.ultraThickMaterial).ignoresSafeArea()
                     if !lock.covered && lock.unavailable {
-                        // No passcode to unlock with: set one, or turn the lock off here (the settings it's
-                        // turned off in are behind it too). Nothing to check before that: there's no passcode.
                         VStack(spacing: 12) {
                             Image(systemName: "lock.slash").font(.app(size: 42, weight: .light)).foregroundStyle(HomeStyle.primary)
-                            Text("No passcode on this iPhone").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            Text("The lock needs a passcode. Set one in iOS Settings, or turn the lock off.")
+                            Text("Device authentication unavailable").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                            Text("Check the passcode in iOS Settings, then try again.")
                                 .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.center).padding(.horizontal, 36)
                             Button { Task { await lock.unlock() } } label: {
                                 Text("Try again").font(.app(size: 15, weight: .semibold)).padding(.horizontal, 22).frame(height: 40)
                             }
                             .buttonStyle(.borderedProminent).padding(.top, 4)
-                            Button("Turn the lock off") { on = false }
-                                .font(.app(size: 15, weight: .semibold)).accessibilityIdentifier("jellyspace-face-lock-off")
                         }
                     } else if !lock.covered {
                         VStack(spacing: 16) {
@@ -152,7 +169,8 @@ private struct JellyPagePlace: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onAppear {
-            guard !noted else { return }
+            // In JellySpace's own tabs, leaving the tabs is what locks it (spaceChanged).
+            guard !noted, !router.selectedTab.inJellySpace else { return }
             noted = true
             JellyFaceLock.shared.opened(router.selectedTab, depth: router.paths[router.selectedTab]?.count ?? 0)
         }

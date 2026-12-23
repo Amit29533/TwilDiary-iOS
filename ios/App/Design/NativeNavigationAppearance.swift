@@ -44,12 +44,17 @@ import OSLog
         }
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
-            // A page asked for from a poster grows out of it as a card (CardTransition), which fades the
-            // bar in itself (and sets up its Back and swipe).
-            if let navigation = owningNavigation(), navigation.viewControllers.count > 1,
-               let page = navigation.topViewController, page !== navigation.viewControllers.first, view.isDescendant(of: page.view),
-               CardTransition.open(page: page, navigation: navigation) != nil {
-                applyTabBarVisibility(animated: animated); return
+            if animated, !detail, !UIAccessibility.isReduceMotionEnabled,
+               let navigation = owningNavigation(), let coordinator = navigation.transitionCoordinator,
+               !coordinator.isInteractive, let root = navigation.viewControllers.first,
+               coordinator.viewController(forKey: .from) === root {
+                // The root has its own large title. Let it move clear of the
+                // fixed Back button before the navigation bar becomes visible.
+                let fade = CAKeyframeAnimation(keyPath: "opacity")
+                fade.values = [0, 0, 1]
+                fade.keyTimes = [0, 0.55, 1]
+                fade.duration = min(0.32, coordinator.transitionDuration)
+                navigation.navigationBar.layer.add(fade, forKey: "diaryRootPush")
             }
             fadeNavigationBar(appearing: true)
             // viewWillAppear runs before the page is in the hierarchy, so the old

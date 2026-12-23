@@ -23,15 +23,23 @@ struct JellyFolderRoute: Hashable {
     static var latest: [String: [JellyfinClient.Item]] = [:]
     static var nextUp: [JellyfinClient.Item] = []
     static var forYou: JellyForYou?
+    /// How many titles each library holds, once asked.
+    static var counts: [String: Int] = [:]
     /// Discover's shelves, and the server, user and hidden libraries they were drawn for.
     static var discover: JellyDiscover?
     static var discoverKey: String?
+    /// Another server: nothing of the last one's.
+    static func forget() {
+        server = nil; at = nil; libraries = []; resume = []; favourites = []; collections = []
+        latest = [:]; nextUp = []; forYou = nil; counts = [:]; discover = nil; discoverKey = nil
+    }
 }
 
-/// JellySpace: your Jellyfin server, played by AetherEngine straight from the file (Jellyfin's static
-/// stream, nothing converted). Continue watching, Next up, your libraries and what's newest; a search
-/// over every film and episode; any library or folder opens in JellyFolderPage. Opens from the
-/// TwilDiary logo on Home. The player is JellyPlayerView.
+/// JellySpace's Home tab: your Jellyfin server, played by AetherEngine straight from the file (Jellyfin's
+/// static stream, nothing converted). For You (the top poster, Continue Watching, the rows picked from
+/// your diary, what's newest); a library's own rows behind its chip; every genre behind Categories. Any
+/// library or folder opens in JellyFolderPage. JellySpace opens from the TwilDiary logo on the diary's
+/// Home, with tabs of its own. The player is JellyPlayerView.
 struct JellySpaceView: View {
     @PosterSizing private var posterSize
     /// Names under posters (Settings → JellySpace → Home → Posters → Titles); off is the Netflix look:
@@ -44,10 +52,6 @@ struct JellySpaceView: View {
     @AppStorage(JellyPrefs.hiddenKey) private var hiddenRaw = "{}"
     /// Libraries switched off for recommendations (Settings → JellySpace → Home → My Media).
     @AppStorage(JellyRecommendOff.key) private var recommendOffRaw = ""
-    @State private var seerrResults: [JellySeerr.Result] = []
-    @State private var requested: Set<Int> = []
-    @State private var requestNotice: String?
-    @State private var results: [JellyfinClient.Item] = []
     @State private var resume: [JellyfinClient.Item] = []
     @State private var libraries: [JellyfinLibrary] = []
     @State private var latest: [String: [JellyfinClient.Item]] = [:]
@@ -65,37 +69,30 @@ struct JellySpaceView: View {
     @AppStorage(JellyPrefs.themeCountKey) private var themeCount = 3
     /// Discover: genres, the Top 10, hidden gems, tonight's genre, and every library's random shelf.
     @State private var discover: JellyDiscover?
-    @State private var query = ""
-    @State private var searching = false
-    @State private var searchRunning = false
+    /// The chip chosen: For You, one library, or Categories.
+    @State private var page = Page.forYou
+    @State private var rowsRequest = UUID()
+    @State private var rowsOwner: String?
     @State private var loading = false
     @State private var loaded = false
     @State private var failure: String?
     @State private var playing: JellyPlayback?
-    /// "JellySpace" in the top bar once the page has scrolled (the big poster gone under the bar).
-    /// The status bar and top bar's height: the big title sits in the bar's row, My Media under it.
+    /// The status bar and top bar's height: the chips sit just under the bar's row.
     @State private var topInset: CGFloat = 0
     /// The top card on show (its colours light the top of the page).
     @State private var hero = JellyHeroSelection()
-    @Environment(AppRouter.self) private var router
-    /// Where JellySpace sits in its tab's stack (to tell leaving it from going deeper).
-    @State private var entry: (tab: AppTab, depth: Int)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    enum Page: Hashable { case forYou, library(String), categories }
 
     /// The home, with the hooks added later kept apart from its long body (which the compiler checks
     /// in one go).
     var body: some View {
         home
             .jellyFaceLock()
-            .jellyPage()
-            // Face ID lock: leaving JellySpace (back out of it) locks it, so tapping into it again
-            // scans your face before anything shows. Going deeper (a title, the player) doesn't.
-            .onAppear { if entry == nil { entry = (router.selectedTab, router.paths[router.selectedTab]?.count ?? 0) } }
-            .onDisappear {
-                if let entry, (router.paths[entry.tab]?.count ?? 0) < entry.depth { JellyFaceLock.shared.relock() }
-            }
+            .jellyPicks()
             .task(id: discoverID) { await loadDiscover() }
             // A library switched on or off for recommending: For you and the dynamic rows again.
-            .onChange(of: recommendOffRaw) { _, _ in Task { await loadRows() } }
+            .onChange(of: recommendOffRaw) { _, _ in forYou = nil; Task { await loadRows() } }
             // A library or title hidden or shown again: the tags without it, or with it.
             .onChange(of: hiddenRaw) { _, _ in Task { await loadTags() } }
     }
@@ -106,108 +103,91 @@ struct JellySpaceView: View {
     @AppStorage("jellyspace.userID") private var watchingAs = ""
     @AppStorage("jellyspace.account.user") private var signedInAs = ""
 
-    /// Explore's layout: the big poster at the top (the newest films and shows), then the shelves
-    /// at Explore's sizes.
+    /// The chosen page, or For You once its library has gone (hidden, or not on this server).
+    private var showing: Page {
+        if case .library(let id) = page, !visibleLibraries.contains(where: { $0.id == id }) { return .forYou }
+        return page
+    }
     @ViewBuilder private var home: some View {
-        // Searching: the search page under the top bar and the search field (Recommended for you until
-        // something's typed, then the results).
-        let showsResults = searching
-        EdgeToEdgeScroll(artworkUnderBar: !showsResults) {
+        let showing = showing
+        JellyTabScroll(tab: .jellyHome, artworkUnderBar: true) {
             VStack(alignment: .leading, spacing: 22) {
                 if let client = JellySpace.client {
-                    let picks = showsResults || JellyHomeRow.hidden(hiddenRowsRaw).contains(.hero) ? [] : heroPicks
+                    let picks = showing != .forYou || JellyHomeRow.hidden(hiddenRowsRaw).contains(.hero) ? [] : heroPicks
                     // The first load: the page's own shape (the top poster, its title and Play, the first
                     // rows) under the bar, instead of a shelf of blanks behind the top buttons.
-                    let firstLoad = loading && !loaded && !showsResults && failure == nil
-                    if !showsResults {
-                        // Netflix's top: the title and your libraries on the page, under the back button's
-                        // row; then the poster as a card; the poster's colours glowing behind them.
-                        VStack(alignment: .leading, spacing: 14) {
-                            homeHeader()
-                            if firstLoad { JellyHomeSkeleton() }
-                            else if !picks.isEmpty { JellyHeroCarousel(items: picks, client: client, playing: $playing, selection: hero) }
-                        }
-                        .background(alignment: .top) { JellyHeroGlow(picks: picks, client: client, selection: hero, topInset: topInset) }
-                    }
-                    VStack(alignment: .leading, spacing: 22) {
-                        if let failure { RetryNotice(message: failure) { Task { await loadHome() } } }
-                        if showsResults && query.isEmpty {
-                            suggestionsSection(client)
-                        } else if showsResults {
-                            if results.isEmpty && !searchRunning { Text("Nothing matches “\(query)”.").font(.subheadline).foregroundStyle(.secondary) }
-                            JellyGrid(items: shown(results), client: client, playing: $playing)
-                            if !seerrResults.isEmpty { requestSection }
-                        } else if firstLoad {
-                            EmptyView()
-                        } else {
-                            // Your order and choice of rows (Settings → JellySpace).
-                            // Each section in your order (Settings → JellySpace), each library's rows on their own.
-                            let off = JellyHomeRow.hiddenSections(hiddenRowsRaw, libraries: visibleLibraries)
-                            ForEach(JellyHomeRow.sections(rowsRaw, libraries: visibleLibraries).filter { !off.contains($0.id) }) { section in
-                                homeSection(section, client: client)
-                            }
+                    let firstLoad = loading && !loaded && failure == nil
+                    // The chips on the page, under the bar's row; then the poster as a card; the poster's
+                    // colours glowing behind them.
+                    VStack(alignment: .leading, spacing: 14) {
+                        homeHeader()
+                        if firstLoad { JellyHomeSkeleton() }
+                        else if !picks.isEmpty {
+                            JellyHeroCarousel(items: picks, client: client, playing: $playing, selection: hero).transition(rising)
                         }
                     }
-                    .padding(.horizontal, 14).padding(.top, showsResults ? 64 : 0)
+                    .background(alignment: .top) { JellyHeroGlow(picks: picks, client: client, selection: hero, topInset: topInset) }
+                    if let failure { RetryNotice(message: failure) { Task { await loadHome() } }.padding(.horizontal, 14) }
+                    if !firstLoad { pageRows(showing, client: client) }
                 } else {
-                    NavigationLink(value: AppDestination.jellyfin) {
-                        HStack(spacing: 10) {
-                            Image(systemName: "server.rack").font(.app(size: 18, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                            Text("Connect Jellyfin").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").font(.app(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-                        }.padding(.horizontal, 14).frame(minHeight: 50).diaryPanel(padding: 0, radius: 14).contentShape(Rectangle())
-                    }.buttonStyle(.springPress).accessibilityIdentifier("jellyspace-connect").padding(.horizontal, 14).padding(.top, 72)
+                    JellyConnectRow().padding(.horizontal, 14).padding(.top, topInset + 14)
                 }
             }.padding(.bottom, 110)
         }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
         .diaryScreenBackground()
-        // The search field floats on glass just under the top bar's buttons, over the page (which
-        // stays as it is until something's typed).
-        .overlay(alignment: .top) {
-            if searching {
-                SearchField(placeholder: "Search Jellyfin", text: $query, label: "Search Jellyfin", autoFocus: true, glass: true)
-                    .padding(.horizontal, 14).padding(.top, 6)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
+        .jellyTabTitle { JellySpaceBarTitle() }
         .toolbar {
-            ToolbarItem(placement: .principal) { JellySpaceBarTitle() }
-            if JellySpace.client != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(searching ? "Close search" : "Search", systemImage: searching ? "xmark" : "magnifyingglass") {
-                        withAnimation(.easeInOut(duration: 0.2)) { searching.toggle() }
-                        if !searching { query = "" }
-                    }
-                    // White, as the back button beside it (not the accent blue).
-                    .tint(HomeStyle.primary)
-                    .accessibilityIdentifier("jellyspace-search")
-                }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: AppDestination.jellyspaceSettings) {
+                    Image(systemName: "slider.horizontal.3").font(.app(size: 17, weight: .medium)).foregroundStyle(HomeStyle.primary)
+                }.accessibilityLabel("JellySpace settings").accessibilityIdentifier("jellyspace-settings")
             }
         }
         .safeAreaInset(edge: .bottom) { JellyMiniPlayer().padding(.bottom, 4) }
-        .task { await appear() }
+        .task(id: watchingAs + "|" + signedInAs + "|\(JellyServers.shared.turn)|\(JellyRoute.shared.away)") { await appear() }
         // A new number of Dynamic recommendations rows: made again from the kept index (no network).
         .onChange(of: themeCount) { _, _ in Task { await loadThemes() } }
         .refreshable {
             await loadHome()
             await loadDiscover(force: true)
         }
-        .task(id: query) {
-            guard !query.isEmpty else { results = []; seerrResults = []; searchRunning = false; return }
-            searchRunning = true
-            // A pause after typing, so a search goes once per word, not once per letter.
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, let client = JellySpace.client else { return }
-            let found = (try? await client.videos(search: query.trimmingCharacters(in: .whitespacesAndNewlines))) ?? []
-            guard !Task.isCancelled else { return }
-            results = found
-            searchRunning = false
-            // What isn't on the server, from Jellyseerr when it's set up.
-            if let seerr = JellySpace.seerr { seerrResults = (try? await seerr.search(query.trimmingCharacters(in: .whitespacesAndNewlines))) ?? [] }
+        .steadyCover(item: $playing, onDismiss: { Task { await loadRows() } }) { JellyPlayerView(playback: $0) }
+    }
+    /// A page's rows come in with a short rise; what they replace goes at once.
+    private var rising: AnyTransition {
+        .asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)), removal: .identity)
+    }
+    /// Under the chips: your rows, a library's own, or every genre.
+    @ViewBuilder private func pageRows(_ page: Page, client: JellyfinClient) -> some View {
+        Group {
+            switch page {
+            case .forYou:
+                VStack(alignment: .leading, spacing: 22) {
+                    // Each section in your order (Settings → JellySpace), each library's rows on their own.
+                    let off = JellyHomeRow.hiddenSections(hiddenRowsRaw, libraries: visibleLibraries)
+                    ForEach(JellyHomeRow.sections(rowsRaw, libraries: visibleLibraries).filter { !off.contains($0.id) }) { section in
+                        homeSection(section, client: client)
+                    }
+                }
+            case .library(let id):
+                if let library = visibleLibraries.first(where: { $0.id == id }) {
+                    JellyLibraryHome(library: library, client: client, playing: $playing)
+                }
+            case .categories:
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Categories").font(.app(size: 28, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader)
+                    JellyGenreTiles(tiles: genreTiles, client: client)
+                }
+            }
         }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await loadRows() } }) { JellyPlayerView(playback: $0) }
+        .padding(.horizontal, 14)
+        .id(page).transition(rising)
+    }
+    /// Every genre: from your picks (the ones you like most first, each with a picture), or by name until they're ready.
+    private var genreTiles: [JellyGenreTile] {
+        let picked = JellyPickStore.shared.home.genres
+        return picked.isEmpty ? (discover?.genres ?? []).compactMap { genre in genre.Name.map { JellyGenreTile(name: $0, cover: nil) } } : picked
     }
 
     private var hidden: [String: String] { JellyHidden.decode(hiddenRaw) }
@@ -247,6 +227,14 @@ struct JellySpaceView: View {
         // The poster and My Media's chips are at the top, not among the rows.
         case .hero, .media: EmptyView()
         case .resume: if !continueItems.isEmpty { continueRow(client) }
+        // Picked from your diary (JellyPicker).
+        case .because: if let row = JellyPickStore.shared.home.because { JellyPickRowView(row: row, client: client, playing: $playing) }
+        case .planned:
+            if let row = JellyPickStore.shared.home.planned { JellyPickRowView(row: row, client: client, playing: $playing) }
+        case .almost:
+            if let row = JellyPickStore.shared.home.almost {
+                JellyPickRowView(row: row, client: client, playing: $playing, lines: JellyRowLines.seasons(row.items))
+            }
         case .favourites:
             let items = shown(favourites)
             if !items.isEmpty { tileRow("Favourites", items: items, client: client, more: JellyListRoute(kind: .favourites, name: "Favourites")) }
@@ -291,85 +279,12 @@ struct JellySpaceView: View {
         }
     }
 
-    /// Search before anything's typed: Recommended for you, as Netflix's search page has it.
-    @ViewBuilder private func suggestionsSection(_ client: JellyfinClient) -> some View {
-        let items = suggestions
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                heading("Recommended for you")
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(items, id: \.Id) { item in JellySuggestionRow(item: item, client: client, playing: $playing) }
-                }
-            }
-        }
-    }
-    /// About twenty titles from your recommendations (Because you watched, the Dynamic rows, Hidden
-    /// gems, Recently added), taking turns so each has a say: films and shows, unwatched, no repeats,
-    /// none from a library switched off for recommendations or hidden.
-    private var suggestions: [JellyfinClient.Item] {
-        let recent = recommendLibraries.flatMap { latest[$0.id] ?? [] }
-        let pools: [[JellyfinClient.Item]] = [forYou?.items ?? [], themes.flatMap(\.items), gemItems, recent].map(shown)
-        var seen = Set<String>(), out: [JellyfinClient.Item] = []
-        var index = 0
-        while out.count < 20, pools.contains(where: { $0.count > index }) {
-            for pool in pools where pool.count > index && out.count < 20 {
-                let item = pool[index]
-                guard item.kind == "Movie" || item.kind == "Series", item.UserData?.Played != true,
-                      !JellyServerEdits.shared.isDeleted(item), seen.insert(item.Id).inserted else { continue }
-                out.append(item)
-            }
-            index += 1
-        }
-        return out
-    }
-    /// Search results that aren't on the server: request them through Jellyseerr.
-    private var requestSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            heading("Request")
-            ForEach(seerrResults.prefix(12)) { result in
-                HStack(spacing: 12) {
-                    Artwork(path: result.posterPath, title: result.label, initialsOnly: false)
-                        .frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 6))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(result.label).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2)
-                        Text([result.year, result.mediaType == "tv" ? "Show" : "Movie"].compactMap { $0 }.joined(separator: " · "))
-                            .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    requestButton(result)
-                }
-            }
-            if let requestNotice { Text(requestNotice).font(.footnote).foregroundStyle(.secondary) }
-        }
-    }
-    @ViewBuilder private func requestButton(_ result: JellySeerr.Result) -> some View {
-        let status = requested.contains(result.id) ? 2 : result.status
-        if status >= 2 {
-            Text(status == 5 ? "Available" : status == 4 ? "Partly there" : "Requested")
-                .font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
-        } else {
-            Button {
-                guard let seerr = JellySpace.seerr else { return }
-                Task {
-                    do {
-                        try await seerr.request(result)
-                        requested.insert(result.id)
-                        requestNotice = nil
-                    } catch {
-                        requestNotice = FriendlyError.message(error)
-                    }
-                }
-            } label: {
-                Text("Request").font(.app(size: 13, weight: .bold)).foregroundStyle(ThemeStore.current.accentInk)
-                    .padding(.horizontal, 14).frame(height: 32).background(ThemeStore.accent, in: Capsule())
-            }.buttonStyle(.plain).accessibilityIdentifier("jellyspace-request-\(result.id)")
-        }
-    }
-
-    /// Up to eight of the newest films and shows with a backdrop, taking turns between libraries.
+    /// Up to eight for the top poster: the newest and your top picks (hidden gems until those are known),
+    /// taking turns, each with a backdrop.
     private var heroPicks: [JellyfinClient.Item] {
         let newest = newestPicks
-        let spotlight = shown(discover?.gems ?? []).filter { !($0.BackdropImageTags ?? []).isEmpty }
+        let best = JellyPickStore.shared.home.top.map { Array($0.items.prefix(8)) } ?? discover?.gems ?? []
+        let spotlight = shown(best).filter { !($0.BackdropImageTags ?? []).isEmpty }
         var picks: [JellyfinClient.Item] = [], seen = Set<String>()
         for index in 0..<max(newest.count, spotlight.count) where picks.count < 8 {
             for item in [index < newest.count ? newest[index] : nil, index < spotlight.count ? spotlight[index] : nil].compactMap({ $0 })
@@ -398,57 +313,43 @@ struct JellySpaceView: View {
         Text(text).font(.app(size: 20, weight: .semibold)).tracking(-0.2).foregroundStyle(HomeStyle.primary).lineLimit(1).accessibilityAddTraits(.isHeader)
     }
 
-    /// Your libraries as small pills (each library's newest have a row of their own further down).
-    /// The top of the home: "JellySpace" with Jellyfin's logo, large, in the top bar's row (the search
-    /// button beside it), and My Media's libraries under it as text on glass, in your order (Settings →
-    /// JellySpace → My Media). White over the poster; the page's own colour without one.
+    /// The chips under the bar: For You, each library in your order (Settings → JellySpace → My Media),
+    /// and Categories. Each changes the page in place; the one chosen is solid.
     private func homeHeader() -> some View {
-        let ink = HomeStyle.primary
         let chips = JellyHomeRow.hidden(hiddenRowsRaw).contains(.media) ? [] : JellyMediaOrder.sorted(visibleLibraries, mediaOrderRaw)
+        let showing = showing
         return VStack(alignment: .leading, spacing: 8) {
             if !chips.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(chips) { library in
-                            NavigationLink(value: JellyFolderRoute(id: library.id, name: library.name, kind: "CollectionFolder", type: library.type)) {
-                                chip(Text(library.name), ink: ink)
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            chipButton("For You", page: .forYou, showing: showing, proxy: proxy, identifier: "jellyspace-for-you")
+                            ForEach(chips) { library in
+                                chipButton(library.name, page: .library(library.id), showing: showing, proxy: proxy, identifier: "jellyspace-library-" + library.id)
+                                    .contextMenu { Button("Hide library", systemImage: "eye.slash") { JellyHidden.hide(library.id, name: library.name) } }
                             }
-                            .buttonStyle(.springPress).accessibilityIdentifier("jellyspace-library-" + library.id)
-                            .contextMenu { Button("Hide library", systemImage: "eye.slash") { JellyHidden.hide(library.id, name: library.name) } }
-                        }
-                        // Categories: every genre, each opening its list.
-                        if let genres = discover?.genres, !genres.isEmpty {
-                            Menu {
-                                ForEach(genres, id: \.Id) { genre in
-                                    Button(genre.Name ?? "Genre") {
-                                        router.paths[router.selectedTab, default: NavigationPath()]
-                                            .append(JellyListRoute(kind: .genre, id: genre.Id, name: genre.Name ?? "Genre"))
-                                    }
-                                }
-                            } label: {
-                                chip(Text("Categories \(Image(systemName: "chevron.down"))"), ink: ink)
+                            if !genreTiles.isEmpty {
+                                chipButton("Categories", page: .categories, showing: showing, proxy: proxy, identifier: "jellyspace-categories")
                             }
-                            .buttonStyle(.springPress).accessibilityLabel("Categories").accessibilityIdentifier("jellyspace-categories")
                         }
                     }
+                    .scrollIndicators(.hidden).scrollClipDisabled()
+                    .contentMargins(.horizontal, 16, for: .scrollContent)
                 }
-                .scrollIndicators(.hidden).scrollClipDisabled()
-                .contentMargins(.horizontal, 16, for: .scrollContent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Just under the back and search buttons (with "JellySpace" between them).
+        // Just under the bar's row.
         .padding(.top, topInset + 6)
     }
-
-    /// One of the chips under the title, as Netflix has them: the name on glass with a fine edge
-    /// (readable over any picture).
-    private func chip(_ label: Text, ink: Color) -> some View {
-        label.font(.app(size: 14, weight: .semibold)).foregroundStyle(ink).lineLimit(1)
-            .padding(.horizontal, 16).frame(height: 36)
-            .glassEffect(.regular.interactive(), in: Capsule())
-            .overlay { Capsule().strokeBorder(ink.opacity(0.18), lineWidth: 0.5) }
-            .contentShape(Capsule())
+    private func chipButton(_ name: String, page: Page, showing: Page, proxy: ScrollViewProxy, identifier: String) -> some View {
+        Button {
+            guard showing != page else { return }
+            withAnimation(.easeOut(duration: 0.24)) { self.page = page }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { proxy.scrollTo(page, anchor: .center) }
+        } label: { JellyChip(text: Text(name), on: showing == page) }
+            .buttonStyle(.springPress).id(page)
+            .accessibilityAddTraits(showing == page ? .isSelected : []).accessibilityIdentifier(identifier)
     }
 
     /// Continue Watching: what you stopped partway through, then the next episode of each show you're
@@ -540,7 +441,7 @@ struct JellySpaceView: View {
             HStack(spacing: 8) {
                 ForEach(genres, id: \.Id) { genre in
                     NavigationLink(value: JellyListRoute(kind: .genre, id: genre.Id, name: genre.Name ?? "Genre")) {
-                        Text(genre.Name ?? "").font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                        Text(genre.Name ?? "").font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines()
                             .padding(.horizontal, 14).frame(height: 34).background(Color.primary.opacity(0.09), in: Capsule()).contentShape(Capsule())
                     }.buttonStyle(.springPress).accessibilityIdentifier("jellyspace-genre-" + genre.Id)
                 }
@@ -591,14 +492,14 @@ struct JellySpaceView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .bottom, spacing: 4) {
                     ForEach(Array(shown(shelf.items).prefix(10).enumerated()), id: \.element.Id) { index, item in
-                        NavigationLink(value: JellyDetailRoute(id: item.Id, name: item.Name ?? "")) {
+                        CardLink(value: JellyDetailRoute(id: item.Id, name: item.Name ?? "")) {
                             HStack(alignment: .bottom, spacing: -20) {
                                 Text("\(index + 1)").font(.app(size: 104, weight: .black)).tracking(-6)
                                     .foregroundStyle(HomeStyle.primary.opacity(0.18)).fixedSize().offset(y: 16)
                                 JellyPosterImage(item: item, client: client)
                                     .frame(width: posterSize.homeWidth, height: posterSize.homeWidth * 1.5)
                                     .clipShape(RoundedRectangle(cornerRadius: 16))
-                                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
+                                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline)).posterArtwork()
                             }.contentShape(Rectangle())
                         }
                         .buttonStyle(.springPress).accessibilityLabel("Number \(index + 1): " + (item.Name ?? ""))
@@ -622,7 +523,7 @@ struct JellySpaceView: View {
                 LazyHStack(alignment: .top, spacing: shelfGap) {
                     ForEach(items, id: \.Id) { item in
                         JellyTile(item: item, client: client, playing: $playing, home: true)
-                            .overlay(alignment: .topLeading) { if let score = item.CommunityRating, score > 0 { PosterScoreBadge(score: score) } }
+                            .overlay(alignment: Studio.badgeCorner(.topLeading)) { if let score = item.CommunityRating, score > 0 { PosterScoreBadge(score: score) } }
                             .frame(width: posterSize.homeWidth * 1.4)
                     }
                 }
@@ -694,7 +595,7 @@ struct JellySpaceView: View {
         let off = JellyHomeRow.hidden(hiddenRowsRaw)
         guard !off.contains(.hero) || !JellyHomeRow.discoverRows.isSubset(of: off) else { return }
         guard let client = JellySpace.client, let user = await JellyfinUser.id(client) else { return }
-        let key = client.base.absoluteString + "|" + user + "|" + hiddenRaw + "|" + recommendOffRaw
+        let key = client.place + "|" + user + "|" + hiddenRaw + "|" + recommendOffRaw
         if !force, JellyHomeCache.discoverKey == key, let cached = JellyHomeCache.discover {
             discover = cached
             return
@@ -729,7 +630,7 @@ struct JellySpaceView: View {
         let id = item.Id
         Task {
             guard let user = await JellyfinUser.id(client) else { return }
-            try? await client.savePosition(id, user: user, seconds: 0)
+            JellyPlaybackWrites().save(client, id: id, user: user, position: 0, duration: 0)
         }
     }
 
@@ -741,8 +642,15 @@ struct JellySpaceView: View {
         // rows under them down.
         if themes.isEmpty || tagCircles.isEmpty { Task { await loadThemes() } }
         // The rows were loaded for a server and a user: another user (or server) loads afresh.
-        let server = client.base.absoluteString + "|" + (await JellyfinUser.id(client) ?? "")
+        let server = client.place + "|" + (await JellyfinUser.id(client) ?? "")
+        guard !Task.isCancelled else { return }
+        if let rowsOwner, rowsOwner != server {
+            rowsRequest = UUID()
+            libraries = []; resume = []; nextUp = []; favourites = []; collections = []
+            latest = [:]; forYou = nil; themes = []; tagCircles = []; loaded = false
+        }
         if libraries.isEmpty, JellyHomeCache.server == server, JellyHomeCache.at != nil {
+            rowsOwner = server
             libraries = JellyHomeCache.libraries; resume = JellyHomeCache.resume; favourites = JellyHomeCache.favourites
             collections = JellyHomeCache.collections; latest = JellyHomeCache.latest
             nextUp = JellyHomeCache.nextUp; forYou = JellyHomeCache.forYou; loaded = true
@@ -750,11 +658,12 @@ struct JellySpaceView: View {
         // Just launched: the rows saved last time, at once (no blank page while the server answers);
         // they're refreshed in place below.
         if libraries.isEmpty, JellyHomeCache.at == nil, let saved = await JellyDiskCache.load(JellyHomeSnapshot.self, name: "home"),
-           saved.server == server, libraries.isEmpty {
+           saved.server == server, libraries.isEmpty, !Task.isCancelled {
+            rowsOwner = server
             libraries = saved.libraries; resume = saved.resume; nextUp = saved.nextUp; favourites = saved.favourites
             collections = saved.collections; latest = saved.latest; forYou = saved.forYou; loaded = true
         }
-        if JellyHomeCache.server == server, let at = JellyHomeCache.at, Date.now.timeIntervalSince(at) < 60, !libraries.isEmpty { return }
+        if rowsOwner == server, JellyHomeCache.server == server, let at = JellyHomeCache.at, Date.now.timeIntervalSince(at) < 60, !libraries.isEmpty { return }
         await loadHome()
     }
     private func loadHome() async {
@@ -770,19 +679,37 @@ struct JellySpaceView: View {
     /// A row whose request fails (the server off, or away from home) keeps what it had: no answer isn't
     /// an empty one, and the empty rows replaced the good ones, on screen and in what's kept.
     private func loadRows(listLibraries: Bool = false) async {
-        guard let client = JellySpace.client, let user = await JellyfinUser.id(client) else { return }
+        guard !Task.isCancelled, let client = JellySpace.client else { return }
+        let request = UUID()
+        rowsRequest = request
+        let viewer = (watchingAs, signedInAs)
+        func active() -> Bool {
+            !Task.isCancelled && rowsRequest == request && viewer == (watchingAs, signedInAs)
+                && JellySpace.client?.base == client.base
+        }
+        guard let user = await JellyfinUser.id(client), active() else { return }
+        let owner = client.place + "|" + user
+        if rowsOwner != owner {
+            libraries = []; resume = []; nextUp = []; favourites = []; collections = []
+            latest = [:]; forYou = nil; themes = []
+            rowsOwner = owner
+        }
+        var complete = true
         JellyIndexStore.warm(client: client, user: user)
         Task { await JellyServerEdits.shared.check(client: client) }
         async let started = client.resume(user: user)
         async let following = client.nextUp(user: user)
         async let liked = client.items([URLQueryItem(name: "IncludeItemTypes", value: "Movie,Series,Episode")], filters: ["IsFavorite"], user: user, sort: .added, limit: 20)
         async let sets = client.items([URLQueryItem(name: "IncludeItemTypes", value: "BoxSet")], user: user, limit: 20)
-        if listLibraries {
+        if listLibraries || libraries.isEmpty {
             do {
                 let found = try await client.libraries(user: user)
+                guard active() else { return }
                 if found != libraries { libraries = found }
             } catch {
-                if !Task.isCancelled { failure = FriendlyError.message(error) }
+                guard active() else { return }
+                complete = false
+                if libraries.isEmpty { failure = FriendlyError.message(error); return }
             }
         }
         // Only the film libraries shown on the home (a hidden library's titles mustn't turn up here).
@@ -791,32 +718,46 @@ struct JellySpaceView: View {
         async let picks = JellyForYou.load(client: client, user: user, libraries: filmLibraries)
         // Each row as it comes, faded in when it's new (in place when it was there: no jump).
         let nowResume = try? await started, nowNext = try? await following
+        guard active() else { return }
         withAnimation(.smooth(duration: 0.25)) {
             if let nowResume { resume = nowResume }
             if let nowNext { nextUp = nowNext }
         }
-        // It answers again: an earlier notice that it couldn't be reached goes.
         if nowResume != nil, !listLibraries { failure = nil }
         let nowLatest = await newest
-        let listed = Set(libraries.map(\.id))
-        withAnimation(.smooth(duration: 0.25)) { latest = latest.filter { listed.contains($0.key) }.merging(nowLatest) { $1 } }
+        guard active() else { return }
+        let libraryIDs = Set(libraries.map(\.id))
+        withAnimation(.smooth(duration: 0.25)) {
+            latest = latest.filter { libraryIDs.contains($0.key) }.merging(nowLatest) { _, fresh in fresh }
+        }
         let nowFavourites = try? await liked, nowSets = try? await sets
+        guard active() else { return }
         withAnimation(.smooth(duration: 0.25)) {
             if let nowFavourites { favourites = nowFavourites }
             if let nowSets { collections = nowSets }
+            // The first time on a server the page is here now: the rows picked from the whole library follow
+            // (it waited for them behind its loading shape, long with a large library).
+            if !latest.isEmpty || !resume.isEmpty || !nextUp.isEmpty { loaded = true }
         }
         let nowPicks = await picks
-        // No picks while the server answers is an answer; while it doesn't, the row stays.
-        if nowPicks != nil || nowResume != nil { withAnimation(.smooth(duration: 0.25)) { forYou = nowPicks } }
-        // Nothing read: nothing new to keep, and the next time here asks again.
-        guard nowResume != nil || !nowLatest.isEmpty else { await loadThemes(); return }
+        guard active() else { return }
+        if nowPicks.complete || nowPicks.value != nil {
+            withAnimation(.smooth(duration: 0.25)) { forYou = nowPicks.value }
+        }
+        complete = complete && nowResume != nil && nowNext != nil && nowFavourites != nil
+            && nowSets != nil && nowLatest.count == libraryIDs.count && nowPicks.complete
+        guard nowResume != nil || !nowLatest.isEmpty || nowNext != nil || nowFavourites != nil || nowSets != nil else {
+            await loadThemes()
+            return
+        }
         JellyNewEpisodes.note(latest.values.flatMap { $0 } + favourites)
-        JellyHomeCache.server = client.base.absoluteString + "|" + user; JellyHomeCache.at = .now
+        JellyHomeCache.server = owner
+        JellyHomeCache.at = complete ? .now : .distantPast
         JellyHomeCache.libraries = libraries; JellyHomeCache.resume = resume; JellyHomeCache.favourites = favourites
         JellyHomeCache.collections = collections; JellyHomeCache.latest = latest
         JellyHomeCache.nextUp = nextUp; JellyHomeCache.forYou = forYou
         // Kept for the next launch.
-        JellyDiskCache.save(JellyHomeSnapshot(server: client.base.absoluteString + "|" + user, libraries: libraries, resume: resume, nextUp: nextUp,
+        JellyDiskCache.save(JellyHomeSnapshot(server: client.place + "|" + user, libraries: libraries, resume: resume, nextUp: nextUp,
                                               favourites: favourites, collections: collections, latest: latest, forYou: forYou), name: "home")
         await loadThemes()
     }
@@ -864,6 +805,7 @@ struct JellySpaceView: View {
 /// The top card's picture, blurred and faded, behind the title, the chips and the card (as Netflix
 /// tints its home with the poster's colours); it changes with the card.
 private struct JellyHeroGlow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let picks: [JellyfinClient.Item]
     let client: JellyfinClient
     let selection: JellyHeroSelection
@@ -887,7 +829,7 @@ private struct JellyHeroGlow: View {
                                      startPoint: .top, endPoint: .bottom))
                 .padding(.top, -topInset)
                 .id(item.Id).transition(.opacity)
-                .animation(.easeInOut(duration: 0.6), value: item.Id)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: item.Id)
                 .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
@@ -903,6 +845,8 @@ private struct JellyHeroCarousel: View {
     @State private var shown = false
     @State private var scrolledInto = true
     @State private var swiping = false
+    @State private var idle = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var selected: String? {
         get { selection.id }
         nonmutating set { selection.id = newValue }
@@ -923,7 +867,10 @@ private struct JellyHeroCarousel: View {
         .scrollTargetBehavior(.paging)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $selection.id)
-        .onScrollPhaseChange { _, phase in swiping = phase == .interacting || phase == .decelerating }
+        .onScrollPhaseChange { _, phase in
+            idle = phase == .idle
+            swiping = phase == .interacting || phase == .decelerating
+        }
         .haptic(.selection, trigger: selected) { _, _ in swiping }
             if items.count > 1 {
                 HStack(spacing: 5) {
@@ -932,7 +879,7 @@ private struct JellyHeroCarousel: View {
                             .frame(width: position == current ? 14 : 5, height: 5)
                     }
                 }
-                .animation(.snappy(duration: 0.25), value: current)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: current)
                 .accessibilityHidden(true)
             }
         }
@@ -943,13 +890,7 @@ private struct JellyHeroCarousel: View {
         .onChange(of: items.first?.Id) { _, _ in JellyHeroWarmup.remember(items.prefix(2), base: client.base) }
         .onDisappear { shown = false }
         .onScrollVisibilityChange(threshold: 0.25) { scrolledInto = $0 }
-        .task(id: "\(shown && scrolledInto)|\(selected ?? "")") {
-            guard shown, scrolledInto, items.count > 1 else { return }
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled else { return }
-            let next = items[(current + 1) % items.count].Id
-            withAnimation(.smooth(duration: 0.6)) { selected = next }
-        }
+        .modifier(HeroRotation(ids: items.map(\.Id), selected: $selection.id, visible: shown && scrolledInto, idle: idle))
     }
 }
 
@@ -1019,7 +960,7 @@ private struct JellyHero: View {
 
     var body: some View {
         VStack(spacing: 9) {
-            if showsTitle { NavigationLink(value: route) { titleMark }.buttonStyle(.plain).transition(.opacity) }
+            if showsTitle { CardLink(value: route) { titleMark }.buttonStyle(.plain).transition(.opacity) }
             HStack(spacing: 5) {
                 if let kindName {
                     Text(kindName).fontWeight(.bold)
@@ -1044,7 +985,7 @@ private struct JellyHero: View {
         .aspectRatio(verticalSizeClass == .compact ? 16 / 9 : 2 / 3, contentMode: .fit)
         .background {
             // The picture itself opens the title's page.
-            NavigationLink(value: route) { cardArt }
+            CardLink(value: route) { cardArt }
                 .buttonStyle(.plain)
                 .accessibilityLabel("About " + (item.Name ?? "this title")).accessibilityIdentifier("jellyspace-hero-" + item.Id)
         }
@@ -1078,7 +1019,7 @@ private struct JellyHero: View {
         let symbol = isFavourite ? "heart.fill" : "heart"
         return Button { toggleFavourite() } label: {
             HStack(spacing: 7) {
-                Image(systemName: symbol).contentTransition(.symbolEffect(.replace))
+                Image(systemName: symbol).contentTransition(.symbolEffect(.replace)).jellyHop(on: isFavourite)
                 Text("Favourite").lineLimit(1).minimumScaleFactor(0.8)
             }
             .font(.app(size: 15, weight: .bold)).foregroundStyle(.white)
@@ -1152,15 +1093,14 @@ private struct JellyHero: View {
     }
 }
 
-/// "JellySpace" in the top bar once the page has scrolled: Jellyfin's own logo (the app's
-/// jellyfin-mark, as BrandLogo shows it) and the name, fading in and lifting slightly as a title
-/// page's name does.
+/// "JellySpace" at the top of its Home: Jellyfin's own logo (the app's jellyfin-mark, as BrandLogo
+/// shows it) and the name.
 private struct JellySpaceBarTitle: View {
     var body: some View {
         HStack(spacing: 8) {
-            Image("jellyfin-mark").resizable().scaledToFit().frame(width: 24, height: 24)
+            Image("jellyfin-mark").resizable().scaledToFit().frame(width: 28, height: 28)
                 .accessibilityHidden(true)
-            Text("JellySpace").font(.app(size: 19, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+            Text("JellySpace").font(.app(size: 24, weight: .bold)).tracking(-0.3).lineLimit(1)
         }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
@@ -1172,25 +1112,23 @@ private struct JellySpaceBarTitle: View {
 private struct JellyHomeSkeleton: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .largeTitle) private var height: CGFloat = 470
 
     var body: some View {
         let fill = Color.primary.opacity(0.1)
         VStack(alignment: .leading, spacing: 22) {
+            // The poster card's own shape and place, so nothing moves as it comes in.
             ZStack(alignment: .bottom) {
-                Rectangle().fill(Color.primary.opacity(0.08))
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.55), .init(color: .clear, location: 1)],
-                                         startPoint: .top, endPoint: .bottom))
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.08))
                 VStack(spacing: 10) {
                     Capsule().fill(fill).frame(width: 210, height: 30)
                     Capsule().fill(fill).frame(width: 150, height: 12)
                     HStack(spacing: 10) {
                         Capsule().fill(fill).frame(height: 44)
                         Capsule().fill(fill).frame(height: 44)
-                    }.padding(.top, 5).padding(.horizontal, 24)
-                }.padding(.bottom, 36)
+                    }.padding(.top, 5).padding(.horizontal, 16)
+                }.padding(.bottom, 16)
             }
-            .frame(height: verticalSizeClass == .compact ? 280 : min(height, 600))
+            .aspectRatio(verticalSizeClass == .compact ? 16 / 9 : 2 / 3, contentMode: .fit).padding(.horizontal, 16)
             VStack(alignment: .leading, spacing: 10) {
                 Capsule().fill(fill).frame(width: 170, height: 18)
                 HStack(spacing: 12) {
@@ -1228,21 +1166,22 @@ struct JellyForYou: Sendable, Codable {
 
     /// Every library asked at once (in turn, it took the sum of them); then, in the libraries' order,
     /// the first with picks "because you watched" something, else the first with any picks at all.
-    static func load(client: JellyfinClient, user: String, libraries: [String]) async -> JellyForYou? {
-        let answers = await withTaskGroup(of: (Int, [JellyfinClient.Recommendation]).self) { group in
+    static func load(client: JellyfinClient, user: String, libraries: [String]) async -> (value: JellyForYou?, complete: Bool) {
+        let answers = await withTaskGroup(of: (Int, [JellyfinClient.Recommendation]?).self) { group in
             for (offset, library) in libraries.enumerated() {
-                group.addTask { (offset, (try? await client.recommendations(user: user, library: library)) ?? []) }
+                group.addTask { (offset, try? await client.recommendations(user: user, library: library)) }
             }
             var found: [(Int, [JellyfinClient.Recommendation])] = []
-            for await answer in group { found.append(answer) }
+            for await (offset, answer) in group { if let answer { found.append((offset, answer)) } }
             return found.sorted { $0.0 < $1.0 }.map(\.1)
         }
+        let complete = answers.count == libraries.count
         var fallback: JellyForYou?
         for groups in answers {
-            if groups.contains(where: { ($0.RecommendationType ?? "").hasPrefix("SimilarTo") && !($0.Items ?? []).isEmpty }) { return pick(groups) }
+            if groups.contains(where: { ($0.RecommendationType ?? "").hasPrefix("SimilarTo") && !($0.Items ?? []).isEmpty }) { return (pick(groups), complete) }
             if fallback == nil { fallback = pick(groups) }
         }
-        return fallback
+        return (fallback, complete)
     }
     /// The first of Jellyfin's recommendation groups that has anything, with a heading for its kind.
     static func pick(_ groups: [JellyfinClient.Recommendation]) -> JellyForYou? {
@@ -1323,6 +1262,12 @@ struct JellyFolderPage: View {
     /// Counts each read from the start: a next page asked for before it (another sort or view
     /// chosen meanwhile) is dropped rather than added to the new list.
     @State private var loadRun = 0
+    /// Everything in here, whatever the filters ("86 of 412 films").
+    @State private var allCount: Int?
+    /// The letter being gone to while more loads.
+    @State private var letterRun: Task<Void, Never>?
+    /// Choosing several titles (nil: not).
+    @State private var chosen: Set<String>?
     private let pageSize = 200
     private var music: Bool { route.type == "music" }
     private var options: JellyBrowseOptions { JellyBrowseOptions.decode(optionsRaw) }
@@ -1331,11 +1276,51 @@ struct JellyFolderPage: View {
     }
     /// Genres or Studios shown as tiles (in a library or folder that can be browsed so).
     private var showsTiles: Bool { browsable && !browse.listsTitles }
+    /// Everything in a library, by title: counted, and (sorted by name) with the letters beside it.
+    private var listsAll: Bool { browsable && browse == .library }
+    private var lettered: Bool { listsAll && options.sort == .name && options.isAscending && layout != .canvas && total >= 40 && chosen == nil }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list.overlay(alignment: .trailing) {
+                if lettered {
+                    JellyLetterStrip { letter in go(to: letter, proxy: proxy) }.padding(.trailing, 2).padding(.bottom, 60).transition(.opacity)
+                }
+            }.animation(.smooth(duration: 0.25), value: lettered)
+        }
+        .diaryScreenBackground()
+        .jellyFaceLock()
+        .jellyPage()
+        .navigationTitle(route.name).navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            if sortable {
+                ToolbarItem(placement: .topBarTrailing) {
+                    JellyBrowseMenu(options: optionsBinding, layout: $layout, content: browsable ? $browse : nil,
+                                    genres: listsAll ? genreNames : nil, choose: showsTiles || music || items.isEmpty ? nil : { withAnimation(.smooth(duration: 0.25)) { chosen = [] } })
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if let chosen {
+                JellySelectionBar(chosen: chosen, items: items, finished: { Task { await load() } }, close: { withAnimation(.smooth(duration: 0.25)) { self.chosen = nil } })
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else { JellyMiniPlayer().padding(.bottom, 4) }
+        }
+        .task(id: optionsRaw + hiddenRaw + musicView + browse.rawValue) { await load() }
+        .task(id: browse.rawValue) { await loadGenreNames() }
+        .task(id: listsAll) { await loadCount() }
+        .onDisappear { letterRun?.cancel() }
+        .steadyCover(item: $playing, onDismiss: { Task { await load() } }) { JellyPlayerView(playback: $0) }
+    }
+    private var list: some View {
         EdgeToEdgeScroll(frosted: true) {
             VStack(alignment: .leading, spacing: 14) {
                 if let client = JellySpace.client {
+                    if sortable, !showsTiles, options.filtering { JellyFilterChips(options: optionsBinding).padding(.horizontal, 4) }
+                    if listsAll, !items.isEmpty {
+                        Text(JellyGridCount.line(shown: total, all: allCount, type: route.type, options: options)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
+                            .contentTransition(.numericText()).padding(.horizontal, 4).accessibilityIdentifier("jellyspace-grid-count")
+                    }
                     if music {
                         Picker("View", selection: $musicView) {
                             ForEach(["Albums", "Artists", "Folders"], id: \.self) { Text($0).tag($0) }
@@ -1362,7 +1347,8 @@ struct JellyFolderPage: View {
                         // list, after them.
                         let photos = items.filter { $0.kind == "Photo" }, songs = items.filter { $0.kind == "Audio" }
                         let rest = items.filter { $0.kind != "Photo" && $0.kind != "Audio" }
-                        if !rest.isEmpty { JellyGrid(items: rest, client: client, playing: $playing, layout: layout) { Task { await loadMore() } } }
+                        if !rest.isEmpty { JellyGrid(items: rest, client: client, playing: $playing, layout: layout, reachedEnd: { Task { await loadMore() } },
+                                                       chosen: chosen == nil ? nil : Binding(get: { chosen ?? [] }, set: { chosen = $0 })) }
                         if !photos.isEmpty { JellyPhotoGrid(photos: photos, client: client) { Task { await loadMore() } } }
                         if loadingMore { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8) }
                         if !songs.isEmpty { JellyTrackList(tracks: songs) }
@@ -1375,24 +1361,45 @@ struct JellyFolderPage: View {
                     }
                     if loadingMore, route.kind == "Season" { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8) }
                 }
-            }.padding(.horizontal, route.kind == "Season" ? 16 : 10).padding(.top, 8).padding(.bottom, 110)
+            }.padding(.leading, route.kind == "Season" ? 16 : 10).padding(.trailing, route.kind == "Season" ? 16 : lettered ? 10 + JellyLetterStrip.width : 10)
+                .padding(.top, 8).padding(.bottom, 110)
         }
-        .diaryScreenBackground()
-        .jellyFaceLock()
-        .jellyPage()
-        .navigationTitle(route.name).navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
-        .toolbar {
-            if sortable {
-                ToolbarItem(placement: .topBarTrailing) {
-                    JellyBrowseMenu(options: optionsBinding, layout: $layout, content: browsable ? $browse : nil,
-                                    genres: browsable && browse == .library ? genreNames : nil)
-                }
-            }
+    }
+
+    /// To the first title at a letter: at once when it's here, else once the pages up to it are in (one
+    /// request, however far down it is).
+    private func go(to letter: String, proxy: ScrollViewProxy) {
+        letterRun?.cancel()
+        func scroll() -> Bool {
+            guard let place = JellyLetterStrip.first(at: letter, in: items) else { return false }
+            proxy.scrollTo(items[place].Id, anchor: .top)
+            return true
         }
-        .safeAreaInset(edge: .bottom) { JellyMiniPlayer().padding(.bottom, 4) }
-        .task(id: optionsRaw + hiddenRaw + musicView + browse.rawValue) { await load() }
-        .task(id: browse.rawValue) { await loadGenreNames() }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load() } }) { JellyPlayerView(playback: $0) }
+        if scroll() { return }
+        guard fetched < total, let client = JellySpace.client else { if let last = items.last { proxy.scrollTo(last.Id, anchor: .bottom) }; return }
+        letterRun = Task {
+            // Slid past on the way to another letter: nothing asked for it.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let run = loadRun, user = await JellyfinUser.id(client)
+            // How many come before it, counted by the server; the letter's own first row or two with them.
+            let before = (try? await client.libraryPage(of: route.id, libraryType: route.type, user: user,
+                                                        order: options.query(attributes: true) + [URLQueryItem(name: "NameLessThan", value: letter.lowercased())],
+                                                        start: 0, limit: 0).TotalRecordCount) ?? total
+            guard !Task.isCancelled, run == loadRun else { return }
+            await loadMore(upTo: min(total, before + 60))
+            guard !Task.isCancelled, run == loadRun else { return }
+            // The grid lays its new rows out first.
+            try? await Task.sleep(for: .milliseconds(30))
+            if !Task.isCancelled, !scroll(), let last = items.last { proxy.scrollTo(last.Id, anchor: .bottom) }
+        }
+    }
+    private func loadCount() async {
+        guard listsAll, let client = JellySpace.client else { return }
+        if allCount == nil { allCount = JellyHomeCache.counts[route.id] }
+        guard let count = try? await client.libraryCount(route.id, type: route.type, user: JellyfinUser.id(client)), !Task.isCancelled else { return }
+        allCount = count
+        if route.kind == "CollectionFolder" { JellyHomeCache.counts[route.id] = count }
     }
 
     /// Seasons, a show's season list and an album keep their own order.
@@ -1402,15 +1409,16 @@ struct JellyFolderPage: View {
     private var browsable: Bool { sortable && !music && route.kind != "BoxSet" }
     /// One page: everything under it (Library, with every filter) or its own level (Folder, with the
     /// sort and the watched filter: genres and the like would hide its folders).
-    private func page(_ client: JellyfinClient, user: String?, start: Int) async throws -> JellyfinClient.Page {
+    private func page(_ client: JellyfinClient, user: String?, start: Int, limit: Int? = nil) async throws -> JellyfinClient.Page {
+        let limit = limit ?? pageSize
         if browsable, browse == .library {
             return try await client.libraryPage(of: route.id, libraryType: route.type, user: user, order: options.query(attributes: true),
-                                                start: start, limit: pageSize)
+                                                start: start, limit: limit)
         }
         if sortable {
-            return try await client.folderPage(of: route.id, user: user, order: options.query(attributes: false), start: start, limit: pageSize)
+            return try await client.folderPage(of: route.id, user: user, order: options.query(attributes: false), start: start, limit: limit)
         }
-        return try await client.childrenPage(of: route.id, user: user, sort: nil, unwatched: false, start: start, limit: pageSize)
+        return try await client.childrenPage(of: route.id, user: user, sort: nil, unwatched: false, start: start, limit: limit)
     }
 
     private func load() async {
@@ -1455,14 +1463,15 @@ struct JellyFolderPage: View {
         let user = await JellyfinUser.id(client)
         genreNames = ((try? await client.genres(in: route.id, user: user)) ?? []).compactMap(\.Name)
     }
-    /// The next 200, when you near the end.
-    private func loadMore() async {
+    /// The next 200, when you near the end; or (a letter chosen) everything up to a place further down.
+    private func loadMore(upTo place: Int? = nil) async {
         guard !loadingMore, !loading, !showsTiles, fetched < total, !(music && musicView != "Folders"), let client = JellySpace.client else { return }
         loadingMore = true
         defer { loadingMore = false }
         let run = loadRun
         let user = await JellyfinUser.id(client)
-        guard let next = try? await page(client, user: user, start: fetched), run == loadRun else { return }
+        let limit = max(pageSize, (place ?? 0) - fetched)
+        guard let next = try? await page(client, user: user, start: fetched, limit: limit), run == loadRun else { return }
         fetched += next.Items.count
         total = next.TotalRecordCount
         let known = Set(items.map(\.Id))
@@ -1476,6 +1485,46 @@ struct JellyFolderPage: View {
     }
 }
 
+/// While choosing several, a poster takes a tick instead of opening.
+private struct JellyChoosable: ViewModifier {
+    let id: String
+    let name: String
+    let chosen: Binding<Set<String>>?
+    func body(content: Content) -> some View {
+        let on = chosen?.wrappedValue.contains(id) == true
+        content.allowsHitTesting(chosen == nil)
+            .scaleEffect(on ? 0.94 : 1)
+            .overlay(alignment: .topTrailing) {
+                if chosen != nil {
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.app(size: 24, weight: .medium)).symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, on ? ThemeStore.accent : .black.opacity(0.35)).contentTransition(.symbolEffect(.replace))
+                        .shadow(color: .black.opacity(0.4), radius: 3).padding(7).transition(.scale.combined(with: .opacity))
+                }
+            }
+            .overlay {
+                if let chosen {
+                    Button { if on { chosen.wrappedValue.remove(id) } else { chosen.wrappedValue.insert(id) } } label: { Color.clear.contentShape(Rectangle()) }
+                        .buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
+                        .accessibilityIdentifier("jellyspace-choose-" + id)
+                }
+            }
+            .animation(.snappy(duration: 0.2), value: on)
+    }
+}
+
+/// Less like this, and back again (its own view, so the list is only read as the menu opens).
+private struct JellyLessLikeButton: View {
+    let item: JellyfinClient.Item
+    var body: some View {
+        let less = JellyLessLike.current[item.Id] != nil
+        Button(less ? "Undo less like this" : "Less like this", systemImage: less ? "arrow.uturn.backward" : "hand.thumbsdown") {
+            withAnimation(.smooth(duration: 0.3)) {
+                if less { JellyLessLike.remove(item.Id) } else { JellyLessLike.add(item.Id, name: item.Name ?? "Title") }
+            }
+        }
+    }
+}
+
 /// Posters three across.
 struct JellyGrid: View {
     let items: [JellyfinClient.Item]
@@ -1486,6 +1535,8 @@ struct JellyGrid: View {
     var reachedEnd: (() -> Void)? = nil
     /// A short line under a poster, by item id (why More like this picked it).
     var notes: [String: String] = [:]
+    /// Choosing several (nil: not): a tap ticks a poster instead of opening it.
+    var chosen: Binding<Set<String>>? = nil
     @State private var width: CGFloat = 0
     /// Without names under the posters, the grid closes up (the Netflix look).
     @AppStorage(JellyPrefs.captionsKey) private var captions = true
@@ -1512,6 +1563,7 @@ struct JellyGrid: View {
                                 .accessibilityLabel("Why: " + note)
                         }
                     }
+                    .modifier(JellyChoosable(id: item.Id, name: item.Name ?? "", chosen: chosen))
                     .onAppear { if item.Id == lastID { reachedEnd?() } }
                 }
             }
@@ -1597,7 +1649,6 @@ struct JellyTile: View {
     let client: JellyfinClient
     @Binding var playing: JellyPlayback?
     /// How many lines the name may take under the poster (two where names get cut short).
-    var titleLines = 1
     /// A landscape card (16:9: the backdrop, an episode's still or a video's frame) instead of a poster.
     var wide = false
     /// The app's own home poster (as the diary's rows draw it): rounder corners, a 14-point name on
@@ -1608,6 +1659,11 @@ struct JellyTile: View {
     var canvas: JellyCanvasShape? = nil
     /// A landscape card's shape (16:9; 3:2 beside posters in a Dynamic row).
     var wideRatio: CGFloat = 16 / 9
+    /// A badge in place of the count or tick ("2 left"), your own rating of it, and a line under the
+    /// name in place of the year.
+    var badge: String? = nil
+    var ownRating: Double? = nil
+    var line: String? = nil
     @State private var played: Bool?
     @State private var favourite: Bool?
     @State private var photo: JellyPhotoSelection?
@@ -1617,7 +1673,7 @@ struct JellyTile: View {
     private var captions: Bool { TilePrefs.shared.jellyCaptions }
     private var square: Bool { ["MusicAlbum", "MusicArtist", "Audio", "Playlist"].contains(item.kind) }
     /// Small corners without names (the Netflix look); the app's own otherwise.
-    private var corner: CGFloat { captions ? (home ? 16 : 8) : 5 }
+    private var corner: CGFloat { Studio.corner(captions ? Gap.posterCorner : 5) }
     var body: some View {
         let tile = link.modifier(JellyItemMenu(item: item, played: $played, favourite: $favourite,
                                                play: item.kind == "Movie" ? { playing = JellySpace.playback(item, client: client) } : nil))
@@ -1640,7 +1696,7 @@ struct JellyTile: View {
             NavigationLink(value: JellyListRoute(kind: .artist, id: item.Id, name: item.Name ?? "Artist")) { face }
                 .buttonStyle(.springPress).accessibilityIdentifier("jellyspace-artist-" + item.Id)
         } else if item.kind == "Movie" || item.kind == "Series" {
-            NavigationLink(value: JellyDetailRoute(id: item.Id, name: item.Name ?? "")) { face }
+            CardLink(value: JellyDetailRoute(id: item.Id, name: item.Name ?? "")) { face }
                 .buttonStyle(.springPress).accessibilityIdentifier("jellyspace-title-" + item.Id)
         } else if JellySpace.opens(item) {
             NavigationLink(value: JellyFolderRoute(id: item.Id, name: item.Name ?? "Folder", kind: item.kind)) { face }
@@ -1682,14 +1738,17 @@ struct JellyTile: View {
             }
             .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
             .overlay(alignment: .topTrailing) { cornerBadge }
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 16)).posterArtwork()
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
             .contentShape(Rectangle())
             .accessibilityLabel(JellySpace.name(item))
     }
     /// New episodes, the unwatched count, or the watched tick, on the top corner.
     @ViewBuilder private var cornerBadge: some View {
-        if played != true, let fresh = JellyNewEpisodes.count(item) {
+        if let badge, played != true {
+            Text(badge).font(.app(size: 11, weight: .bold)).foregroundStyle(ThemeStore.current.accentInk)
+                .padding(.horizontal, 8).frame(minHeight: 22).background(ThemeStore.accent, in: Capsule()).padding(5)
+        } else if played != true, let fresh = JellyNewEpisodes.count(item) {
             Text("\(fresh) new").font(.app(size: 11, weight: .bold)).foregroundStyle(ThemeStore.current.accentInk)
                 .padding(.horizontal, 7).frame(minHeight: 22).background(ThemeStore.accent, in: Capsule()).padding(5)
                 .accessibilityLabel("\(fresh) new episodes")
@@ -1718,13 +1777,20 @@ struct JellyTile: View {
                 }
                 .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
                 .overlay(alignment: .topTrailing) { cornerBadge }
-                .clipShape(RoundedRectangle(cornerRadius: corner))
+                .overlay(alignment: .topLeading) {
+                    if let ownRating {
+                        Text("\(Image(systemName: "star.fill")) " + ownRating.formatted(.number.precision(.fractionLength(0...1))))
+                            .font(.app(size: 12, weight: .bold)).foregroundStyle(Color(themed: "#f5c451"))
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 7)).padding(6)
+                            .accessibilityLabel("You rated it " + ownRating.formatted(.number.precision(.fractionLength(0...1))))
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: corner)).posterArtwork()
                 .overlay { if home { RoundedRectangle(cornerRadius: corner).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline) } }
             if captions {
                 Text(item.kind == "Episode" ? (item.SeriesName ?? item.Name ?? "") : (item.Name ?? ""))
-                    .font(.app(size: home ? 14 : 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                    .lineLimit(home ? 2 : titleLines, reservesSpace: home).multilineTextAlignment(.leading).padding(.top, home ? 9 : 8)
-                Text(JellySpace.detail(item)).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).padding(.top, home ? 4 : 2)
+                    .posterTitle()
+                Text(line ?? JellySpace.detail(item)).posterMetadata()
             }
         }.contentShape(Rectangle())
     }
@@ -1733,7 +1799,7 @@ struct JellyTile: View {
 /// One of search's Recommended for you: the wide picture (your progress along its foot), the name,
 /// "Film · 2022", and a play circle (a film from where you stopped, a show's next episode). The rest
 /// of the row opens the title's page.
-private struct JellySuggestionRow: View {
+struct JellySuggestionRow: View {
     let item: JellyfinClient.Item
     let client: JellyfinClient
     @Binding var playing: JellyPlayback?
@@ -1749,7 +1815,7 @@ private struct JellySuggestionRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            NavigationLink(value: JellyDetailRoute(id: item.Id, name: item.Name ?? "")) {
+            CardLink(value: JellyDetailRoute(id: item.Id, name: item.Name ?? "")) {
                 HStack(spacing: 12) {
                     Color.clear.frame(width: 128, height: 72)
                         .overlay {
@@ -1759,9 +1825,9 @@ private struct JellySuggestionRow: View {
                             }
                         }
                         .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(RoundedRectangle(cornerRadius: 6)).posterArtwork()
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.Name ?? "").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2)
+                        Text(item.Name ?? "").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                         Text(line).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
@@ -1803,12 +1869,15 @@ struct JellyEpisodeRow: View {
     let client: JellyfinClient
     @Binding var playing: JellyPlayback?
     var upNext = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var changingWatch = false
     @State private var played: Bool?
     @State private var favourite: Bool?
     @Environment(DiaryStore.self) private var store
     @AppStorage(JellyPrefs.diaryKey) private var diaryOn = true
     var body: some View {
-        row.modifier(JellyItemMenu(item: item, played: $played, favourite: $favourite, play: nil))
+        row.modifier(JellyItemMenu(item: item, played: $played, favourite: $favourite, play: nil, changeWatch: toggleWatched))
+            .disabled(changingWatch)
     }
     private var watched: Bool { played ?? (item.UserData?.Played == true) }
     /// Netflix's way: the still with a play sign (the red line as far as you've watched), the name and
@@ -1823,7 +1892,10 @@ struct JellyEpisodeRow: View {
                             Text([item.IndexNumber.map { "\($0)." }, item.Name].compactMap { $0 }.joined(separator: " "))
                                 .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                 .lineLimit(2).multilineTextAlignment(.leading)
-                            if !meta.isEmpty { Text(meta).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+                            HStack(spacing: 5) {
+                                JellyDownloadMark(id: item.Id)
+                                if !meta.isEmpty { Text(meta).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).contentTransition(.numericText()) }
+                            }
                         }
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
@@ -1835,7 +1907,7 @@ struct JellyEpisodeRow: View {
                     Image(systemName: watched ? "checkmark.circle.fill" : "circle")
                         .font(.app(size: 22, weight: .regular))
                         .foregroundStyle(watched ? Color(themed: "#3fbf6f") : HomeStyle.secondary)
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(.symbolEffect(.replace)).jellyHop(on: watched)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.springPress).haptic(.selection, trigger: watched)
@@ -1850,12 +1922,25 @@ struct JellyEpisodeRow: View {
         .padding(.vertical, 8)
     }
     private func toggleWatched() {
-        let now = !watched
+        guard !changingWatch else { return }
+        changingWatch = true
+        let previous = played, now = !watched, session = store.sessionRevision
         withAnimation(.snappy(duration: 0.2)) { played = now }
         let episode = item, toDiary = diaryOn
         Task {
-            guard let user = await JellyfinUser.id(client) else { return }
-            do { try await client.setPlayed(episode.Id, user: user, now) } catch { played = !now; return }
+            defer { changingWatch = false }
+            guard let user = await JellyfinUser.id(client), session == store.sessionRevision else {
+                played = previous
+                if session == store.sessionRevision { store.error = "Sign in to Jellyfin to change watch status." }
+                return
+            }
+            do { try await client.setPlayed(episode.Id, user: user, now) }
+            catch {
+                played = previous
+                if session == store.sessionRevision { store.error = FriendlyError.message(error) }
+                return
+            }
+            guard session == store.sessionRevision else { return }
             // Watched: in the diary too, once Jellyfin has it, as the long-press menu and finishing it in
             // the player do; un-marked, the watch that logged is taken back.
             if toDiary { JellyDiary.follow(now, episode, client: client, store: store) }
@@ -1880,7 +1965,7 @@ struct JellyEpisodeRow: View {
                 if done > 0 {
                     GeometryReader { proxy in
                         Rectangle().fill(Color(red: 0.9, green: 0.04, blue: 0.08)).frame(width: proxy.size.width * min(1, done), height: 3)
-                            .frame(maxHeight: .infinity, alignment: .bottom)
+                            .frame(maxHeight: .infinity, alignment: .bottom).animation(reduceMotion ? nil : .smooth(duration: 0.6), value: done)
                     }
                 }
             }
@@ -1912,12 +1997,15 @@ struct JellyEpisodeRow: View {
 struct JellyProgress: View {
     let item: JellyfinClient.Item
     var played: Bool? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         if let percent = item.UserData?.PlayedPercentage, percent > 0, !(played ?? (item.UserData?.Played == true)) {
             GeometryReader { proxy in
                 Rectangle().fill(.black.opacity(0.55))
                     .overlay(alignment: .leading) { Rectangle().fill(ThemeStore.accent).frame(width: proxy.size.width * min(1, percent / 100)) }
             }.frame(height: 4)
+            // Back from the player, it runs on to where you got to.
+            .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: percent)
         }
     }
 }
@@ -1926,10 +2014,14 @@ struct JellyWatchedMark: View {
     let item: JellyfinClient.Item
     var played: Bool? = nil
     var body: some View {
-        if played ?? (item.UserData?.Played == true), item.IsFolder != true {
-            Image(systemName: "checkmark").font(.app(size: 11, weight: .bold)).foregroundStyle(.white)
-                .frame(width: 22, height: 22).background(.black.opacity(0.65), in: Circle()).padding(6)
-        }
+        let on = played ?? (item.UserData?.Played == true) && item.IsFolder != true
+        ZStack {
+            if on {
+                Image(systemName: "checkmark").font(.app(size: 11, weight: .bold)).foregroundStyle(.white)
+                    .frame(width: 22, height: 22).background(.black.opacity(0.65), in: Circle()).padding(6)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }.animation(.snappy(duration: 0.25), value: on)
     }
 }
 
@@ -1961,7 +2053,7 @@ struct JellyWideCard: View {
                     .overlay(alignment: .topTrailing) { JellyWatchedMark(item: item, played: played) }
                     .overlay(alignment: .topLeading) {
                         if nextUp {
-                            Text("NEXT UP").font(.app(size: 10, weight: .bold)).tracking(0.3).foregroundStyle(.white)
+                            Text("NEXT UP").font(.app(size: 12, weight: .bold)).tracking(0.3).foregroundStyle(.white)
                                 .padding(.horizontal, 7).frame(height: 20).background(.black.opacity(0.6), in: Capsule()).padding(large ? 10 : 7)
                         }
                     }
@@ -1977,7 +2069,7 @@ struct JellyWideCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: pictureOnly ? 5 : large ? 16 : 8))
                 if !pictureOnly {
                     Text(item.kind == "Episode" ? (item.SeriesName ?? item.Name ?? "") : (item.Name ?? ""))
-                        .font(.app(size: large ? 16 : 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).padding(.top, large ? 10 : 8)
+                        .font(.app(size: large ? 16 : 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, large ? 10 : 8)
                     Text(large ? JellySpace.cardLine(item) : nextUp || (item.UserData?.PlayedPercentage ?? 0) > 0 ? JellySpace.continueLine(item) : JellySpace.detail(item))
                         .font(.app(size: large ? 13 : 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).padding(.top, large ? 3 : 2)
                 }
@@ -1995,6 +2087,7 @@ struct JellyItemMenu: ViewModifier {
     @Binding var favourite: Bool?
     let play: (() -> Void)?
     var remove: (() -> Void)? = nil
+    var changeWatch: (() -> Void)? = nil
     @Environment(AppRouter.self) private var router
     @Environment(DiaryStore.self) private var store
     /// Read when a watch is marked (a settings observer per poster otherwise).
@@ -2012,6 +2105,7 @@ struct JellyItemMenu: ViewModifier {
                 if let play { Button("Play", systemImage: "play.fill", action: play) }
                 let isPlayed = played ?? (item.UserData?.Played == true)
                 Button(isPlayed ? "Mark as unwatched" : "Mark as watched", systemImage: isPlayed ? "eye.slash" : "checkmark.circle") {
+                    if let changeWatch { changeWatch(); return }
                     played = !isPlayed
                     let id = item.Id, now = !isPlayed, watched = item
                     let toDiary = diaryOn && ["Movie", "Episode"].contains(item.kind)
@@ -2030,15 +2124,17 @@ struct JellyItemMenu: ViewModifier {
                 }
                 if item.kind == "Episode", let series = item.SeriesId {
                     Button("Go to show", systemImage: "tv") {
-                        router.paths[router.selectedTab, default: NavigationPath()].append(JellyDetailRoute(id: series, name: item.SeriesName ?? ""))
+                        router.push(JellyDetailRoute(id: series, name: item.SeriesName ?? ""), tab: router.selectedTab)
                     }
                 }
                 if JellyDiaryLink.offers(item) {
                     Button("View in Diary", systemImage: "book") { openDiary() }
                 }
+                JellyDownloadButton(item: item)
                 if ["Movie", "Episode", "Video"].contains(item.kind), let url = JellySpace.client?.streamURL(item.Id) {
                     Button("Open in Infuse", systemImage: "arrow.up.forward.app") { JellySpace.open(url, in: "Infuse") }
                 }
+                if item.kind == "Movie" || item.kind == "Series" { JellyLessLikeButton(item: item) }
                 Button("Hide", systemImage: "eye.slash") { JellyHidden.hide(item.Id, name: item.Name ?? "Item") }
                 if JellyServerEdits.shared.canDelete, JellyServerEdits.deletable(item) {
                     Divider()
@@ -2066,7 +2162,7 @@ struct JellyItemMenu: ViewModifier {
         let item = item, tab = router.selectedTab
         Task {
             guard let client = JellySpace.client, let route = await JellyDiaryLink.route(for: item, client: client) else { return }
-            router.paths[tab, default: NavigationPath()].append(route)
+            router.push(route, tab: tab)
         }
     }
     /// Deletes it from the server; it leaves the rows once the server says it's done.
@@ -2184,6 +2280,10 @@ enum JellyGridLayout: String, CaseIterable {
     /// Folders, shows and seasons open; films, episodes and videos play.
     static func opens(_ item: JellyfinClient.Item) -> Bool { item.IsFolder == true || ["Folder", "CollectionFolder", "Series", "Season", "BoxSet"].contains(item.kind) }
     static func playback(_ item: JellyfinClient.Item, client: JellyfinClient, source: String? = nil) -> JellyPlayback? {
+        // Downloaded, it plays from the phone.
+        if let file = JellyDownloads.shared.file(item.Id, source: source) {
+            return JellyPlayback(id: item.Id, url: file, title: name(item), item: item, client: client, source: source)
+        }
         guard let url = client.streamURL(item.Id, source: source) else { return nil }
         return JellyPlayback(id: item.Id, url: url, title: name(item), item: item, client: client, source: source)
     }
@@ -2218,6 +2318,7 @@ enum JellyGridLayout: String, CaseIterable {
         case "MusicAlbum": return item.AlbumArtist ?? item.ProductionYear.map(String.init) ?? "Album"
         case "MusicArtist": return "Artist"
         case "Audio": return JellyMusic.artist(item) ?? "Song"
+        case "BoxSet": return item.ChildCount.map { $0.counted("title", "titles") } ?? "Collection"
         default: return item.IsFolder == true ? "Folder" : (item.ProductionYear.map(String.init) ?? "Video")
         }
     }

@@ -66,8 +66,8 @@ struct PosterScoreBadge: View {
         if showsRating && Studio.showsBadge { badge }
     }
     private var badge: some View {
-        HStack(spacing: 5) { Image(systemName: "star.fill").font(.app(size: 13)); Text(String(format: "%.1f", score)).frame(height: 18) }
-            .font(.app(size: 12)).foregroundStyle(Color(themed: "#e7ca90"))
+        HStack(spacing: 5) { Image(systemName: "star.fill").font(.app(size: 13)); Text(String(format: "%.1f", score)).frame(minHeight: 18) }
+            .font(.app(size: 12, weight: .semibold)).foregroundStyle(Color(red: 1, green: 0.86, blue: 0.52)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .padding(.horizontal, 5).padding(.vertical, 3).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 6)).padding(6)
             .accessibilityElement(children: .combine).accessibilityLabel("Rated " + String(format: "%.1f", score))
     }

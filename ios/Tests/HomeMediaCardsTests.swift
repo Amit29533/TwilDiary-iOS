@@ -7,6 +7,79 @@ import TwilDiaryCore
 final class HomeMediaCardsTests: XCTestCase {
     private let now = DiaryDate.parse("2026-10-23T12:00:00Z")!
 
+    private struct PosterFixture: View {
+        @Namespace private var tile
+        let capture: (Namespace.ID) -> Void
+
+        var body: some View {
+            let _ = capture(tile)
+            Color.clear.frame(width: 1, height: 1)
+        }
+    }
+
+    @MainActor private func sourceID() throws -> Namespace.ID {
+        var result: Namespace.ID?
+        let host = UIHostingController(rootView: PosterFixture { result = $0 })
+        _ = host.sizeThatFits(in: CGSize(width: 44, height: 44))
+        return try XCTUnwrap(result)
+    }
+
+    @MainActor func testPosterCoverPreservesShelfAndNestedHistory() throws {
+        let router = AppRouter()
+        router.selectedTab = .home
+        router.paths[.home] = NavigationPath([AppDestination.explore])
+        let source = try sourceID()
+        router.openFromPoster("first", source: source)
+        XCTAssertEqual(router.titlePresentation?.root, .saved("first"))
+        XCTAssertEqual(router.titlePresentation?.source, source)
+        router.openFromPoster(SavedTitleRoute(id: "second", season: 2), source: try sourceID())
+        XCTAssertEqual(router.titlePresentation?.path.count, 1)
+        XCTAssertTrue(router.goBack())
+        XCTAssertEqual(router.titlePresentation?.root, .saved("first"))
+        XCTAssertTrue(router.goBack())
+        XCTAssertNil(router.titlePresentation)
+        XCTAssertEqual(router.paths[.home]?.count, 1)
+    }
+
+    @MainActor func testImportKeepsPosterSourceAndTabChangeClearsCover() throws {
+        let router = AppRouter()
+        router.selectedTab = .search
+        let source = try sourceID()
+        router.openFromPoster(CatalogRoute(kind: .movie, id: 25), source: source)
+        router.replaceTitle("imported", tab: .search)
+        XCTAssertEqual(router.titlePresentation?.source, source)
+        XCTAssertEqual(router.titlePresentation?.root, .saved("imported"))
+        XCTAssertTrue(router.titlePresentation?.path.isEmpty == true)
+        router.selectedTab = .home
+        XCTAssertNil(router.titlePresentation)
+    }
+
+    @MainActor func testPhotoPullDistinguishesPagingZoomAndDismissal() {
+        XCTAssertFalse(PhotoMotion.canBegin(zoom: 2, minimum: 1, velocity: CGPoint(x: 0, y: 200)))
+        XCTAssertFalse(PhotoMotion.canBegin(zoom: 1, minimum: 1, velocity: CGPoint(x: 200, y: 100)))
+        XCTAssertTrue(PhotoMotion.canBegin(zoom: 1, minimum: 1, velocity: CGPoint(x: 20, y: 120)))
+        XCTAssertFalse(PhotoMotion.shouldClose(distance: 50, velocity: 200))
+        XCTAssertTrue(PhotoMotion.shouldClose(distance: 120, velocity: 100))
+        XCTAssertTrue(PhotoMotion.shouldClose(distance: 20, velocity: 950))
+    }
+
+    @MainActor func testShelfNamesUseOneLineAtEveryWidth() {
+        for width: CGFloat in [105, 120, 132, 155] {
+            func height(_ title: String, _ size: DynamicTypeSize) -> CGFloat {
+                let label = Text(title).font(.subheadline.weight(.semibold)).shelfNameLines()
+                    .environment(\.dynamicTypeSize, size)
+                return UIHostingController(rootView: label)
+                    .sizeThatFits(in: CGSize(width: width, height: 1_000)).height
+            }
+            let short = height("Coraline", .large)
+            let wrapped = height("Tinker Bell and the Lost Treasure", .large)
+            XCTAssertEqual(short, wrapped, accuracy: 0.5)
+            let reference = UIHostingController(rootView: Text("Coraline").font(.subheadline.weight(.semibold)).lineLimit(1).environment(\.dynamicTypeSize, .large))
+            XCTAssertEqual(short, reference.sizeThatFits(in: CGSize(width: width, height: 1000)).height, accuracy: 0.5)
+            XCTAssertGreaterThan(height("Tinker Bell and the Lost Treasure", .accessibility3), short)
+        }
+    }
+
     @MainActor func testWatchedCardFooterFitsGridCellsWithoutExtraEmptyHeight() throws {
         for unknown in [false, true] {
             let entry = try XCTUnwrap(HistoryQuery().entries(in: historyFixture(unknown: unknown)).first)

@@ -28,13 +28,16 @@ import TwilDiaryCore
 struct OutboxDeadLetter: LocalizedError { let reason: String; var errorDescription: String? { reason } }
 @MainActor enum DeadLetters {
     private static func key(_ provider: SyncProviderKind) -> String { "deadLetters." + provider.rawValue }
-    static func add(_ provider: SyncProviderKind, title: String, reason: String) {
-        var list = UserDefaults.standard.stringArray(forKey: key(provider)) ?? []
-        list.insert(Date.now.diaryTime(date: .abbreviated) + " · " + title + ": " + reason, at: 0)
-        UserDefaults.standard.set(Array(list.prefix(50)), forKey: key(provider))
+    static func legacy(_ provider: SyncProviderKind) -> [String] {
+        UserDefaults.standard.stringArray(forKey: key(provider)) ?? []
     }
-    static func list(_ provider: SyncProviderKind) -> [String] { UserDefaults.standard.stringArray(forKey: key(provider)) ?? [] }
-    static func clear(_ provider: SyncProviderKind) { UserDefaults.standard.removeObject(forKey: key(provider)) }
+    static func list(_ provider: SyncProviderKind) -> [String] {
+        SyncActivity.shared.failed.filter { $0.provider == provider }.map(\.summary) + legacy(provider)
+    }
+    static func clear(_ provider: SyncProviderKind) {
+        UserDefaults.standard.removeObject(forKey: key(provider))
+        SyncActivity.shared.clear(provider)
+    }
 }
 
 /// Cinopsys's seed ledger: what "Make … match the diary" sent that the service then didn't keep

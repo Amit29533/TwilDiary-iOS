@@ -366,8 +366,8 @@ import TwilDiaryCore
     /// for a few hours) are skipped, so the question goes straight to one that works; each route
     /// is asked at most once. With everything resting, the one back soonest is tried anyway.
     /// `geminiOnly`: a question with pictures in it; Groq and Requesty take text only.
-    static func generate(_ body: [String: Any], key: String, retried: Bool = false, geminiOnly: Bool = false) async throws -> Data {
-        let all = routes(advancing: true).filter { !geminiOnly || $0.service == .gemini }
+    static func generate(_ body: [String: Any], key: String, retried: Bool = false, geminiOnly: Bool = false, allowedServices: Set<Service>? = nil) async throws -> Data {
+        let all = routes(advancing: true).filter { (!geminiOnly || $0.service == .gemini) && (allowedServices?.contains($0.service) ?? true) }
         guard !all.isEmpty else { throw APIError.message(geminiOnly ? "Add a Gemini key on the APIs page." : "Add a Gemini, Groq or Requesty key on the APIs page.") }
         let now = resting
         var order = all.filter { now[$0.id] == nil }
@@ -658,7 +658,7 @@ struct SemanticSearchSection: View {
                 Artwork(path: match.item.artwork, title: match.item.name, initialsOnly: false).frame(width: posterSize.row, height: posterSize.rowHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(match.item.name).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).truncationMode(.tail)
+                    Text(match.item.name).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
                     HStack(spacing: 8) {
                         Text(detail(match.item)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         // TMDB's score (or the diary's, for a title in your library), as on search's posters.

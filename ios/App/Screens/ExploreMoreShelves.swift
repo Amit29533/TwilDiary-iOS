@@ -310,12 +310,11 @@ struct StandardPoster: View {
     private var showsCaption: Bool { TilePrefs.shared.posterCaptions }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Artwork(path: artwork, title: name, initialsOnly: false)
+            Artwork(path: artwork, title: name, initialsOnly: false, posterScore: score)
                 .posterAspect()
-                .overlay(alignment: Studio.badgeCorner(.bottomLeading)) { if let score, score > 0 { PosterScoreBadge(score: score) } }
                 .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
             if showsCaption {
-                Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(1).frame(minHeight: 20.25).padding(.top, 8)
+                Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).shelfNameLines().padding(.top, 8)
                 Text(subtitle).font(.app(size: 12)).foregroundStyle(subtitleTint).lineLimit(1).frame(height: 18).padding(.top, 4)
             }
         }.accessibilityElement(children: .combine)
@@ -333,7 +332,7 @@ private struct FeedHeading<Value: Hashable>: View {
         HStack(alignment: .center, spacing: 10) {
             HStack(spacing: 8) {
                 if ai { AISparkle() }
-                Text(title).font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                Text(title).shelfHeading()
                     .minimumScaleFactor(0.75).truncationMode(.tail)
             }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
@@ -413,8 +412,8 @@ struct ExploreFeedPage: View {
 
     private var title: String {
         switch route.kind {
-        case .cineMovies: "Movies recommended by CineMind"
-        case .cineShows: "Shows recommended by CineMind"
+        case .cineMovies: "CineMind · Movies"
+        case .cineShows: "CineMind · Shows"
         case .trending: "Trending from your Planned"
         case .seasonal: "This season's anime"
         case .comingMovies: "Coming soon · Movies"
@@ -522,7 +521,7 @@ struct CineMindRow: View {
     var body: some View {
         let feed = movies ? feeds.cineMovies : feeds.cineShows
         let shown = feed.items.filter { store.libraryIdentity($0) == nil }
-        let title = movies ? "Movies recommended by CineMind" : "Shows recommended by CineMind"
+        let title = movies ? "CineMind · Movies" : "CineMind · Shows"
         VStack(alignment: .leading, spacing: Gap.heading) {
             FeedHeading(title: title, value: shown.isEmpty ? nil : ExploreFeedRoute(kind: movies ? .cineMovies : .cineShows),
                         identifier: "explore-more-cinemind-" + (movies ? "movies" : "shows"), ai: true)
@@ -605,7 +604,7 @@ private struct SeasonalTile: View {
     var body: some View {
         AnimeAppearanceButton(appearance: anime.appearance) {
             StandardPoster(artwork: anime.cover, name: anime.name,
-                           subtitle: SeasonalAnime.countdown(episode: anime.nextEpisode, at: anime.nextAiring, now: now) ?? anime.episodes.map { "\($0) episodes" } ?? "Anime",
+                           subtitle: SeasonalAnime.countdown(episode: anime.nextEpisode, at: anime.nextAiring, now: now) ?? anime.episodes.map { $0.counted("episode", "episodes") } ?? "Anime",
                            score: anime.score, subtitleTint: anime.nextAiring == nil ? .secondary : HomeStyle.chipText)
         }.buttonStyle(.springPress).accessibilityIdentifier("explore-seasonal-\(anime.id)")
     }

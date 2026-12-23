@@ -19,7 +19,7 @@ import TwilDiaryCore
     /// administrator, or allowed to delete content in Jellyfin's user settings. Asked once a session.
     func check(client: JellyfinClient) async {
         let account = JellyAccount.userID
-        let key = client.base.absoluteString + "|" + (account ?? "key")
+        let key = client.place + "|" + (account ?? "key")
         guard checked != key else { return }
         checked = key
         guard let account else { canDelete = true; return }

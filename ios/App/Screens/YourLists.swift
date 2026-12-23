@@ -36,6 +36,10 @@ struct YourListRoute: Hashable { let id: Int; let name: String }
     private(set) var lists: [YourList] = []
     private(set) var entries: [Int: [YourListEntry]] = [:]
     private(set) var loaded = false
+    private var generation = UUID()
+    private var savingOrder = Set<Int>()
+    private var nextOrder: [Int: [YourListEntry]] = [:]
+    private var reads: [Int: UUID] = [:]
     private(set) var loading = false
     /// Your Trakt username (for a public list's link).
     private(set) var username: String?
@@ -46,36 +50,50 @@ struct YourListRoute: Hashable { let id: Int; let name: String }
     // MARK: Reading
 
     func load(store: DiaryStore, force: Bool = false) async {
+        let run = generation
         guard force || !loaded, !loading else { return }
         loading = true; failure = nil
-        defer { loading = false }
+        defer { if run == generation { loading = false } }
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
+            guard generation == run else { return }
             username = client.token.username
             let data = try await client.get("/users/me/lists").data
+            guard generation == run else { return }
             let rows = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
             lists = rows.compactMap { Self.list($0) }
             loaded = true
-        } catch { failure = FriendlyError.message(error) }
+        } catch { guard generation == run else { return }; failure = FriendlyError.message(error) }
     }
 
     /// A list's titles, in your order.
     func loadEntries(_ id: Int, store: DiaryStore, force: Bool = false) async {
-        guard force || entries[id] == nil else { return }
+        let run = generation
+        guard !savingOrder.contains(id), force || entries[id] == nil else { return }
+        if force && entries[id] == nil { failure = nil }
+        let request = UUID()
+        reads[id] = request
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
+            guard generation == run, reads[id] == request else { return }
             let data = try await client.get("/users/me/lists/\(id)/items", query: ["extended": "full,images"]).data
+            guard generation == run, reads[id] == request else { return }
             let rows = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
             let found = rows.compactMap { Self.entry($0, store: store) }.sorted { $0.rank < $1.rank }
             entries[id] = found
             if let index = lists.firstIndex(where: { $0.id == id }) { lists[index].itemCount = found.count }
-        } catch { failure = FriendlyError.message(error) }
+        } catch { guard generation == run, reads[id] == request else { return }; failure = FriendlyError.message(error) }
     }
 
     /// Every list's titles (for the Add to list ticks): your lists are few, read one after another.
     func loadAllEntries(store: DiaryStore) async {
+        let run = generation
+        failure = nil
         await load(store: store)
-        for list in lists where entries[list.id] == nil { await loadEntries(list.id, store: store) }
+        for list in lists where entries[list.id] == nil {
+            guard generation == run, !Task.isCancelled else { return }
+            await loadEntries(list.id, store: store)
+        }
     }
 
     func contains(_ list: Int, _ key: String) -> Bool { entries[list]?.contains { $0.item.key == key } ?? false }
@@ -83,70 +101,113 @@ struct YourListRoute: Hashable { let id: Int; let name: String }
     // MARK: Changing (each straight to Trakt; the page shows what Trakt answered)
 
     @discardableResult func create(name: String, description: String, privacy: String, store: DiaryStore) async -> YourList? {
+        let run = generation
         let body: [String: Any] = ["name": name, "description": description, "privacy": privacy,
                                    "display_numbers": false, "allow_comments": false, "sort_by": "rank", "sort_how": "asc"]
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
+            guard generation == run else { return nil }
             let reply = try await client.post("/users/me/lists", body: JSONSerialization.data(withJSONObject: body))
+            guard generation == run else { return nil }
             guard let row = try JSONSerialization.jsonObject(with: reply) as? [String: Any], let list = Self.list(row) else { return nil }
             lists.append(list); entries[list.id] = []
             Haptics.play(.success)
             return list
-        } catch { failure = Self.message(error); return nil }
+        } catch { guard generation == run else { return nil }; failure = Self.message(error); return nil }
     }
 
     func update(_ list: YourList, name: String, description: String, privacy: String, store: DiaryStore) async {
+        let run = generation
         let body: [String: Any] = ["name": name, "description": description, "privacy": privacy]
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
+            guard generation == run else { return }
             let reply = try await client.send("PUT", "/users/me/lists/\(list.id)", body: JSONSerialization.data(withJSONObject: body))
+            guard generation == run else { return }
             if let row = try? JSONSerialization.jsonObject(with: reply) as? [String: Any], var updated = Self.list(row),
                let index = lists.firstIndex(where: { $0.id == list.id }) {
                 updated.itemCount = lists[index].itemCount
                 lists[index] = updated
             }
-        } catch { failure = Self.message(error) }
+        } catch { guard generation == run else { return }; failure = Self.message(error) }
     }
 
     func delete(_ list: YourList, store: DiaryStore) async -> Bool {
+        let run = generation
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
+            guard generation == run else { return false }
             _ = try await client.send("DELETE", "/users/me/lists/\(list.id)")
+            guard generation == run else { return false }
             lists.removeAll { $0.id == list.id }; entries[list.id] = nil
             Haptics.play(.warning)
             return true
-        } catch { failure = Self.message(error); return false }
+        } catch { guard generation == run else { return false }; failure = Self.message(error); return false }
     }
 
     /// Adds the title to the list, or takes it off.
     func set(_ item: CatalogItem, in list: YourList, on: Bool, store: DiaryStore) async {
+        let run = generation
         let token = "\(list.id)|\(item.key)"
         guard busy.insert(token).inserted else { return }
-        defer { busy.remove(token) }
+        defer { if run == generation { busy.remove(token) } }
         let slot = item.mediaType == .movie ? "movies" : "shows"
         let body: [String: Any] = [slot: [["ids": ["tmdb": item.id]]]]
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
+            guard generation == run else { return }
             _ = try await client.post("/users/me/lists/\(list.id)/items" + (on ? "" : "/remove"), body: JSONSerialization.data(withJSONObject: body))
+            guard generation == run else { return }
             Haptics.play(on ? .success : .light)
             await loadEntries(list.id, store: store, force: true)
-        } catch { failure = Self.message(error) }
+        } catch { guard generation == run else { return }; failure = Self.message(error) }
     }
 
-    /// Your order: the list's items, by their Trakt list-item ids, first to last.
-    func reorder(_ list: YourList, to ordered: [YourListEntry], store: DiaryStore) async {
-        entries[list.id] = ordered.enumerated().map { YourListEntry(id: $0.element.id, rank: $0.offset + 1, listedAt: $0.element.listedAt, item: $0.element.item) }
+    /// Apply each drag immediately. Send one order per list at a time, keeping the latest drag.
+    func move(_ list: YourList, from: IndexSet, to: Int, store: DiaryStore) {
+        let id = list.id, run = generation
+        guard var moved = entries[id], from.allSatisfy({ moved.indices.contains($0) }),
+              (0...moved.count).contains(to) else { return }
+        moved.move(fromOffsets: from, toOffset: to)
+        let ordered = moved.enumerated().map { YourListEntry(id: $0.element.id, rank: $0.offset + 1, listedAt: $0.element.listedAt, item: $0.element.item) }
+        entries[id] = ordered
+        nextOrder[id] = ordered
+        reads[id] = nil
         Haptics.play(.soft)
-        do {
-            let client = try await TraktDirectStore.shared.client(store: store)
-            _ = try await client.post("/users/me/lists/\(list.id)/items/reorder", body: JSONSerialization.data(withJSONObject: ["rank": ordered.map(\.id)]))
-        } catch {
-            failure = Self.message(error)
-            await loadEntries(list.id, store: store, force: true)
+        guard savingOrder.insert(id).inserted else { return }
+        failure = nil
+        Task {
+            while generation == run, let order = nextOrder.removeValue(forKey: id) {
+                do {
+                    let client = try await TraktDirectStore.shared.client(store: store)
+                    guard generation == run else { return }
+                    _ = try await client.post("/users/me/lists/\(id)/items/reorder",
+                        body: JSONSerialization.data(withJSONObject: ["rank": order.map(\.id)]))
+                } catch {
+                    guard generation == run else { return }
+                    if nextOrder[id] != nil { continue }
+                    failure = Self.message(error)
+                    savingOrder.remove(id)
+                    await loadEntries(id, store: store, force: true)
+                    return
+                }
+            }
+            if generation == run { savingOrder.remove(id) }
         }
     }
 
-    func forget() { lists = []; entries = [:]; loaded = false }
+    func refreshLists(store: DiaryStore) async {
+        guard savingOrder.isEmpty, busy.isEmpty, !loading else { return }
+        forget()
+        await loadAllEntries(store: store)
+    }
+
+    func forget() {
+        generation = UUID()
+        lists = []; entries = [:]; loaded = false; loading = false
+        username = nil; failure = nil; busy = []
+        reads = [:]; savingOrder = []; nextOrder = [:]
+    }
 
     // MARK: Trakt's shapes
 
@@ -197,7 +258,7 @@ struct YourListsView: View {
                 SavedListsSection()
                 if model.lists.isEmpty {
                     // A first load that failed shows Retry (it stayed "not loaded", so the placeholder hid it).
-                    if !model.loading, let failure = model.failure { RetryNotice(message: failure) { Task { await model.load(store: store, force: true) } } }
+                    if !model.loading, let failure = model.failure { RetryNotice(message: failure) { Task { await model.loadAllEntries(store: store) } } }
                     else if model.loading || !model.loaded { DiaryLoadingPlaceholder(label: "Loading your lists", layout: .posterGrid(columns: 2, rows: 2)) }
                     else {
                         DiaryEmptyState(title: "No lists yet", description: "Make one for anything: a weekend marathon, comfort shows, films to watch with friends.")
@@ -215,7 +276,7 @@ struct YourListsView: View {
             }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 40)
         }
         .task { await model.loadAllEntries(store: store) }
-        .refreshable { model.forget(); await model.loadAllEntries(store: store) }
+        .refreshable { await model.refreshLists(store: store) }
         .sheet(isPresented: $creating) { YourListEditor(list: nil) }
     }
 }
@@ -259,7 +320,8 @@ struct YourListCard: View {
 struct YourListPage: View {
     let route: YourListRoute
     @Environment(DiaryStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    /// Set to close the page (see `PageDismiss`).
+    @State private var leaving = false
     @State private var editing = false
     @State private var reordering = false
     @State private var confirmDelete = false
@@ -298,6 +360,7 @@ struct YourListPage: View {
                           titleIdentifier: "your-list-title", accessory: AnyView(menu)) {
             VStack(alignment: .leading, spacing: 14) {
                 if let entries {
+                    if let failure = model.failure { Text(failure).font(.footnote).foregroundStyle(.secondary) }
                     if entries.isEmpty {
                         DiaryEmptyState(title: "Nothing on this list yet", description: "Add titles from their page: ••• → Add to list.")
                     } else if reordering {
@@ -322,10 +385,11 @@ struct YourListPage: View {
             await model.load(store: store)
             await model.loadEntries(route.id, store: store)
         }
+        .dismisses(when: $leaving)
         .refreshable { await model.loadEntries(route.id, store: store, force: true) }
         .sheet(isPresented: $editing) { if let list { YourListEditor(list: list) } }
         .confirmationDialog("Delete “\(name)”?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete list", role: .destructive) { Task { if let list, await model.delete(list, store: store) { dismiss() } } }
+            Button("Delete list", role: .destructive) { Task { if let list, await model.delete(list, store: store) { leaving = true } } }
         } message: { Text("The list comes off Trakt too. The titles stay in your library.") }
     }
 
@@ -381,8 +445,7 @@ struct YourListPage: View {
                 }
                 .onMove { from, to in
                     guard let list else { return }
-                    var moved = entries; moved.move(fromOffsets: from, toOffset: to)
-                    Task { await model.reorder(list, to: moved, store: store) }
+                    model.move(list, from: from, to: to, store: store)
                 }
             }
             .listStyle(.plain).scrollContentBackground(.hidden).environment(\.editMode, .constant(.active))
@@ -454,50 +517,87 @@ struct YourListEditor: View {
 // MARK: Add to list
 
 /// ••• → Add to list: your lists with a tick on each the title is in; tap to add or take it off.
+struct ConnectTraktForLists: View {
+    var setupVisible: Binding<Bool>? = nil
+
+    var body: some View {
+        NavigationLink {
+            ExternalProviderConnectionView(provider: .trakt)
+                .onAppear { setupVisible?.wrappedValue = true }
+                .onDisappear { setupVisible?.wrappedValue = false }
+        } label: {
+            HStack(spacing: 12) {
+                BrandLogo(service: .trakt, size: 26)
+                Text("Sign in to Trakt").font(.app(size: 16, weight: .medium))
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }.padding(.horizontal, 16).frame(minHeight: 56)
+                .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("lists-connect-trakt")
+    }
+}
+
 struct AddToListSheet: View {
     let item: CatalogItem
     @Environment(DiaryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var creating = false
+    @State private var setupVisible = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     private var model: YourListsStore { .shared }
+
+    @ViewBuilder private var listActions: some View {
+        Section {
+            Button { creating = true } label: { Label("New list", systemImage: "plus") }.accessibilityIdentifier("add-to-list-new")
+        }
+        Section {
+            if !model.loading && model.failure != nil && (!model.loaded || model.lists.contains(where: { model.entries[$0.id] == nil })) {
+                Button("Retry") { Task { model.failure = nil; await model.loadAllEntries(store: store) } }
+                    .accessibilityIdentifier("add-to-list-retry")
+            } else if model.lists.isEmpty && (model.loading || !model.loaded) {
+                DiaryLoadingPlaceholder(label: "Loading your lists", layout: .list(rows: 3))
+            }
+            ForEach(model.lists) { list in
+                let on = model.contains(list.id, item.key)
+                let waiting = model.busy.contains("\(list.id)|\(item.key)") || model.entries[list.id] == nil
+                Button { Task { await model.set(item, in: list, on: !on, store: store) } } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(list.name).foregroundStyle(.primary)
+                            Text(list.itemCount.counted("title", "titles")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if waiting { ProgressView() }
+                        else { Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(on ? Color.accentColor : .secondary) }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(waiting)
+                    .accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("add-to-list-\(list.id)")
+            }
+        } footer: { if let failure = model.failure { Text(failure).foregroundStyle(.red) } else { Text("Your Trakt lists.") } }
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Button { creating = true } label: { Label("New list", systemImage: "plus") }.accessibilityIdentifier("add-to-list-new")
+            Group {
+                if !store.traktSignedInOnPhone {
+                    ScrollView { ConnectTraktForLists(setupVisible: $setupVisible).padding(16) }
+                } else {
+                    List { listActions }
                 }
-                Section {
-                    if model.lists.isEmpty && !model.loading && !model.loaded && model.failure != nil {
-                        Button("Retry") { Task { model.failure = nil; await model.loadAllEntries(store: store) } }
-                            .accessibilityIdentifier("add-to-list-retry")
-                    } else if model.lists.isEmpty && (model.loading || !model.loaded) {
-                        DiaryLoadingPlaceholder(label: "Loading your lists", layout: .list(rows: 3))
-                    }
-                    ForEach(model.lists) { list in
-                        let on = model.contains(list.id, item.key)
-                        let waiting = model.busy.contains("\(list.id)|\(item.key)") || model.entries[list.id] == nil
-                        Button { Task { await model.set(item, in: list, on: !on, store: store) } } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(list.name).foregroundStyle(.primary)
-                                    Text(list.itemCount.counted("title", "titles")).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if waiting { ProgressView() }
-                                else { Image(systemName: on ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(on ? Color.accentColor : .secondary) }
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(waiting)
-                            .accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("add-to-list-\(list.id)")
-                    }
-                } footer: { if let failure = model.failure { Text(failure).foregroundStyle(.red) } else { Text("Your Trakt lists.") } }
             }
             .navigationTitle("Add “\(item.name)”").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .task { model.failure = nil; await model.loadAllEntries(store: store) }
+            .task(id: store.traktSignedInOnPhone) {
+                guard store.traktSignedInOnPhone else { return }
+                model.failure = nil
+                await model.loadAllEntries(store: store)
+            }
             .sheet(isPresented: $creating) {
                 YourListEditor(list: nil) { created in Task { await model.set(item, in: created, on: true, store: store) } }
             }
-        }.presentationDetents([.medium, .large])
+        }.presentationDetents(store.traktSignedInOnPhone || setupVisible || typeSize.isAccessibilitySize
+                              ? [.medium, .large] : [.height(176)])
+            .presentationDragIndicator(.visible)
     }
 }

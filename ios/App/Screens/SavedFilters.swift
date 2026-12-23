@@ -73,12 +73,33 @@ struct HomeSavedShelves: View {
     /// Each shelf's titles, worked out in the background when the diary or the shelves change.
     @State private var found: [String: [MediaTitle]] = [:]
     @PosterSizing private var posterSize
+    @AppStorage("publicRatingSource") private var ratingSource = PublicRatingSource.tmdb
+    @AppStorage("ignoreTitleArticles") private var ignoreArticles = false
+
+    private var shelfKey: String {
+        let filters = saved.all.map { $0.id + $0.name + $0.sort }.joined(separator: ",")
+        return "\(store.homeWorkspaceRevision)|\(ratingSource.rawValue)|\(ignoreArticles)|" + filters
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 32) {
             ForEach(saved.all) { filter in shelf(filter) }
         }
-        .task(id: "\(store.homeWorkspaceRevision)|" + saved.all.map { "\($0.id)\($0.name)\($0.minScore ?? 0)" }.joined(separator: ",")) { await load() }
+        .task(id: shelfKey) {
+            guard ratingSource != .tmdb, !saved.all.isEmpty else { return }
+            let snapshot = store.workspace
+            let queries = saved.all.map { $0.query(store: store) }
+            let titles = await Task.detached(priority: .utility) {
+                var seen = Set<String>()
+                return queries.flatMap { query -> [MediaTitle] in
+                    let matches = query.titles(in: snapshot)
+                    return query.sort == .score ? matches : Array(matches.prefix(12))
+                }.filter { seen.insert($0.id).inserted }
+            }.value
+            guard !Task.isCancelled else { return }
+            await store.loadPublicRatings(titles, source: ratingSource)
+        }
+        .task(id: shelfKey + "|\(ratingSource == .tmdb ? 0 : store.communityRatings.revision)") { await load() }
         .alert("Rename shelf", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
             Button("Save") { if let renaming { saved.rename(renaming.id, to: newName) } }
@@ -89,8 +110,15 @@ struct HomeSavedShelves: View {
     private func load() async {
         let snapshot = store.workspace
         let queries = saved.all.map { ($0.id, $0.query(store: store)) }
+        let source = ratingSource
+        let ratings = store.communityRatings.source == source ? store.communityRatings.entries : [:]
         let result = await Task.detached(priority: .utility) {
-            Dictionary(uniqueKeysWithValues: queries.map { id, query in (id, Array(query.titles(in: snapshot).prefix(12))) })
+            Dictionary(uniqueKeysWithValues: queries.map { id, query in
+                let matches = query.titles(in: snapshot) { title in
+                    CommunityScore.value(tmdb: title.communityScore, trakt: ratings[title.id], source: source)
+                }
+                return (id, Array(matches.prefix(12)))
+            })
         }.value
         guard !Task.isCancelled else { return }
         found = result
@@ -119,7 +147,7 @@ struct HomeSavedShelves: View {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(titles.prefix(12)) { title in
                             CardLink(value: title.id) {
-                                HomePoster(artwork: title.poster, name: title.name, subtitle: subtitle(title), score: title.communityScore)
+                                HomePoster(artwork: title.poster, name: title.name, subtitle: subtitle(title), score: store.publicScore(title, source: ratingSource))
                             }.buttonStyle(.springPress).accessibilityIdentifier("saved-shelf-title-" + title.id).shelfTransition()
                         }
                     }.scrollTargetLayout()

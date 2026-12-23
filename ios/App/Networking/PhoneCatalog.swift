@@ -11,7 +11,8 @@ import TwilDiaryCore
     private struct Entry: Codable, Sendable { let title: MediaTitle; let fetchedAt: Date }
     private let file = URL.applicationSupportDirectory.appending(path: "Trackers/catalog.json")
     private lazy var entries: [String: Entry] = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) } ?? [:]
-    private var filling = false, fillingEpisodes = false
+    private var filling = false
+    private(set) var fillingEpisodes = false
     private var failed: [String: Date] = [:]
     private struct Episodes: Codable, Sendable { let list: [CatalogEpisodeFact]; let fetchedAt: Date }
     private let episodesFile = URL.applicationSupportDirectory.appending(path: "Trackers/episodes.json")

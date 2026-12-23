@@ -48,17 +48,42 @@ import GoogleCast
     /// Something went wrong on the TV ("couldn't play this"), for the remote to show.
     var problem: String?
     /// Where the phone's player was as it closed, which version it played, and when: casting that video
-    /// within two minutes starts there (an older one isn't used: Jellyfin's own place is newer then).
+    /// within ten seconds starts there (an older one isn't used: Jellyfin's own place is newer then).
     @ObservationIgnored var handoff: (id: String, seconds: Double, source: String?, at: Date)?
     /// A video chosen while the line to the TV wasn't open yet (it opens a moment after the TV is
     /// picked, once Jellyfin's app has started on it): sent as soon as it is.
     @ObservationIgnored private var waiting: (item: JellyfinClient.Item, seconds: Double, queue: [JellyfinClient.Item], source: String?)?
 
     @ObservationIgnored private var channel: JellyCastChannel?
+    @ObservationIgnored private weak var attachedSession: GCKCastSession?
+    @ObservationIgnored fileprivate private(set) var connectionID = UUID()
+    @ObservationIgnored private var playRequest = UUID()
+    @ObservationIgnored private var lastTVPosition: Double?
+    fileprivate func current(_ client: JellyfinClient, connection: UUID) -> Bool {
+        guard !Task.isCancelled, connected, connection == connectionID, let live = JellySpace.client else { return false }
+        return live.base == client.base && live.key == client.key
+    }
     @ObservationIgnored private var server: TVFields?
     /// How many episodes after the one played the TV is sent (the rest of a season, up to this: it stopped
     /// after 20, and Cast messages have room for this many).
     static let queueLength = 100
+
+    /// Rebuild the same queue on a track restart as on the initial handoff.
+    static func episodeQueue(after item: JellyfinClient.Item, episodes: [JellyfinClient.Item]) -> [JellyfinClient.Item] {
+        guard item.kind == "Episode", let series = item.SeriesId, let season = item.SeasonId,
+              let at = episodes.firstIndex(where: { $0.Id == item.Id }) else { return [] }
+        let remaining = episodes[(at + 1)...].filter { $0.SeriesId == series && $0.SeasonId == season }
+        guard item.IndexNumber != nil else { return Array(remaining.prefix(JellyCast.queueLength)) }
+        var queue: [JellyfinClient.Item] = []
+        var previous = item
+        while queue.count < JellyCast.queueLength,
+              let next = JellyPlayerView.nextEpisode(after: previous, season: remaining, following: nil) {
+            queue.append(next)
+            previous = next
+        }
+        return queue
+    }
+
     /// The fields being made (the sign-in may take a moment): a second ask waits for the same one.
     @ObservationIgnored private var making: Task<TVFields?, Never>?
     /// What every message carries: the server (an address the TV can reach), the sign-in, this device.
@@ -68,12 +93,14 @@ import GoogleCast
         let owner: String
     }
     private static func owner(_ client: JellyfinClient, user: String?) -> String {
-        client.base.absoluteString + "|" + (user ?? "") + "|" + String(client.key.hashValue)
+        client.place + "|" + (user ?? "") + "|" + String(client.key.hashValue)
     }
     private static let tvTokenKey = "tv-token", tvForKey = "jellyspace.cast.tvSignInFor"
     /// The diary (set as the app starts), and the video marked watched in it last.
     @ObservationIgnored weak var store: DiaryStore?
     @ObservationIgnored private var marked: String?
+    @ObservationIgnored private var marking: UUID?
+    private func newViewing() { marked = nil; marking = nil }
 
     /// Set up as the app starts (before any Cast button is made).
     static func setUp() {
@@ -96,7 +123,12 @@ import GoogleCast
     /// Episode and autoplay work there).
     /// `source`: the version of a film chosen on the phone (Jellyfin's media source); nil, its first.
     func play(_ item: JellyfinClient.Item, from seconds: Double, queue: [JellyfinClient.Item] = [], source: String? = nil) async {
-        guard connected, let client = JellySpace.client, let base = await serverFields(client) else { return }
+        guard seconds.isFinite, seconds < Double(Int64.max) / 10_000_000 else { return }
+        let request = UUID(), connection = connectionID
+        playRequest = request
+        waiting = nil
+        guard connected, let client = JellySpace.client, let base = await serverFields(client),
+              current(client, connection: connection), playRequest == request else { return }
         let serverID = base.serverID
         let stubs = ([item] + queue.filter { $0.Id != item.Id }).map { entry -> [String: Any] in
             ["Id": entry.Id, "ServerId": serverID, "Name": entry.Name ?? "", "Type": entry.kind, "MediaType": "Video", "IsFolder": false]
@@ -108,16 +140,17 @@ import GoogleCast
         // remote again didn't send it, the video being "on" already). Now it waits for the line.
         guard send("PlayNow", options: options, base: base) else {
             waiting = (item, seconds, queue, source)
-            let chosen = item.Id
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
-                guard let self, self.waiting?.item.Id == chosen else { return }
+                guard let self, self.playRequest == request, self.waiting != nil else { return }
                 self.waiting = nil
                 self.problem = "The TV didn’t answer. Try casting again."
             }
             return
         }
         waiting = nil
+        newViewing()
+        lastTVPosition = nil
         itemID = item.Id
         title = item.kind == "Episode" ? (item.Name ?? "") : (item.Name ?? "")
         seriesName = item.SeriesName
@@ -132,21 +165,22 @@ import GoogleCast
         if let media {
             if paused { media.play() } else { media.pause() }
         } else {
-            command(paused ? "Unpause" : "Pause")
+            guard command(paused ? "Unpause" : "Pause") else { return }
         }
         reported = position(); reportedAt = .now
         paused.toggle()
         refreshNowPlaying()
     }
     func seek(to seconds: Double) {
-        let target = max(0, seconds)
+        guard seconds.isFinite else { return }
+        let target = min(max(0, seconds), duration > 0 ? duration : .infinity)
         if let media {
             let options = GCKMediaSeekOptions()
             options.interval = target
             options.resumeState = .unchanged
             media.seek(with: options)
         } else {
-            command("Seek", options: ["position": target])
+            guard command("Seek", options: ["position": target]) else { return }
         }
         reported = target; reportedAt = .now
         refreshNowPlaying()
@@ -179,6 +213,7 @@ import GoogleCast
     /// makes the new stream first (another audio track can't be played straight from the file), so it
     /// takes a moment.
     func restart() async {
+        let connection = connectionID, request = playRequest
         guard connected, let id = itemID, let client = JellySpace.client, let base = await serverFields(client) else { return }
         var items = sent
         if let at = items.firstIndex(where: { $0.Id == id }) {
@@ -188,9 +223,8 @@ import GoogleCast
             guard let item = try? await client.item(id) else { return }
             items = [item]
             if item.kind == "Episode", let series = item.SeriesId, let season = item.SeasonId,
-               let episodes = try? await client.episodes(of: series, season: season, user: await JellyfinUser.id(client)),
-               let at = episodes.firstIndex(where: { $0.Id == id }) {
-                items += episodes[(at + 1)...].prefix(Self.queueLength)
+               let episodes = try? await client.episodes(of: series, season: season, user: await JellyfinUser.id(client)) {
+                items += Self.episodeQueue(after: item, episodes: episodes)
             }
         }
         let stubs = items.map { entry -> [String: Any] in
@@ -200,13 +234,18 @@ import GoogleCast
         // first version, else the video itself (a single-version video's file has its id).
         var source = mediaSourceID
         if source == nil, let info = try? await client.playerInfo(id, user: await JellyfinUser.id(client)) { source = info.MediaSources?.first?.Id }
-        guard connected, itemID == id else { return }
+        guard current(client, connection: connection), request == playRequest, itemID == id else { return }
         let at = position()
+        guard at.isFinite, at < Double(Int64.max) / 10_000_000 else { return }
         var options: [String: Any] = ["items": stubs, "startPositionTicks": Int64(at * 10_000_000), "startIndex": 0,
                                       "mediaSourceId": source ?? id]
         if let audioTrack { options["audioStreamIndex"] = audioTrack }
         if let subtitleTrack { options["subtitleStreamIndex"] = subtitleTrack }
-        send("PlayNow", options: options, base: base)
+        guard send("PlayNow", options: options, base: base) else {
+            problem = "The TV is reconnecting. Try changing tracks again."
+            pendingAudio = nil; pendingSubtitle = nil
+            return
+        }
         reported = at; reportedAt = .now
     }
     /// Stops the video on the TV and leaves the Chromecast.
@@ -215,19 +254,29 @@ import GoogleCast
         GCKCastContext.sharedInstance().sessionManager.endSessionAndStopCasting(true)
     }
 
-    private func command(_ name: String, options: [String: Any] = [:]) {
-        guard connected else { return }
-        if let base = server { send(name, options: options, base: base); return }
+    @discardableResult private func command(_ name: String, options: [String: Any] = [:]) -> Bool {
+        guard connected else { return false }
+        let connection = connectionID, item = itemID
+        if let base = server {
+            guard send(name, options: options, base: base) else {
+                problem = "The TV didn’t receive that command. Try again."
+                return false
+            }
+            return true
+        }
         // Still getting ready (just reconnected, the app opened again): sent once it is. A tap then was
         // dropped without a word, so the controls seemed not to work.
-        guard let client = JellySpace.client else { return }
+        guard let client = JellySpace.client else { return false }
         Task { [self] in
-            guard let base = await serverFields(client), connected else { return }
-            send(name, options: options, base: base)
+            guard let base = await serverFields(client), current(client, connection: connection), itemID == item else { return }
+            if !send(name, options: options, base: base) { problem = "The TV didn’t receive that command. Try again." }
         }
+        // Wait for the receiver’s actual position and state while reconnecting.
+        return false
     }
     /// True once the message has gone to the TV (false: its line isn't open, or the send failed).
     @discardableResult private func send(_ name: String, options: [String: Any], base: TVFields) -> Bool {
+        guard let client = JellySpace.client, base.owner == Self.owner(client, user: JellyfinUser.cached(client)) else { return false }
         var message: [String: Any] = ["userId": base.user, "deviceId": JellyDevice.id, "accessToken": base.token, "serverAddress": base.address,
                                       "serverId": base.serverID, "serverVersion": base.version]
         message["command"] = name
@@ -238,11 +287,16 @@ import GoogleCast
         return channel.sendTextMessage(text, error: nil)
     }
     /// The line to the TV opened: a video chosen before it goes now.
-    fileprivate func channelOpened() {
+    fileprivate func channelOpened(_ sender: ObjectIdentifier) {
+        guard let channel, ObjectIdentifier(channel) == sender else { return }
+        let connection = connectionID
         Task { [self] in
-            // The introduction sent as the TV was picked may have gone before the line opened.
-            if let client = JellySpace.client, let base = await serverFields(client) { send("Identify", options: [:], base: base) }
-            if let waiting { await play(waiting.item, from: waiting.seconds, queue: waiting.queue, source: waiting.source) }
+            guard let client = JellySpace.client, let base = await serverFields(client),
+                  current(client, connection: connection), send("Identify", options: [:], base: base) else { return }
+            if let waiting {
+                self.waiting = nil
+                await play(waiting.item, from: waiting.seconds, queue: waiting.queue, source: waiting.source)
+            }
         }
     }
     /// Whether the TV has an episode after the one it plays, from what it was sent (nil: not known, as
@@ -254,8 +308,11 @@ import GoogleCast
 
     /// What every message carries. Made once a session.
     private func serverFields(_ client: JellyfinClient) async -> TVFields? {
+        let connection = connectionID
         if let server {
-            if server.owner == Self.owner(client, user: await JellyfinUser.id(client)) { return server }
+            let user = await JellyfinUser.id(client)
+            guard current(client, connection: connection) else { return nil }
+            if server.owner == Self.owner(client, user: user) { return server }
             // Signed in to Jellyfin as someone else (or to another server) since the TV was signed in: it
             // went on getting the earlier account's sign-in. What it plays was that account's, so casting
             // stops; the TV is signed in afresh the next time.
@@ -270,8 +327,9 @@ import GoogleCast
         let task = Task { await self.makeFields(client) }
         making = task
         let fields = await task.value
+        guard connection == connectionID else { return nil }
         making = nil
-        return fields
+        return current(client, connection: connection) ? fields : nil
     }
     private func makeFields(_ client: JellyfinClient) async -> TVFields? {
         guard let user = await JellyfinUser.id(client) else { return nil }
@@ -279,7 +337,9 @@ import GoogleCast
             // Quick Connect off on a server that answers: only your own sign-in can go to the TV. Otherwise
             // the server didn't answer, or refused.
             let answers = (try? await client.publicInfo()) != nil
-            if answers, !(await JellyAuth.quickConnectEnabled(client.base)) {
+            let disabled = answers ? !(await JellyAuth.quickConnectEnabled(client.base)) : false
+            guard !Task.isCancelled else { return nil }
+            if disabled {
                 problem = "To cast, sign in to Jellyfin as yourself in Settings → JellySpace"
             } else {
                 problem = "The TV couldn't be signed in to your server"
@@ -295,6 +355,8 @@ import GoogleCast
         if address.hasSuffix("/") { address.removeLast() }
         let fields = TVFields(user: user, token: token, address: address, serverID: info?.Id ?? "", version: info?.Version ?? "",
                               owner: Self.owner(client, user: user))
+        guard !Task.isCancelled, let live = JellySpace.client,
+              Self.owner(live, user: JellyfinUser.cached(live)) == fields.owner else { return nil }
         server = fields
         return fields
     }
@@ -304,12 +366,12 @@ import GoogleCast
     /// as the user JellySpace watches as (made once with Quick Connect, kept, made again if it's removed).
     private func tvSignIn(_ client: JellyfinClient, user: String) async -> String? {
         if JellyAccount.token != nil { return client.key }
-        let owner = client.base.absoluteString + "|" + user
+        let owner = client.place + "|" + user
         if UserDefaults.standard.string(forKey: Self.tvForKey) == owner, let saved = JellySecrets.read(Self.tvTokenKey),
            await JellyAuth.tvSignInWorks(client.base, token: saved) != false {
             return saved
         }
-        guard let session = try? await JellyAuth.signInForTV(client.base, apiKey: client.key, user: user) else { return nil }
+        guard !Task.isCancelled, let session = try? await JellyAuth.signInForTV(client.base, apiKey: client.key, user: user), !Task.isCancelled else { return nil }
         JellySecrets.write(Self.tvTokenKey, session.AccessToken)
         UserDefaults.standard.set(owner, forKey: Self.tvForKey)
         return session.AccessToken
@@ -318,20 +380,23 @@ import GoogleCast
     // MARK: The TV's side
 
     fileprivate func attach(_ session: GCKCastSession) {
-        let name: String? = session.device.friendlyName
-        deviceName = name ?? "Chromecast"
-        let channel = JellyCastChannel(namespace: Self.namespace)
-        session.add(channel)
-        self.channel = channel
-        server = nil; making = nil
-        problem = nil
-        // Introduces this sender, as Jellyfin's web app does.
-        Task { @MainActor [self] in
-            guard let client = JellySpace.client, let base = await serverFields(client) else { return }
-            send("Identify", options: [:], base: base)
+        if attachedSession === session, let channel {
+            if channel.isConnected { channelOpened(ObjectIdentifier(channel)) }
+            return
         }
+        detach()
+        attachedSession = session
+        deviceName = session.device.friendlyName ?? "Chromecast"
+        let channel = JellyCastChannel(namespace: Self.namespace)
+        self.channel = channel
+        problem = nil
+        session.add(channel)
     }
     fileprivate func detach() {
+        connectionID = UUID(); playRequest = UUID(); handoff = nil
+        attachedSession = nil; lastTVPosition = nil
+        making?.cancel()
+        newViewing()
         deviceName = nil; itemID = nil; title = ""; seriesName = nil; seriesID = nil; duration = 0; paused = false; reported = 0
         channel = nil; server = nil; making = nil
         audioTrack = nil; subtitleTrack = nil; sent = []; mediaSourceID = nil; pendingAudio = nil; pendingSubtitle = nil
@@ -367,16 +432,29 @@ import GoogleCast
         return true
     }
     /// A message from the TV: what it's playing, where, paused or not; or what went wrong.
-    fileprivate func receive(_ text: String) {
+    fileprivate func receive(_ text: String, from sender: ObjectIdentifier) {
+        guard let channel, ObjectIdentifier(channel) == sender else { return }
         guard let data = text.data(using: .utf8), let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = message["type"] as? String else { return }
         defer { refreshNowPlaying() }
         switch type {
         case "playbackstart", "playbackprogress":
             guard let state = message["data"] as? [String: Any] else { return }
-            if type == "playbackstart" { problem = nil }
+            if type == "playbackstart" {
+                problem = nil
+                if marked != nil { newViewing(); lastTVPosition = nil; reported = 0; reportedAt = .now }
+            }
             if let item = state["NowPlayingItem"] as? [String: Any] {
-                if let id = item["Id"] as? String { itemID = id }
+                if let id = item["Id"] as? String, id != itemID {
+                    newViewing()
+                    lastTVPosition = nil
+                    audioTrack = nil; subtitleTrack = nil; mediaSourceID = nil
+                    pendingAudio = nil; pendingSubtitle = nil
+                    itemID = id
+                    duration = 0
+                    reported = 0
+                    reportedAt = .now
+                }
                 if let name = item["Name"] as? String { title = name }
                 seriesName = item["SeriesName"] as? String
                 seriesID = item["SeriesId"] as? String
@@ -386,12 +464,19 @@ import GoogleCast
                 if let source = play["MediaSourceId"] as? String, !source.isEmpty { mediaSourceID = source }
                 if let audio = (play["AudioStreamIndex"] as? NSNumber)?.intValue, Self.takes(audio, pending: &pendingAudio) { audioTrack = audio }
                 if let subtitle = (play["SubtitleStreamIndex"] as? NSNumber)?.intValue, Self.takes(subtitle, pending: &pendingSubtitle) { subtitleTrack = subtitle }
-                if let ticks = (play["PositionTicks"] as? NSNumber)?.doubleValue { reported = ticks / 10_000_000; reportedAt = .now }
+                if let seconds = Self.confirmedPosition(ticks: (play["PositionTicks"] as? NSNumber)?.doubleValue, last: nil) {
+                    reported = seconds; lastTVPosition = seconds; reportedAt = .now
+                }
                 if let isPaused = play["IsPaused"] as? Bool { paused = isPaused }
             }
-            markFinished(at: reported)
+            if let lastTVPosition { markFinished(at: lastTVPosition) }
         case "playbackstop":
-            markFinished(at: position())
+            let stop = message["data"] as? [String: Any]
+            if let stopped = stop?["ItemId"] as? String, stopped != itemID { return }
+            let ticks = (stop?["PositionTicks"] as? NSNumber)?.doubleValue
+            // A disconnected TV can be minutes behind the extrapolated clock on the phone.
+            if let seconds = Self.confirmedPosition(ticks: ticks, last: lastTVPosition) { markFinished(at: seconds, ended: true) }
+            lastTVPosition = nil
             itemID = nil; paused = false
         case "playbackerror", "connectionerror":
             // The receiver's reason is in "message" (a code from the server, or nothing).
@@ -400,6 +485,11 @@ import GoogleCast
             break
         }
     }
+    nonisolated static func confirmedPosition(ticks: Double?, last: Double?) -> Double? {
+        guard let seconds = ticks.map({ $0 / 10_000_000 }) ?? last, seconds.isFinite, seconds >= 0 else { return nil }
+        return seconds
+    }
+
     /// What went wrong on the TV, in words.
     nonisolated static func problem(type: String, detail: String?) -> String? {
         let code = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -418,14 +508,28 @@ import GoogleCast
     }
     /// At 90% on the TV: watched in the diary, once, as the phone's own player marks it (Jellyfin hears
     /// it from the TV itself).
-    private func markFinished(at seconds: Double) {
-        guard let id = itemID, marked != id, duration > 60, seconds >= duration * 0.9,
+    private func markFinished(at seconds: Double, ended: Bool = false) {
+        guard marking == nil, let id = itemID, marked != id, JellyDiary.finished(seconds, duration: duration, ended: ended),
               UserDefaults.standard.object(forKey: JellyPrefs.diaryKey) as? Bool ?? true,
-              let store, let client = JellySpace.client else { return }
-        marked = id
+              let store, let client = JellySpace.client,
+              server?.owner == Self.owner(client, user: JellyfinUser.cached(client)) else { return }
+        let run = UUID(), session = store.sessionRevision
+        marking = run
         Task {
-            guard let item = try? await client.item(id), ["Movie", "Episode"].contains(item.kind) else { return }
-            _ = await JellyDiary.mark(item, client: client, store: store)
+            defer { if marking == run { marking = nil } }
+            guard session == store.sessionRevision else { return }
+            let result = await JellyDiary.finish(id, client: client, store: store)
+            guard marking == run else { return }
+            switch result {
+            case .done, .skipped: marked = id
+            case .unmatched(let note), .conflict(let note):
+                marked = id
+                problem = note
+            case .retry(let note):
+                problem = note
+                try? await Task.sleep(for: .seconds(30))
+            case .cancelled, .unreachable: break
+            }
         }
     }
 }
@@ -438,9 +542,11 @@ extension JellyCast: @preconcurrency GCKSessionManagerListener {
         if let cast = session as? GCKCastSession { attach(cast) }
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didEnd session: GCKSession, withError error: Error?) {
+        guard attachedSession === session else { return }
         detach()
     }
     func sessionManager(_ sessionManager: GCKSessionManager, didFailToStart session: GCKSession, withError error: Error) {
+        guard attachedSession == nil || attachedSession === session else { return }
         problem = "Couldn't connect to the Chromecast"
         detach()
     }
@@ -450,10 +556,12 @@ extension JellyCast: @preconcurrency GCKSessionManagerListener {
 /// Cast SDK calls in).
 final class JellyCastChannel: GCKCastChannel {
     override func didReceiveTextMessage(_ message: String) {
-        MainActor.assumeIsolated { JellyCast.shared.receive(message) }
+        let sender = ObjectIdentifier(self)
+        MainActor.assumeIsolated { JellyCast.shared.receive(message, from: sender) }
     }
     override func didConnect() {
-        MainActor.assumeIsolated { JellyCast.shared.channelOpened() }
+        let sender = ObjectIdentifier(self)
+        MainActor.assumeIsolated { JellyCast.shared.channelOpened(sender) }
     }
 }
 
@@ -475,6 +583,7 @@ struct JellyCastButton: UIViewRepresentable {
 struct JellyCastRemote: View {
     /// What to send to the TV (nil: control whatever it plays now).
     let playback: JellyPlayback?
+    var handoff: Double? = nil
     let close: () -> Void
     @State private var audio: [Track] = []
     @State private var subtitles: [Track] = []
@@ -516,7 +625,7 @@ struct JellyCastRemote: View {
                 Text("Playing on " + (cast.deviceName ?? "TV")).font(.app(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
                 VStack(spacing: 4) {
                     Text(cast.title.isEmpty ? (playback?.title ?? "") : cast.title)
-                        .font(.app(size: 22, weight: .bold)).foregroundStyle(.white).multilineTextAlignment(.center).lineLimit(2)
+                        .font(.app(size: 22, weight: .bold)).foregroundStyle(.white).multilineTextAlignment(.center).lineLimit(1)
                     if let series = cast.seriesName ?? playback?.item.SeriesName {
                         Text(series).font(.app(size: 15)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                     }
@@ -552,7 +661,7 @@ struct JellyCastRemote: View {
                                 JellyCast.shared.setSubtitle(index, restarting: !inPlace)
                             }
                         }
-                        .equatable()
+                        .steady()
                         .frame(maxWidth: .infinity)
                     }
                     if hasNext {
@@ -581,43 +690,45 @@ struct JellyCastRemote: View {
     /// else from where you stopped (an episode with the rest of its season after it).
     private func start() async {
         let cast = JellyCast.shared
+        let connection = cast.connectionID
         guard let playback, cast.itemID != playback.id, let client = JellySpace.client else { return }
         let user = await JellyfinUser.id(client)
+        guard cast.current(client, connection: connection), cast.itemID != playback.id,
+              JellyfinUser.cached(client) == user else { return }
         var seconds = 0.0, source = playback.source
         // The phone's player just closed on this video: there, in the version it played. Kept only for a
-        // couple of minutes and used once: an old one (stopped at 10 minutes, watched on elsewhere since)
+        // few seconds and used once: an old one (stopped at 10 minutes, watched on elsewhere since)
         // put the TV back at 10 minutes over Jellyfin's newer place.
         var handoff = cast.handoff
-        if let found = handoff, found.id != playback.id || Date.now.timeIntervalSince(found.at) >= 120 { handoff = nil }
+        if let seconds = self.handoff {
+            handoff = (playback.id, seconds, playback.source, .now)
+        }
+        if let found = handoff, found.id != playback.id || Date.now.timeIntervalSince(found.at) >= 10 { handoff = nil }
         cast.handoff = nil
         let item = playback.item
         // Where you stopped (Settings → JellySpace → Resume; off, the start) and the rest of the season,
         // asked for together: one waited for the other before the TV could start.
         let useSaved = handoff == nil && (UserDefaults.standard.object(forKey: JellyPrefs.resumeKey) as? Bool ?? true)
         let id = playback.id
-        async let saved = Self.resumePoint(id, client: client, user: user, wanted: useSaved)
+        async let saved = JellyPlaybackWrites.savedSeconds(client, id: id, user: user, wanted: useSaved)
         async let following = Self.following(item, client: client, user: user)
         if let handoff {
             seconds = handoff.seconds
             source = handoff.source ?? source
-        } else if let point = await saved {
-            seconds = point
+        } else {
+            seconds = await saved ?? 0
         }
         let queue = await following
+        guard cast.current(client, connection: connection), cast.itemID != playback.id,
+              JellyfinUser.cached(client) == user else { return }
         hasNext = !queue.isEmpty
         await cast.play(item, from: seconds, queue: queue, source: source)
-    }
-    /// Where you stopped this video on Jellyfin (nil: not asked for, or nothing saved).
-    private static func resumePoint(_ id: String, client: JellyfinClient, user: String?, wanted: Bool) async -> Double? {
-        guard wanted, let user, let data = try? await client.userData(id, user: user), let ticks = data.PlaybackPositionTicks else { return nil }
-        return Double(ticks) / 10_000_000
     }
     /// An episode's followers in its season (the TV's queue, for Next Episode and autoplay there).
     private static func following(_ item: JellyfinClient.Item, client: JellyfinClient, user: String?) async -> [JellyfinClient.Item] {
         guard item.kind == "Episode", let series = item.SeriesId, let season = item.SeasonId,
-              let episodes = try? await client.episodes(of: series, season: season, user: user),
-              let at = episodes.firstIndex(where: { $0.Id == item.Id }) else { return [] }
-        return Array(episodes[(at + 1)...].prefix(JellyCast.queueLength))
+              let episodes = try? await client.episodes(of: series, season: season, user: user) else { return [] }
+        return JellyCast.episodeQueue(after: item, episodes: episodes)
     }
     /// Whether the TV has an episode after the one it plays now (it was sent the rest of the season): Next
     /// Episode was missing when the remote was opened from the casting bar, and stayed after the last one.
@@ -626,18 +737,21 @@ struct JellyCastRemote: View {
         if let queued = JellyCast.shared.hasQueuedNext { hasNext = queued; return }
         guard let client = JellySpace.client, let id = JellyCast.shared.itemID else { return }
         let user = await JellyfinUser.id(client)
-        guard let item = try? await client.item(id), item.kind == "Episode", let series = item.SeriesId, let season = item.SeasonId,
-              let episodes = try? await client.episodes(of: series, season: season, user: user),
-              let at = episodes.firstIndex(where: { $0.Id == id }) else { return }
-        hasNext = at + 1 < episodes.count
+        guard let item = try? await client.item(id), item.Id == id else { return }
+        let queue = await Self.following(item, client: client, user: user)
+        guard !Task.isCancelled, JellyCast.shared.itemID == id else { return }
+        hasNext = !queue.isEmpty
     }
+
     /// The audio and subtitle tracks of what's playing (Jellyfin's stream indexes, which the TV takes).
     private func loadTracks() async {
         guard let client = JellySpace.client, let id = JellyCast.shared.itemID ?? playback?.id else { return }
         let user = await JellyfinUser.id(client)
         // The tracks of the version the TV plays (the menu described the first version's, whatever played).
         let source = JellyCast.shared.mediaSourceID
+        audio = []; subtitles = []; hasNext = false
         guard let info = try? await client.playerInfo(id, user: user),
+              !Task.isCancelled, id == (JellyCast.shared.itemID ?? playback?.id),
               let streams = (info.MediaSources?.first { $0.Id == source } ?? info.MediaSources?.first)?.MediaStreams else { return }
         audio = streams.filter { $0.kind == "Audio" }.map { Track(id: $0.Index, name: $0.DisplayTitle ?? $0.Language ?? "Audio \($0.Index)") }
         subtitles = streams.filter { $0.kind == "Subtitle" }.map {
@@ -712,7 +826,7 @@ private struct JellyCastRound: View {
         VStack(spacing: 6) {
             Image(systemName: symbol).font(.app(size: 19, weight: .semibold))
                 .frame(width: 48, height: 48).background(.white.opacity(0.15), in: Circle())
-            Text(title).font(.app(size: 12, weight: .semibold)).multilineTextAlignment(.center).lineLimit(2)
+            Text(title).font(.app(size: 12, weight: .semibold)).multilineTextAlignment(.center).lineLimit(1)
         }
         .foregroundStyle(tint).frame(maxWidth: .infinity).contentShape(Rectangle())
     }
@@ -743,7 +857,7 @@ struct JellyCastBar: View {
             .contentShape(Rectangle()).onTapGesture { open = true }
             .padding(.horizontal, 12)
             .accessibilityIdentifier("jellyspace-cast-bar")
-            .fullScreenCover(isPresented: $open) { JellyCastRemote(playback: nil) { open = false }.jellyFaceLock() }
+            .steadyCover(isPresented: $open) { JellyCastRemote(playback: nil) { open = false }.jellyFaceLock() }
         }
     }
 }

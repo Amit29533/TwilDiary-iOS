@@ -8,6 +8,8 @@ enum PlaceholderLayout {
     case block
     /// Rows of a small poster and two lines (search results, episodes, lists, people).
     case list(rows: Int = 5)
+    /// Canvas list artwork and captions in two columns.
+    case canvasLists
     /// A grid of 2:3 posters with a name and a line under each (Canvas, Explore, filmographies).
     case posterGrid(columns: Int = 3, rows: Int = 2)
     /// One sideways shelf of posters, sized as the real shelf: posters a column wide (as many to a
@@ -63,6 +65,7 @@ struct DiaryLoadingPlaceholder: View {
         switch layout {
         case .block: block
         case .list(let rows): list(rows)
+        case .canvasLists: canvasLists
         case .posterGrid(let columns, let rows): grid(columns: columns, rows: rows)
         case .posterShelf: shelf(oneLine: false)
         case .standardShelf: shelf(oneLine: true)
@@ -73,6 +76,21 @@ struct DiaryLoadingPlaceholder: View {
         case .peopleRound: peopleRound
         case .cards(let count, let height): cards(count, height: height)
         case .titlePage(let coverStrip): titlePage(coverStrip: coverStrip)
+        }
+    }
+
+    private var canvasLists: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2), spacing: 12) {
+            ForEach(0..<6, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 0) {
+                    RoundedRectangle(cornerRadius: 10).fill(fill).aspectRatio(1.48, contentMode: .fit)
+                        .padding([.horizontal, .top], 10)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("List name").font(.app(size: 16, weight: .bold)).lineLimit(1)
+                        Text("by creator").font(.app(size: 13)).lineLimit(1)
+                    }.redacted(reason: .placeholder).padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 14)
+                }.cardSurface(20)
+            }
         }
     }
 
@@ -204,12 +222,12 @@ struct DiaryLoadingPlaceholder: View {
         Group {
             if oneLine {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(" ").font(.app(size: 15, weight: .semibold)).lineLimit(1).frame(minHeight: 20.25).padding(.top, 8)
+                    Text(" ").font(.app(size: 15, weight: .semibold)).shelfNameLines().padding(.top, 8)
                     Text(" ").font(.app(size: 12)).lineLimit(1).frame(height: 18).padding(.top, 4)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(" ").font(.app(size: 15, weight: .semibold)).lineLimit(2, reservesSpace: true).padding(.top, 8)
+                    Text(" ").font(.app(size: 15, weight: .semibold)).lineLimit(1).padding(.top, 8)
                     Text(" ").font(.app(size: 13)).lineLimit(1).padding(.top, 3)
                 }
             }
@@ -230,7 +248,7 @@ struct DiaryLoadingPlaceholder: View {
                     RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner), style: .continuous).fill(fill).frame(width: width, height: width * 1.5)
                     if TilePrefs.shared.posterCaptions {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(" ").font(.app(size: 14, weight: .semibold)).lineLimit(2, reservesSpace: true).padding(.top, 9)
+                            Text(" ").font(.app(size: 14, weight: .semibold)).lineLimit(1).padding(.top, 9)
                             Text(" ").font(.app(size: 12)).lineLimit(1).padding(.top, 3)
                         }.hidden().frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .topLeading) { captionBars }
                     }

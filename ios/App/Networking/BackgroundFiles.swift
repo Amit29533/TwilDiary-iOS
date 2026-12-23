@@ -61,10 +61,16 @@ import UIKit
         }
     }
     /// Commits a deletion before reporting success and prevents older saves replacing it.
-    static func saveImmediately<Value: Encodable>(_ value: Value, to url: URL) throws {
+    static func saveImmediately<Value: Encodable>(_ value: Value, to url: URL, protected: Bool = false) throws {
         let data = try JSONEncoder().encode(value)
         try writer(for: url).withLock { revision in
-            try write(data, to: url)
+            try write(data, to: url, protected: protected)
+            if protected {
+                var folder = url.deletingLastPathComponent()
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = false
+                try? folder.setResourceValues(values)
+            }
             revision += 1
         }
     }

@@ -16,12 +16,13 @@ import TwilDiaryCore
         (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([MediaTitle].self, from: $0) } ?? []
     }
     func contains(_ id: String) -> Bool { titles.contains { $0.id == id } }
-    func add(_ title: MediaTitle) {
-        defer { PhoneExtras.shared.touch(.trash) }
+    func add(_ title: MediaTitle) throws {
         var kept = title
         kept.deletedAt = Date.now.formatted(.iso8601)
-        archived.removeAll { PhoneExtras.key($0) == PhoneExtras.key(title) }
-        archived.insert(kept, at: 0)
+        let next = [kept] + archived.filter { PhoneExtras.key($0) != PhoneExtras.key(title) }
+        try BackgroundFiles.saveImmediately(next, to: Self.file)
+        archived = next
+        PhoneExtras.shared.touch(.trash)
     }
     func remove(_ title: MediaTitle) throws {
         let key = PhoneExtras.key(title)
@@ -41,11 +42,19 @@ import TwilDiaryCore
 }
 
 extension DiaryStore {
-    /// Move to Trash with no server: everything "Remove from watch history" does (every watch off
-    /// the service), then the title leaves the library (rating, Planned or dropped, favourite off
-    /// too) and waits in the phone's Trash. Restore puts it back as Planned, with its rating.
+    /// Commit recovery data before changing any provider. A partial removal remains restorable.
     func trashOnPhone(_ title: MediaTitle) async -> Bool {
         do {
+            guard !PhoneTrash.shared.contains(title.id) else { return true }
+            let scope = titleScope(title.id)
+            guard !title.isSeries || scope.activeEvents.allSatisfy({ $0.episodeId != nil }) else {
+                throw APIError.message("A watch is missing its episode. Resolve it before moving this show to Trash.")
+            }
+            if !onThisPhone && scope.activeEvents.contains(where: { DiaryDate.parse($0.watchedAt) == nil }) {
+                throw APIError.message("A watch has no usable date. Add it before moving this title to Trash.")
+            }
+            try PhoneExtras.shared.archive(title, scope: scope)
+            try PhoneTrash.shared.add(title)
             try await removeAllPlays(title)
             // The status only takes it off the watchlist; a service that keeps that status as a list
             // of its own (Simkl's Completed and Watching) takes the title off instead (`trashing`).
@@ -53,7 +62,6 @@ extension DiaryStore {
             defer { trashing.remove(title.id) }
             try await servicePatch(title, values: ["status": title.isSeries ? "watching" : "completed", "score": NSNull(), "favorite": false])
             try serviceClearLists(title)
-            PhoneTrash.shared.add(title)
             Haptics.play(.warning)
             applyDiarySource()
             if SimklAccount.shared.canSend { TrackerPreviewStore.shared.refreshSoon(.simkl, store: self, after: 60) }
@@ -62,16 +70,49 @@ extension DiaryStore {
             undoLabel = "Moved to Trash"
             return true
         } catch {
+            applyDiarySource()
             self.error = FriendlyError.message(error)
             return false
         }
     }
-    /// Back from the phone's Trash: Planned again (its watches stay removed), with its rating.
+    /// Older Trash rows have no history snapshot. Keep their original Planned fallback.
     func restoreOnPhone(_ title: MediaTitle) async throws {
-        var values: [String: Any] = ["status": "planned"]
+        let history = PhoneExtras.shared.entries[PhoneExtras.key(title)]?.archivedHistory
+        var values: [String: Any] = ["status": history == nil ? "planned" : title.status, "favorite": title.favorite]
         if let score = title.score { values["score"] = score }
+        if let history {
+            let episodes = Dictionary(history.episodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let library: TraktLibrary?
+            if let tracker = diaryFromTracker { library = TrackerPreviewStore.shared.libraries[tracker] }
+            else { library = TraktDirectStore.shared.library }
+            var existing = library?.plays.filter { $0.title.diaryKey == PhoneExtras.key(title) } ?? []
+            for event in history.events.sorted(by: { ($0.watchedAt ?? "") < ($1.watchedAt ?? "") }) {
+                let episode = event.episodeId.flatMap { episodes[$0] }
+                if onThisPhone, event.watchedAt == nil, let id = servicePlayID(event) {
+                    let ref = TraktTitleRef(kind: title.isSeries ? .show : .movie, traktId: nil, tmdbId: title.tmdbId, name: title.name)
+                    try TraktDirectStore.shared.update(store: self) { library in
+                        guard !library.plays.contains(where: { $0.historyId == id }) else { return }
+                        library.plays.append(TraktPlay(historyId: id, title: ref, season: episode?.season,
+                                                       episode: episode?.number, watchedAt: nil))
+                    }
+                    continue
+                }
+                guard let date = DiaryDate.parse(event.watchedAt), !title.isSeries || episode != nil else {
+                    throw APIError.message("A saved watch is incomplete. The title remains in Trash.")
+                }
+                if let index = existing.firstIndex(where: {
+                    $0.season == episode?.season && $0.episode == episode?.number && DiaryDate.parse($0.watchedAt) == date
+                }) {
+                    existing.remove(at: index)
+                    continue
+                }
+                try await serviceAddPlays(title, episodes: episode.map { [($0.season, $0.number)] } ?? [], at: date)
+            }
+            if !title.isSeries && !history.events.isEmpty && title.status == "planned" { values["status"] = "completed" }
+        }
         try await servicePatch(title, values: values)
         try PhoneTrash.shared.remove(title)
+        try PhoneExtras.shared.finishRestore(title)
         Haptics.play(.success)
         applyDiarySource()
     }

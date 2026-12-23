@@ -1,7 +1,36 @@
 import SwiftUI
 import TwilDiaryCore
 
+/// Restart the whole delay after a manual swipe, a refresh or returning to the app.
+struct HeroRotation: ViewModifier {
+    let ids: [String]
+    @Binding var selected: String?
+    let visible: Bool
+    let idle: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct Key: Equatable {
+        let enabled: Bool
+        let ids: [String]
+        let selected: String?
+    }
+
+    func body(content: Content) -> some View {
+        let enabled = visible && idle && !reduceMotion && !voiceOver && scenePhase == .active && ids.count > 1
+        return content.task(id: Key(enabled: enabled, ids: ids, selected: selected)) {
+            guard enabled else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled,
+                  let next = ContinueCarouselPolicy.destination(ids: ids, current: selected, forward: true) else { return }
+            withAnimation(.smooth(duration: 0.4)) { selected = next }
+        }
+    }
+}
+
 enum ContinueCarouselPolicy {
+    static let automaticKey = "home.continue.autoRotate"
     static func destination(ids: [String], current: String?, forward: Bool) -> String? {
         guard !ids.isEmpty else { return nil }
         guard let current, let index = ids.firstIndex(of: current) else { return ids.first }
@@ -13,21 +42,19 @@ enum ContinueCarouselPolicy {
     }
 }
 
-/// Keeps the existing card geometry; only the small native controls popover is new.
 /// No timer runs offscreen, behind another tab/page, during a write or with VoiceOver.
 struct ContinueWatchingCarousel: View {
     let titles: [MediaTitle]
     /// Owned by Home, which shows the selected title's backdrop behind the page header.
     @Binding var selection: String
+    @AppStorage(ContinueCarouselPolicy.automaticKey) private var autoRotate = true
+    @Binding var visibleArtwork: String
     var automaticAllowed = true
     @Environment(DiaryStore.self) private var store
     @Environment(AppRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    // The pause control was removed with the overflow menu. A new key keeps an old
-    // saved "paused" value from silently disabling rotation forever.
-    @SceneStorage("home.continue.paused.v2") private var paused = false
     @State private var automaticSelection: String?
     @State private var visible = false
     @State private var scrollIdle = true
@@ -40,8 +67,8 @@ struct ContinueWatchingCarousel: View {
     }
     private var automatic: Bool {
         automaticAllowed && visible && scenePhase == .active && router.selectedTab == .home
-            && (router.paths[.home]?.count ?? 0) == 0 && router.randomPick == nil
-            && !paused && !reduceMotion && !voiceOver && scrollIdle
+            && (router.paths[.home]?.count ?? 0) == 0 && router.randomPick == nil && router.titlePresentation == nil
+            && autoRotate && !reduceMotion && !voiceOver && scrollIdle
             && !store.busy && store.cardActions.isEmpty && !store.needsSignIn && titles.count > 1
     }
     var body: some View {
@@ -58,7 +85,6 @@ struct ContinueWatchingCarousel: View {
                     #if DEBUG
                     if store.isPreview {
                         selection = ids.first ?? ""
-                        paused = !ProcessInfo.processInfo.arguments.contains("--ui-automatic-carousel")
                     }
                     #endif
                 }
@@ -70,7 +96,7 @@ struct ContinueWatchingCarousel: View {
                 automaticSelection = nil
             }
             .onChange(of: store.sessionRevision) { _, _ in
-                paused = false; selection = ids.first ?? ""
+                selection = ids.first ?? ""
             }
             .task(id: RotationKey(enabled: automatic, ids: ids, session: store.sessionRevision)) {
                 guard automatic else { return }
@@ -91,6 +117,12 @@ struct ContinueWatchingCarousel: View {
             }.scrollTargetLayout()
         }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
             .scrollPosition(id: position, anchor: .leading)
+            .onScrollGeometryChange(for: Int.self) { geometry in
+                Int(((geometry.contentOffset.x + geometry.contentInsets.leading) / max(1, geometry.containerSize.width + 12)).rounded())
+            } action: { _, page in
+                if titles.indices.contains(page) { visibleArtwork = titles[page].id }
+            }
+            .onChange(of: scrollIdle) { _, idle in if idle { visibleArtwork = "" } }
             .onScrollPhaseChange { _, phase in
                 scrollIdle = phase == .idle
                 if phase == .tracking || phase == .interacting { lastInteraction = .now }

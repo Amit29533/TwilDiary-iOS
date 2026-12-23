@@ -27,8 +27,8 @@ struct APIsView: View {
                     Text(store.phoneOnly ? "Keys stay on this iPhone." : "Keys are stored encrypted.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     Spacer(minLength: 0)
                     SettingsInfoButton(text: store.phoneOnly
-                        ? "Keys are kept in this iPhone’s Keychain and sent only to their own service. Only their last four characters are ever shown."
-                        : "Keys are sent to the server once and stored encrypted. Only their last four characters are ever shown. Removing a key goes back to the one set on the server.")
+                        ? "Keys stay in Keychain and go only to their service. Only the last four characters are shown."
+                        : "The server stores keys encrypted and shows only the last four characters. Removing a key restores the server default.")
                 }.padding(.leading, 4)
                 if store.phoneOnly {
                     // No server sign-in: the keys this iPhone uses.
@@ -53,7 +53,7 @@ struct APIsView: View {
                     let signIn = model.keys.filter { $0.service == "mdblist" }
                     if !signIn.isEmpty {
                         service(nil, "Sign-in apps", icon: "iphone", keys: signIn, note: "App ID for MDBList sign-in.",
-                                info: "TwilDiary’s own app ID for MDBList. Once it’s set, MDBList’s page offers “Sign in” without your own developer keys.")
+                                info: "TwilDiary’s MDBList app ID enables sign-in without personal developer keys.")
                     }
                 } else if model?.error == nil { DiaryLoadingPlaceholder(height: 160, label: "Loading your keys") }
                 if !store.phoneOnly { aiSection(.gemini); aiSection(.groq); aiSection(.requesty); youtubeSection }
@@ -171,11 +171,11 @@ struct APIsView: View {
                     Spacer(minLength: 8)
                     SettingsBadge(text: "On this iPhone", tone: .plain)
                 }
-                Text(store.isPreview ? "http://192.168.1.20:8096 · ●●●●a41f" : JellyfinSettings.address.map { $0.absoluteString + (JellyfinSettings.keyHint.map { " · ●●●●" + $0 } ?? " · no key") } ?? "Not set up")
+                Text(store.isPreview ? "http://192.168.1.20:8096 · ●●●●a41f" : JellyfinSettings.home.map { $0.absoluteString + (JellyfinSettings.keyHint.map { " · ●●●●" + $0 } ?? " · no key") } ?? "Not set up")
                     .font(.app(size: 13, design: .monospaced)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
                     Text("Read over your home Wi-Fi.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
-                    SettingsInfoButton(text: "Jellyfin is read over your home Wi-Fi to map Movies and Shows folders. The key stays on this iPhone.")
+                    SettingsInfoButton(text: "Maps Movies and Shows over home Wi-Fi. The key stays on this iPhone.")
                 }
                 Button(configured ? "Edit" : "Set up") { editingJellyfin = true }.buttonStyle(SettingsPillButtonStyle()).accessibilityIdentifier("jellyfin-setup")
             }.padding(15)
@@ -212,7 +212,7 @@ struct APIsView: View {
                 HStack(spacing: 8) {
                     Text("Older channel clips, scene search").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     Spacer(minLength: 0)
-                    SettingsInfoButton(text: "Cines uses a YouTube Data API key to read further back through the official channels, to check each clip plays here before it shows, and to find scenes from titles in your diary. Your own key is kept in this iPhone’s Keychain and sent only to YouTube; it’s used in place of TwilDiary’s.")
+                    SettingsInfoButton(text: "Cines uses YouTube to find scenes and check playback. Your key replaces TwilDiary’s, stays in Keychain and goes only to YouTube.")
                 }
                 if let own = youtubeOwn {
                     HStack(spacing: 10) {
@@ -267,9 +267,9 @@ struct APIsView: View {
                     Text(service == .gemini ? "Lighter model first, then your other keys" : service == .groq ? "Free key, fast open models" : "Free models, 200 requests a day").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     Spacer(minLength: 0)
                     SettingsInfoButton(text: service == .gemini
-                        ? "Kept in this iPhone’s Keychain. Each request starts with the next key; if one is used up, the next key answers. Keys share a limit when they’re from the same Google project, so make each in a different project."
-                        : service == .groq ? "Kept in this iPhone’s Keychain. When every Gemini key is used up or busy, Groq answers instead, with its keys in turn."
-                        : "Kept in this iPhone’s Keychain. Asked when Gemini and Groq can’t answer, starting with your own model (if you set one) and then Requesty’s free models.")
+                        ? "Keys stay in Keychain and rotate per request, skipping exhausted keys. Use separate Google projects for independent quotas."
+                        : service == .groq ? "Groq rotates through Keychain keys when all Gemini keys are busy or out of quota."
+                        : "Keys stay in Keychain. If Gemini and Groq fail, Requesty tries your model first, then free models.")
                 }
                 ForEach(keys, id: \.self) { key in
                     HStack(spacing: 10) {
@@ -299,7 +299,7 @@ struct APIsView: View {
                 }
                 HStack(spacing: 6) {
                     Text("Fixed in the app.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
-                    SettingsInfoButton(text: "Your sign-in is only ever sent to this address, so it can’t be changed in the app.")
+                    SettingsInfoButton(text: "Sign-in goes only to this fixed address.")
                 }
             }.padding(15)
         }
@@ -333,7 +333,7 @@ private struct ReplaceKeySheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Paste the new \(key.label.lowercased()). It’s checked with the service as soon as it’s saved.").font(.app(size: 13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Paste the new \(key.label.lowercased()). Saving verifies it with the service.").font(.app(size: 13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 SecureField("New key", text: $value).font(.app(size: 15, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($focused).padding(.horizontal, 14).frame(height: 48).background(theme.field, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(HomeStyle.outline(0.12))).accessibilityIdentifier("api-key-field")
@@ -361,15 +361,19 @@ struct JellyfinSetupSheet: View {
     @State private var key = ""
     @State private var checking = false
     @State private var message: String?
+    @FocusState private var typingKey: Bool
+    /// The first time: servers on this Wi-Fi are offered. (Editing the one you have, they aren't.)
+    @State private var first = !JellyfinSettings.configured
     var body: some View {
         NavigationStack {
             EdgeToEdgeScroll {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) { BrandLogo(service: .jellyfin, size: 30); Text("Connect Jellyfin").font(.app(size: 17, weight: .semibold)) }
-                    Text("Use the address you open Jellyfin with at home, such as 192.168.1.20:8096. Create a key in Jellyfin under Dashboard → API Keys.")
+                    if first { JellyNearbyServers(address: $address) { typingKey = true } }
+                    Text("Use your home Jellyfin address, e.g. 192.168.1.20:8096. Create a key in Dashboard → API Keys.")
                         .font(.app(size: 13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     field("Address", text: $address, secure: false).keyboardType(.URL).accessibilityIdentifier("jellyfin-address")
-                    field(JellyfinSettings.keyHint.map { "API key (••••\($0) kept if empty)" } ?? "API key", text: $key, secure: true).accessibilityIdentifier("jellyfin-key")
+                    field(JellyfinSettings.keyHint.map { "API key (••••\($0) kept if empty)" } ?? "API key", text: $key, secure: true).focused($typingKey).accessibilityIdentifier("jellyfin-key")
                     if let message { Text(message).font(.app(size: 13)).foregroundStyle(message.hasPrefix("Connected") ? Color.mint : Color(themed: "#ff8a80")) }
                     Button { Task { await connect() } } label: { Text(checking ? "Checking…" : "Test and save").frame(maxWidth: .infinity) }
                         .buttonStyle(.diaryPrimary).disabled(checking || JellyfinSettings.normalized(address) == nil || (key.isEmpty && JellyfinSettings.apiKey == nil))
@@ -380,8 +384,8 @@ struct JellyfinSetupSheet: View {
                 }.padding(20)
             }.navigationTitle("Jellyfin").navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-                .onAppear { address = JellyfinSettings.address?.absoluteString ?? "" }
-        }.presentationDetents([.height(480)]).presentationDragIndicator(.visible)
+                .onAppear { address = JellyfinSettings.home?.absoluteString ?? "" }
+        }.presentationDetents([.height(first ? 550 : 480)]).presentationDragIndicator(.visible)
     }
     private func field(_ title: String, text: Binding<String>, secure: Bool) -> some View {
         Group {
@@ -395,14 +399,15 @@ struct JellyfinSetupSheet: View {
         checking = true; defer { checking = false }
         if store.isPreview { message = "Connected to Jelly"; return }
         // The saved key belongs to the saved server: a new address (or a mistyped one) is never sent it.
-        if key.isEmpty, JellyfinSettings.address?.absoluteString != url.absoluteString {
-            message = "Enter this server's API key. The saved one stays with your other server."
+        if key.isEmpty, JellyfinSettings.home?.absoluteString != url.absoluteString {
+            message = "Enter this server’s key. The other server keeps its key."
             return
         }
         let candidate = key.isEmpty ? (JellyfinSettings.apiKey ?? "") : key.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let info = try await JellyfinClient(base: url, key: candidate).server()
             try JellyfinSettings.save(address: url, apiKey: key.isEmpty ? nil : candidate)
+            JellyServers.shared.note(name: info.ServerName)
             message = "Connected to " + (info.ServerName ?? "Jellyfin")
             try? await Task.sleep(for: .seconds(0.8)); dismiss()
         } catch { message = FriendlyError.message(error) }
@@ -437,7 +442,7 @@ private struct YouTubeKeySheet: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled().focused($focused)
                         .accessibilityIdentifier("youtube-key-field")
                 } footer: {
-                    Text(failure ?? "From Google Cloud: enable YouTube Data API v3, then make an API key. Kept in this iPhone’s Keychain.")
+                    Text(failure ?? "Enable YouTube Data API v3 in Google Cloud and create a key. It stays in Keychain.")
                         .foregroundStyle(failure == nil ? Color.secondary : Color(themed: "#ff8a80"))
                 }
             }

@@ -53,11 +53,11 @@ extension DiaryStore {
         try await serviceSeasonProgress(title, season: season, count: count, watchedAt: watchedAt)
     }
 
-    @discardableResult func recordViewing(_ title: MediaTitle, episode: Episode? = nil, rewatch: Bool = false, watchedAt: Date) async -> Bool {
+    @discardableResult func recordViewing(_ title: MediaTitle, episode: Episode? = nil, rewatch: Bool = false, watchedAt: Date, onQueued: () -> Void = {}) async -> Bool {
         guard diaryFromService else { return false }
         return await perform(refreshing: [title.id]) {
             let numbers: [(season: Int, number: Int)] = episode.map { [(season: $0.season, number: $0.number)] } ?? []
-            let when = try await self.serviceAddPlays(title, episodes: numbers, at: watchedAt)
+            let when = try await self.serviceAddPlays(title, episodes: numbers, at: watchedAt, onQueued: onQueued)
             self.offerServiceUndo(title, at: when)
         }
     }
@@ -76,13 +76,14 @@ extension DiaryStore {
     /// A watch from JellySpace (a video finished there, or marked): logged once the diary is free, rather
     /// than lost when it happened to be saving something. Its time, which takes it back (undoViewing);
     /// nil when it couldn't be logged.
-    func logViewing(_ title: MediaTitle, episodes: [Episode], watchedAt: Date) async -> String? {
+    func logViewing(_ title: MediaTitle, episodes: [Episode], watchedAt: Date, onQueued: () -> Void = {}) async -> String? {
+        let session = sessionRevision, tracker = diaryService
         for _ in 0..<3 {
-            guard await readyToRecord() else { return nil }
+            guard await readyToRecord(), session == sessionRevision, tracker == diaryService, !Task.isCancelled else { return nil }
             var asked = false, logged: String?
             let done = await perform(refreshing: [title.id]) {
                 asked = true
-                let when = try await self.serviceAddPlays(title, episodes: episodes.map { (season: $0.season, number: $0.number) }, at: watchedAt)
+                let when = try await self.serviceAddPlays(title, episodes: episodes.map { (season: $0.season, number: $0.number) }, at: watchedAt, onQueued: onQueued)
                 self.offerServiceUndo(title, at: when)
                 logged = when
             }

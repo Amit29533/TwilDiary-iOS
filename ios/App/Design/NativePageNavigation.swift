@@ -5,6 +5,8 @@ import SwiftUI
 /// The title follows the owner's design: 22 pt bold, left-aligned beside the back button.
 private struct NativePageNavigation: ViewModifier {
     let title: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showHeading = false
     func body(content: Content) -> some View {
         content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -13,6 +15,15 @@ private struct NativePageNavigation: ViewModifier {
                 ToolbarItem(placement: .topBarLeading) {
                     Text(title).font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                         .fixedSize().accessibilityAddTraits(.isHeader)
+                        // UIKit attaches the leading toolbar before the outgoing page
+                        // starts moving. Fade in only its label, keeping Back interactive.
+                        .opacity(showHeading || reduceMotion ? 1 : 0)
+                        .onAppear {
+                            guard !showHeading else { return }
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12).delay(0.14)) {
+                                showHeading = true
+                            }
+                        }
                 }.sharedBackgroundVisibility(.hidden)
             }
     }

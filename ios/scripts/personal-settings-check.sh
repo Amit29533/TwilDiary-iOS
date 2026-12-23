@@ -46,7 +46,7 @@ python3 ios/scripts/native-test-watchdog.py --label home-history --budget 900 --
   -default-test-execution-time-allowance 150 -maximum-test-execution-time-allowance 240 \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testHistoryGridReusesCompactWatchedCardsAndKeepsTitleNavigation \
-  -only-testing:TwilDiaryUITests/NativeScreensTests/testHomeStatsUsesTodayAndKeepsTheOriginalRangeBar \
+  -only-testing:TwilDiaryUITests/NativeScreensTests/testHomeStatsUsesWeekAndKeepsTheOriginalRangeBar \
   -derivedDataPath "$PWD/ios/.derived/simulator" -resultBundlePath "$ARTIFACTS/PersonalSettings-HomeHistory.xcresult" \
   2>&1 | tee "$ARTIFACTS/logs/personal-home-history.log"
 xcrun simctl shutdown "$SIMULATOR_ID"

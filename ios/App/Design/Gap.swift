@@ -29,7 +29,39 @@ struct CountPill: View {
     let count: Int
     var body: some View {
         Text(count.formatted()).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary).monospacedDigit()
-            .lineLimit(1).fixedSize().padding(.horizontal, 9).frame(height: 24)
+            .lineLimit(1).fixedSize().padding(.horizontal, 9).frame(minHeight: 24)
             .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+    }
+}
+
+/// For a self-contained entry or a group of related rows. Poster shelves stay unboxed.
+extension View {
+    func mediaSurface(highlight: Color? = nil) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Studio.corner(14), style: .continuous)
+        return background(HomeStyle.card, in: shape)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(highlight ?? HomeStyle.cardBorder, lineWidth: highlight == nil ? HomeStyle.hairline : 1.5))
+            .contentShape(shape)
+    }
+    /// One row's part of a `mediaSurface` card: the first row has the card's top corners, the last its
+    /// bottom ones. For long lists, where each row is built on its own as it nears the screen.
+    func mediaSurfaceRow(first: Bool, last: Bool) -> some View {
+        let radius = Studio.corner(14)
+        let shape = UnevenRoundedRectangle(topLeadingRadius: first ? radius : 0, bottomLeadingRadius: last ? radius : 0,
+                                           bottomTrailingRadius: last ? radius : 0, topTrailingRadius: first ? radius : 0, style: .continuous)
+        return background(HomeStyle.card, in: shape)
+            .overlay {
+                // Between rows the border runs on past the edge, and is cut off there.
+                shape.strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline)
+                    .padding(.top, first ? 0 : -4).padding(.bottom, last ? 0 : -4).allowsHitTesting(false)
+            }
+            .clipShape(shape).contentShape(Rectangle())
+    }
+}
+
+extension View {
+    func shelfHeading() -> some View {
+        font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
+            .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
     }
 }

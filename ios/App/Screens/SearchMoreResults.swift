@@ -59,7 +59,7 @@ struct RecentlyViewedShelf: View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Recently viewed").font(.headline).foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
+                    Text("Recently viewed").font(.app(size: 17, weight: .semibold)).foregroundStyle(.primary).accessibilityAddTraits(.isHeader)
                     Spacer()
                     Button("Clear") { json = "[]" }.font(.app(size: 15, weight: .semibold)).foregroundStyle(theme.accent)
                         .accessibilityIdentifier("search-clear-viewed")
@@ -67,14 +67,13 @@ struct RecentlyViewedShelf: View {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(items) { item in
-                            Button { open(item) } label: {
+                            PosterButton { open(item, source: $0) } label: {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Artwork(path: item.poster, title: item.name, initialsOnly: false).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
                                         .clipShape(RoundedRectangle(cornerRadius: 12))
                                     Text(item.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                        .lineLimit(2).multilineTextAlignment(.leading)
+                                        .shelfNameLines()
                                 }.frame(width: posterSize.shelf, alignment: .leading)
-                                    .background(CardSourceMarker())
                             }.buttonStyle(.springPress).accessibilityIdentifier("search-viewed-" + item.key)
                                 .contextMenu {
                                     Button("Remove", systemImage: "xmark", role: .destructive) {
@@ -87,13 +86,12 @@ struct RecentlyViewedShelf: View {
             }
         }
     }
-    private func open(_ item: RecentlyViewedTitle) {
+    private func open(_ item: RecentlyViewedTitle, source: Namespace.ID) {
         // The library title when it's (still or now) in the diary, else TMDB's page.
-        // As a card from its poster (openFromPoster opens in the tab on screen: Search).
-        if let id = item.libraryID, store.title(id) != nil { router.openFromPoster(id); return }
+        if let id = item.libraryID, store.title(id) != nil { router.openFromPoster(id, source: source); return }
         if let route = item.route {
-            if let id = store.libraryIdentity(CatalogItem(id: route.id, mediaType: route.kind, name: item.name)) { router.openFromPoster(id) }
-            else { router.openFromPoster(route) }
+            if let id = store.libraryIdentity(CatalogItem(id: route.id, mediaType: route.kind, name: item.name)) { router.openFromPoster(id, source: source) }
+            else { router.openFromPoster(route, source: source) }
         }
     }
 }
@@ -120,7 +118,7 @@ struct SearchStudiosAndFranchises: View {
         VStack(alignment: .leading, spacing: 18) {
             if showsFranchises, !franchises.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Franchises").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("Franchises").font(.app(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(franchises) { item in
@@ -129,7 +127,7 @@ struct SearchStudiosAndFranchises: View {
                                         Artwork(path: item.poster, title: item.name, initialsOnly: false).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
                                             .clipShape(RoundedRectangle(cornerRadius: 12))
                                         Text(item.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                            .lineLimit(2).multilineTextAlignment(.leading)
+                                            .shelfNameLines()
                                     }.frame(width: posterSize.shelf, alignment: .leading)
                                 }.buttonStyle(.springPress).simultaneousGesture(TapGesture().onEnded(onChoose))
                                     .accessibilityIdentifier("search-franchise-\(item.id)")
@@ -140,13 +138,13 @@ struct SearchStudiosAndFranchises: View {
             }
             if showsStudios, !studios.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Studios").font(.headline).accessibilityAddTraits(.isHeader)
+                    Text("Studios").font(.app(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     ForEach(studios) { company in
                         NavigationLink(value: CompanyRoutes.explore(company, kind: studioKind(company))) {
                             HStack(spacing: 14) {
                                 CompanyLogo(company: company).frame(width: 64, height: 48)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(company.name).font(.headline).foregroundStyle(HomeStyle.primary).lineLimit(2)
+                                    Text(company.name).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                                     Text(["Studio", company.country.flatMap { Locale.current.localizedString(forRegionCode: $0) }].compactMap { $0 }.joined(separator: " · "))
                                         .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                                 }
@@ -219,7 +217,7 @@ struct DidYouMeanView: View {
                         Image(systemName: "text.magnifyingglass").accessibilityHidden(true)
                         Text("Did you mean \(Text(suggestion).bold())?").multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                    }.font(.body).foregroundStyle(HomeStyle.primary).padding(14)
+                    }.font(.app(size: 17)).foregroundStyle(HomeStyle.primary).padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading).modifier(SettingsCard()).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("search-did-you-mean")
             }

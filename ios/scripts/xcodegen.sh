@@ -17,3 +17,14 @@ unzip -q "$archive" -d "$tools_dir"
 # expression Xcode 26.6 can't type-check is patched (see ios/tools/patch-aetherengine.py).
 xcodebuild -resolvePackageDependencies -project ios/TwilDiary.xcodeproj -scheme TwilDiary   -clonedSourcePackagesDirPath "$PWD/ios/.spm"
 python3 ios/tools/patch-aetherengine.py "$PWD/ios/.spm"
+
+# SwiftPM links the static Cast binary but leaves its resource bundles in the
+# xcframework. Stage the assets from the pinned SDK for Copy Bundle Resources.
+cast_sdk="$PWD/ios/.spm/artifacts/google-cast-ios-sdk/GoogleCastStaticBinary/GoogleCast.xcframework/ios-arm64/GoogleCast.framework"
+cast_resources="$PWD/ios/.spm/TwilDiaryCastResources"
+test -d "$cast_sdk/GoogleCastUIResources.bundle"
+test -d "$cast_sdk/GoogleCastCoreResources.bundle"
+mkdir -p "$cast_resources"
+rsync -a --delete --include='/*.bundle/' --include='/*.bundle/**' --exclude='*' "$cast_sdk/" "$cast_resources/"
+cp "$cast_sdk/PrivacyInfo.xcprivacy" "$cast_resources/GoogleCastCoreResources.bundle/"
+"$tools_dir/xcodegen/bin/xcodegen" generate --spec ios/project.yml

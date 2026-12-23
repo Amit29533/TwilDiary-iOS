@@ -19,7 +19,7 @@ struct PersonPhotoShelf: View {
                 HStack {
                     Text("Photos").font(.app(size: 24, weight: .bold)).tracking(-0.6)
                     Spacer(minLength: 8)
-                    SeeAllLink(value: PersonPhotosRoute(name: name, photos: photos), identifier: "profile-photos-all")
+                    SeeAllLink(value: PersonPhotosRoute(name: name, photos: photos), destination: "photos", identifier: "profile-photos-all")
                 }
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
@@ -31,7 +31,7 @@ struct PersonPhotoShelf: View {
                         }
                     }
                 }.scrollIndicators(.hidden).scrollClipDisabled()
-            }.fullScreenCover(item: Binding(get: { viewing.map(PhotoIndex.init) }, set: { viewing = $0?.value })) { start in
+            }.steadyCover(item: Binding(get: { viewing.map(PhotoIndex.init) }, set: { viewing = $0?.value }), still: true) { start in
                 PersonPhotoViewer(name: name, photos: photos, start: start.value)
             }
         }
@@ -71,7 +71,7 @@ struct PersonPhotosPage: View {
             }.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 40)
         }.diaryScreenBackground().navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
             .toolbar { ShowPageTitle(title: "Photos", subtitle: route.name) }
-            .fullScreenCover(item: Binding(get: { viewing.map(PhotoIndex.init) }, set: { viewing = $0?.value })) { start in
+            .steadyCover(item: Binding(get: { viewing.map(PhotoIndex.init) }, set: { viewing = $0?.value }), still: true) { start in
                 PersonPhotoViewer(name: route.name, photos: shown, start: start.value)
             }
     }
@@ -112,6 +112,8 @@ struct PersonPhotoViewer: View {
     @State private var pulled: CGFloat = 0
     /// Closing: everything fades out before the cover goes (see close()).
     @State private var closing = false
+    /// It fades in the same way (the cover itself doesn't slide).
+    @State private var arrived = false
     @Environment(\.dismiss) private var dismiss
     init(name: String, photos: [PersonPhoto], start: Int) { self.name = name; self.photos = photos; _index = State(initialValue: start) }
     private var current: PersonPhoto? { photos.indices.contains(index) ? photos[index] : nil }
@@ -119,11 +121,11 @@ struct PersonPhotoViewer: View {
     private var original: URL? { current?.originalURL }
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(Double(1 - pulled * 0.7)).ignoresSafeArea()
+            Color.black.opacity(PhotoMotion.opacity(pulled)).ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(photos.enumerated()), id: \.element.id) { offset, photo in
-                    ZoomablePhoto(path: photo.link(size: "w780"), name: name, active: offset == index, zoomed: $zoomed,
-                                  onTap: { withAnimation(.smooth(duration: 0.25)) { controls.toggle() } },
+                    ZoomablePhoto(path: photo.link(size: "w780") ?? photo.path, name: name, active: offset == index, zoomed: $zoomed,
+                                  onTap: { withAnimation(PhotoMotion.controls) { controls.toggle() } },
                                   onPull: { pulled = $0 }, onClose: { close() })
                         // Each page fills the whole screen (not just the safe area), so a zoomed
                         // photo reaches the edges instead of being clipped to an inner box.
@@ -140,8 +142,9 @@ struct PersonPhotoViewer: View {
                 }.transition(.opacity).allowsHitTesting(false)
             }
         }
-        .opacity(closing ? 0 : 1)
-        .presentationBackground(.clear).preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
+        .opacity(arrived && !closing ? 1 : 0)
+        .onAppear { withAnimation(.easeOut(duration: 0.2)) { arrived = true } }
+        .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
             .onChange(of: index) { _, _ in message = nil; zoomed = false }
     }
     /// Closing in one motion: the viewer fades (a photo let go carries on down meanwhile), then the
@@ -263,6 +266,10 @@ private struct ZoomablePhoto: UIViewRepresentable {
         init(_ parent: ZoomablePhoto) { self.parent = parent }
 
         func load(_ path: String?, into view: PhotoScrollView) {
+            #if DEBUG
+            // Use the same offline artwork as the gallery grid in interaction tests, and the previews' own.
+            if let image = Artwork.fixtureImage(path) ?? path.flatMap({ $0.hasPrefix("asset:") || $0.hasPrefix("/demo/") ? DemoArtwork.image($0) : nil }) { view.show(image); return }
+            #endif
             guard let request = PublicArtworkRequest(path: path, pixels: 1536, prefersOriginal: true) else { return }
             if let bitmap = PublicArtworkCache.shared.cached(request) { view.show(UIImage(cgImage: bitmap.image)); return }
             Task { [weak view] in
@@ -287,35 +294,12 @@ private struct ZoomablePhoto: UIViewRepresentable {
         /// Drag down to close: only when not zoomed, and only a mostly downward drag (sideways swipes page).
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard let pan = gesture as? UIPanGestureRecognizer, let view = pan.view as? UIScrollView else { return true }
-            guard view.zoomScale <= 1.01 else { return false }
-            let velocity = pan.velocity(in: view)
-            return velocity.y > 0 && abs(velocity.y) > abs(velocity.x) * 1.4
+            return PhotoMotion.canBegin(zoom: view.zoomScale, minimum: view.minimumZoomScale,
+                                        velocity: pan.velocity(in: view))
         }
         @objc func pull(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view as? PhotoScrollView else { return }
-            let drag = gesture.translation(in: view.superview)
-            let progress = min(1, max(0, drag.y / 320))
-            switch gesture.state {
-            case .changed:
-                view.transform = CGAffineTransform(translationX: drag.x * 0.4, y: max(0, drag.y)).scaledBy(x: 1 - progress * 0.12, y: 1 - progress * 0.12)
-                parent.onPull(progress)
-            case .ended, .cancelled:
-                if gesture.state == .ended, drag.y > 110 || gesture.velocity(in: view).y > 900 {
-                    // On down out of the screen as the viewer fades, in the same motion.
-                    let off = view.bounds.height
-                    UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseIn) {
-                        view.transform = CGAffineTransform(translationX: drag.x * 0.4, y: off).scaledBy(x: 0.88, y: 0.88)
-                    }
-                    parent.onClose()
-                } else {
-                    // The photo can be caught again as it springs back (UIKit ignores touches on an
-                    // animating view otherwise, until the spring settles).
-                    UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
-                                   options: [.allowUserInteraction, .beginFromCurrentState]) { view.transform = .identity }
-                    parent.onPull(0)
-                }
-            default: break
-            }
+            PhotoMotion.pull(gesture, in: view, target: view, progress: parent.onPull, close: parent.onClose)
         }
     }
 }

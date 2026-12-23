@@ -1,13 +1,16 @@
 import SwiftUI
 import UIKit
 
-struct CustomiseRoute: Hashable {}
+struct CustomiseRoute: Hashable { var focus: String? = nil }
 
 /// Settings → Customise: Home's sections and Explore's rows in your order (hide any you don't
 /// use), the tab bar's order and where the app opens, and how posters look.
 struct CustomiseView: View {
+    var focus: String? = nil
     @AppStorage(HomeSection.key) private var homeText = ""
     @AppStorage(HomeSection.continueKey) private var showContinue = true
+    @AppStorage(ContinueCarouselPolicy.automaticKey) private var autoRotate = true
+    @AppStorage(ExploreRow.rotationKey) private var rotateFeatured = true
     @AppStorage(ExploreRow.key) private var exploreText = ""
     @AppStorage(TabLayout.key) private var tabText = ""
     @AppStorage(AppTab.launchKey) private var launchTab = AppTab.glance
@@ -18,10 +21,18 @@ struct CustomiseView: View {
 
     var body: some View {
         let home = HomeSection.layout(homeText), explore = ExploreRow.layout(exploreText), tabs = TabLayout.layout(tabText)
+        ScrollViewReader { proxy in
         List {
             Section {
                 Toggle(isOn: $showContinue) { label("Continue watching at the top", symbol: "play.rectangle", hidden: !showContinue) }
-                    .accessibilityIdentifier("customise-home-continue")
+                    .tint(ThemeStore.current.native ? Color(uiColor: .systemGreen) : Color.accentColor).accessibilityIdentifier("customise-home-continue")
+                Toggle(isOn: $autoRotate) {
+                    label("Auto-rotate carousel", symbol: "arrow.triangle.2.circlepath", hidden: !showContinue)
+                }
+                .disabled(!showContinue)
+                .tint(ThemeStore.current.native ? Color(uiColor: .systemGreen) : Color.accentColor).accessibilityIdentifier("customise-home-rotation")
+                .id("customise-home-rotation").listRowBackground(highlight("customise-home-rotation"))
+                .accessibilityHint("Advance Continue watching every five seconds unless Reduce Motion or VoiceOver is on.")
                 ForEach(home.order, id: \.self) { id in
                     if let section = HomeSection(rawValue: id) {
                         row(section.title, symbol: section.symbol, hidden: home.hidden.contains(id), hideable: section.hideable,
@@ -32,6 +43,10 @@ struct CustomiseView: View {
             } header: { sectionHeader("Home") }.listRowBackground(rowBackground)
 
             Section {
+                Toggle(isOn: $rotateFeatured) { label("Auto-rotate featured picks", symbol: "arrow.triangle.2.circlepath", hidden: false) }
+                    .tint(ThemeStore.current.native ? Color(uiColor: .systemGreen) : Color.accentColor)
+                    .accessibilityIdentifier("customise-explore-rotation")
+                    .id("customise-explore-rotation").listRowBackground(highlight("customise-explore-rotation"))
                 ForEach(explore.order, id: \.self) { id in
                     if let item = ExploreRow(rawValue: id) {
                         row(item.title, symbol: item.symbol, hidden: explore.hidden.contains(id), hideable: true,
@@ -65,8 +80,15 @@ struct CustomiseView: View {
                     .accessibilityIdentifier("customise-reset")
             }.listRowBackground(rowBackground)
         }
+        .task(id: focus) {
+            guard let focus else { return }
+            await Task.yield()
+            proxy.scrollTo(focus, anchor: .center)
+        }
+        }
         .environment(\.editMode, .constant(.active))
         .scrollContentBackground(.hidden)
+        .overlay { FloatingTabShade() }
         .scrollEdgeEffectHidden(true, for: .top)
         .onScrollGeometryChange(for: CGFloat.self, of: { value in
             (min(1, max(0, (value.contentOffset.y + value.contentInsets.top) / 48)) * 32).rounded() / 32
@@ -81,7 +103,7 @@ struct CustomiseView: View {
         .diaryScreenBackground().diaryPageNavigation("Layout")
         .confirmationDialog("Back to the original layout?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Reset Home, Explore and tabs", role: .destructive) {
-                homeText = ""; exploreText = ""; tabText = ""; showContinue = true
+                homeText = ""; exploreText = ""; tabText = ""; showContinue = true; autoRotate = true; rotateFeatured = true
                 Haptics.play(.success)
             }
         }
@@ -115,6 +137,14 @@ struct CustomiseView: View {
                 Image(systemName: "lock").font(.app(size: 13)).foregroundStyle(.tertiary).accessibilityLabel("Always shown")
             }
         }
+        .id(identifier)
+        .listRowBackground(highlight(identifier))
+    }
+    private func highlight(_ id: String) -> some View {
+        ZStack {
+            rowBackground
+            if focus == id { Color.accentColor.opacity(0.22) }
+        }
     }
     private static func toggled(_ layout: SectionOrder, _ id: String) -> SectionOrder {
         var next = layout
@@ -146,18 +176,40 @@ struct PosterSettingsView: View {
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 20) {
-                SettingsIntro(eyebrow: "Posters", text: "How big each kind of poster is, and what shows on them.")
+                SettingsIntro(eyebrow: "Posters", text: "Choose poster sizes and labels.")
                 sizeGroup("Shelf cards", "Sideways rows: Home, title pages, Explore", value: $shelf, range: PosterSizes.shelfRange, step: 5,
                           id: "customise-poster-shelf") {
                     // A row of cards cut off at the card's edge, as a shelf is (it scrolls; this
                     // preview doesn't): it never makes the page wider than the screen.
                     ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(0..<4, id: \.self) { _ in sample(width: shownShelf) }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                ForEach(0..<4, id: \.self) { index in
+                                    sample(width: shownShelf)
+                                        .overlay {
+                                            Image(systemName: ["moon.stars.fill", "mountain.2.fill", "sun.horizon.fill", "sparkles"][index])
+                                                .font(.title2).foregroundStyle(.white.opacity(0.65))
+                                        }
+                                        .overlay(alignment: .bottomLeading) {
+                                            if showsRating {
+                                                Label(["8.6", "7.8", "8.1", "7.4"][index], systemImage: "star.fill")
+                                                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                                                    .padding(5).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 6)).padding(5)
+                                            }
+                                        }
+                                }
+                            }
+                            if showsCaption {
+                                HStack(spacing: 8) {
+                                    ForEach(["Frieren", "Arcane", "Severance", "Dune"], id: \.self) { name in
+                                        Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                            .frame(width: CGFloat(shownShelf), alignment: .leading)
+                                    }
+                                }
+                            }
                         }
                     }
                     .scrollDisabled(true).scrollIndicators(.hidden)
-                    .frame(height: PosterSizes.height(CGFloat(shownShelf)))
                 }
                 sizeGroup("List rows", "Library list, Search results, calendar", value: $row, range: PosterSizes.rowRange, step: 1,
                           id: "customise-poster-row") {
@@ -199,10 +251,10 @@ struct PosterSettingsView: View {
                 SettingsGroup(label: "On each poster") {
                     // The label fills the row (it shrank to fit, so each row sat centred on its own width).
                     Toggle(isOn: $showsRating) { SettingsRowTitle("Rating", "").frame(maxWidth: .infinity, alignment: .leading) }
-                        .settingsRowFrame().accessibilityIdentifier("customise-poster-rating")
+                        .settingsRowFrame().tint(ThemeStore.current.native ? Color(uiColor: .systemGreen) : Color.accentColor).accessibilityIdentifier("customise-poster-rating")
                     SettingsDivider()
                     Toggle(isOn: $showsCaption) { SettingsRowTitle("Name under posters", "").frame(maxWidth: .infinity, alignment: .leading) }
-                        .settingsRowFrame().accessibilityIdentifier("customise-poster-caption")
+                        .settingsRowFrame().tint(ThemeStore.current.native ? Color(uiColor: .systemGreen) : Color.accentColor).accessibilityIdentifier("customise-poster-caption")
                 }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }
@@ -210,12 +262,16 @@ struct PosterSettingsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Reset") {
+                    dragging = nil
+                    drafts.removeAll()
                     withAnimation(.smooth) {
+                        showsRating = true
+                        showsCaption = true
                         shelf = PosterSizes.shelfDefault; row = PosterSizes.rowDefault
                         small = PosterSizes.smallDefault; grid = PosterSizes.gridDefault
                     }
                 }
-                .disabled(shelf == PosterSizes.shelfDefault && row == PosterSizes.rowDefault && small == PosterSizes.smallDefault && grid == PosterSizes.gridDefault)
+                .disabled(shelf == PosterSizes.shelfDefault && row == PosterSizes.rowDefault && small == PosterSizes.smallDefault && grid == PosterSizes.gridDefault && showsRating && showsCaption)
                 .accessibilityIdentifier("customise-poster-reset")
             }
         }

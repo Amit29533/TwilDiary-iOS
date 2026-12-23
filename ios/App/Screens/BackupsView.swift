@@ -39,7 +39,7 @@ struct BackupsView: View {
                     HStack(spacing: 8) {
                         Text("Your whole diary, kept on your server").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         Spacer(minLength: 0)
-                        SettingsInfoButton(text: "Titles, watches, ratings, notes, tags and file locations, plus your last Trakt read. Restoring merges it back, so nothing newer is lost.")
+                        SettingsInfoButton(text: "Backups include titles, watches, ratings, notes, tags, file locations and the last Trakt read. Restores keep newer changes.")
                     }
                     ServerBackups.SchedulePicker()
                     Button { Task { await backUp() } } label: {
@@ -56,7 +56,7 @@ struct BackupsView: View {
                 if let backups {
                     VStack(alignment: .leading, spacing: 16) {
                     if backups.isEmpty {
-                        DiaryEmptyState(title: "No backups yet", description: "Back up before big changes, like switching to Trakt as your diary.")
+                        DiaryEmptyState(title: "No backups yet", description: "Back up before switching trackers.")
                     } else {
                         HStack(alignment: .firstTextBaseline) {
                             Text("RECENT BACKUPS").font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.secondary)
@@ -194,19 +194,44 @@ struct BackupsView: View {
         // The backup read and a place to put it found before anything on the phone changes: a backup
         // from a newer build, or no service to restore into, used to fail only after the phone's tags,
         // favourites and Trash had already been merged.
-        let incoming = try archive.merged(into: Workspace())
+        let incoming = try archive.toWorkspace()
+        if let phone {
+            let trash = phone.trash ?? []
+            let favourites = phone.favourites ?? []
+            guard Set(trash.map(\.id)).count == trash.count,
+                  Set(favourites.map(\.id)).count == favourites.count else {
+                throw APIError.message("Duplicate entries in the phone backup. Nothing was restored.")
+            }
+            for title in trash {
+                if let history = phone.entries[PhoneExtras.key(title)]?.archivedHistory {
+                    _ = try Workspace(titles: [title], episodes: history.episodes, events: history.events,
+                                      locations: history.locations).validatingIdentities()
+                }
+            }
+        }
         let tracker = store.traktHoldsDiary ? nil : store.diaryFromTracker
         guard store.traktHoldsDiary || tracker != nil else {
             if let service = store.diaryService {
-                throw APIError.message("Restoring a backup isn’t available yet while \(service.name) holds your diary.")
+                throw APIError.message("Restore unavailable while \(service.name) hosts your diary.")
             }
             throw APIError.message("Sign in to Trakt, MDBList or WeTrakr, or choose On this phone, to restore a backup.")
         }
-        // No server: what the service can't hold comes back onto the phone (merged, before the
-        // service's part, so the rebuilt diary shows it).
-        if store.phoneOnly { PhoneExtras.shared.restore(phone, archive: archive) }
-        if let tracker { return try await TrackerPreviewStore.shared.restore(tracker, incoming, store: store) }
-        return try await TraktDirectStore.shared.restore(incoming, store: store)
+        let session = store.sessionRevision
+        let result: String
+        if store.traktHoldsDiary {
+            result = try await TraktDirectStore.shared.restore(incoming, store: store)
+        } else if let tracker {
+            result = try await TrackerPreviewStore.shared.restore(tracker, incoming, store: store)
+        } else {
+            throw APIError.message("Choose a diary before restoring this backup.")
+        }
+        guard session == store.sessionRevision else { throw CancellationError() }
+        if store.phoneOnly {
+            do { try PhoneExtras.shared.restore(phone, archive: archive) }
+            catch { throw APIError.message(result + " Phone extras could not be saved. Retry the restore.") }
+            store.applyDiarySource()
+        }
+        return result
     }
     @discardableResult static func save(store: DiaryStore, label: String) async throws -> BackupsView.Summary {
         let body = try await snapshot(store: store, label: label)
@@ -247,7 +272,7 @@ struct BackupsView: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Automatic backups").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                    Text(current.next(after: ServerBackups.last).map { "Next: " + ($0 <= .now ? "when you next open the app" : $0.formatted(date: .abbreviated, time: .omitted)) } ?? "Only when you tap Back up now")
+                    Text(current.next(after: ServerBackups.last).map { "Next: " + ($0 <= .now ? "due on next launch" : $0.formatted(date: .abbreviated, time: .omitted)) } ?? "Only when you tap Back up now")
                         .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)

@@ -92,7 +92,8 @@ struct JellyDetailPage: View {
     @State private var version: String?
     @State private var confirmDelete = false
     @State private var deleteFailure: String?
-    @Environment(\.dismiss) private var dismiss
+    /// Set to close the page (see `PageDismiss`).
+    @State private var leaving = false
     @Environment(\.openURL) private var openURL
     @Environment(AppRouter.self) private var router
     @Environment(DiaryStore.self) private var store
@@ -111,6 +112,17 @@ struct JellyDetailPage: View {
     @Namespace private var tabSpace
     /// The whole cast and crew, the genres and the age rating (Cast's "more").
     @State private var showCredits = false
+    /// Your rating (Rate, or a tap on your rating).
+    @State private var showRate = false
+    /// Planned is being saved, and why it couldn't be.
+    @State private var planning = false
+    @State private var diaryProblem: String?
+    /// Scores from MDBList (IMDb, Rotten Tomatoes), when it's connected.
+    @State private var scores: [MDBListSyncEngine.SourceScore] = []
+    /// The file Play opens (a show's next episode): its audio and subtitles, and what you chose of them.
+    @State private var trackStreams: [JellyfinClient.Detail.Stream] = []
+    @State private var trackPlan: JellyTrackPlan?
+    @State private var shuffling = false
 
     var body: some View {
         EdgeToEdgeScroll(artworkUnderBar: true) {
@@ -137,6 +149,7 @@ struct JellyDetailPage: View {
         .diaryScreenBackground()
         .jellyFaceLock()
         .jellyPage()
+        .dismisses(when: $leaving)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -162,7 +175,17 @@ struct JellyDetailPage: View {
                 credits(detail, client: client).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
             }
         }
+        .sheet(isPresented: $showRate) {
+            if let detail, let route = JellyTitleDiary.route(detail) {
+                JellyRateSheet(name: name, route: route, saved: JellyTitleDiary.title(detail, store: store)?.score)
+            }
+        }
+        .alert("Couldn’t save to your diary", isPresented: Binding(get: { diaryProblem != nil }, set: { if !$0 { diaryProblem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(diaryProblem ?? "") }
         .task { if let client = JellySpace.client { await JellyServerEdits.shared.check(client: client) } }
+        .task(id: detail?.Id) { await loadScores() }
+        .task(id: trackSource) { await loadTracks() }
         .alert("Delete “\(name)”?", isPresented: $confirmDelete) {
             Button("Delete from server", role: .destructive) { Task { await deleteFromServer() } }
             Button("Cancel", role: .cancel) {}
@@ -172,7 +195,7 @@ struct JellyDetailPage: View {
         } message: { Text(deleteFailure ?? "") }
         .task { await load() }
         .task(id: season) { await loadEpisodes() }
-        .fullScreenCover(item: $playing, onDismiss: { Task { await load(); await loadEpisodes() } }) { JellyPlayerView(playback: $0) }
+        .steadyCover(item: $playing, onDismiss: { Task { await load(); await loadEpisodes() } }) { JellyPlayerView(playback: $0) }
     }
 
     // MARK: The picture and the title
@@ -201,14 +224,26 @@ struct JellyDetailPage: View {
                     Text(kind).font(.app(size: 12, weight: .semibold)).tracking(3).foregroundStyle(HomeStyle.secondary)
                 }.accessibilityHidden(true)
             }
-            // Long names: up to three lines, a little smaller before they end in "…" (the whole name
-            // is in the top bar once scrolled, and in File info).
-            Text(name).font(.app(size: 28, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary)
-                .lineLimit(3).minimumScaleFactor(0.75).fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            if let logo = logoURL {
+                JellyTitleLogo(url: logo, name: name) { plainName }
+            } else {
+                plainName
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, -26)
+    }
+    // Long names: up to three lines, a little smaller before they end in "…" (the whole name is in the
+    // top bar once scrolled, and in File info).
+    private var plainName: some View {
+        Text(name).font(.app(size: 28, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary)
+            .lineLimit(3).minimumScaleFactor(0.75).fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+    /// The title's own logo, when the server has one.
+    private var logoURL: URL? {
+        guard let client = JellySpace.client, let tag = detail?.ImageTags?["Logo"] else { return nil }
+        return JellyfinClient.imageURL(base: client.base, item: route.id, type: "Logo", tag: tag, width: 600)
     }
     private var kindLabel: String? {
         guard let kind = detail?.kind else { return nil }
@@ -224,6 +259,8 @@ struct JellyDetailPage: View {
     private func summary(_ detail: JellyfinClient.Detail, client: JellyfinClient) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             detailsLine(detail)
+            if !scores.isEmpty { JellyScoresLine(scores: scores).transition(.opacity) }
+            myLine(detail)
             if let rank = topRank { topTenLine(rank) }
             if !series, let sources = detail.MediaSources, sources.count > 1 { versionMenu(sources) }
             VStack(spacing: 8) {
@@ -232,6 +269,8 @@ struct JellyDetailPage: View {
                 if let trailer = trailer(detail, client: client) {
                     wideButton("Trailer", symbol: "film", primary: false, action: trailer).accessibilityIdentifier("jellyspace-detail-trailer")
                 }
+                JellyTracksLine(audio: JellyTracks.tracks(trackStreams, "Audio"), subtitles: JellyTracks.tracks(trackStreams, "Subtitle"),
+                                plan: $trackPlan, show: series ? route.id : nil)
             }.padding(.top, 4)
             if let overview = detail.Overview.map(JellySpace.plainText), !overview.isEmpty {
                 Text(overview).font(.app(size: 15)).foregroundStyle(HomeStyle.primary)
@@ -246,6 +285,34 @@ struct JellyDetailPage: View {
         }
     }
 
+    /// "★ 9 Your rating · Last watched 12 Nov": a tap changes the rating.
+    @ViewBuilder private func myLine(_ detail: JellyfinClient.Detail) -> some View {
+        if let title = JellyTitleDiary.title(detail, store: store) {
+            let watched = JellyTitleDiary.watchLine(title, store: store)
+            let score = title.score.flatMap { $0 > 0 ? $0 : nil }
+            if score != nil || watched != nil {
+                Button { showRate = true } label: {
+                    HStack(spacing: 9) {
+                        if let score {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill").font(.app(size: 12))
+                                Text(score.formatted(.number.precision(.fractionLength(0...1)))).monospacedDigit()
+                                    .contentTransition(.numericText(value: score))
+                            }.fontWeight(.bold).foregroundStyle(Color(themed: "#f5c451"))
+                            Text("Your rating").foregroundStyle(HomeStyle.primary)
+                        }
+                        if let watched { Text(watched).foregroundStyle(HomeStyle.secondary) }
+                    }
+                    .font(.app(size: 14, weight: .medium)).lineLimit(1).minimumScaleFactor(0.85)
+                    .animation(.snappy(duration: 0.25), value: score)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }
+                .buttonStyle(.springPress).accessibilityElement(children: .combine).accessibilityHint("Changes your rating")
+                .accessibilityIdentifier("jellyspace-detail-my-rating")
+            }
+        }
+    }
+
     /// One line: the score, the years, the age rating (filled), the seasons or length, then the
     /// file's badges (outlined); the least important badges drop off when they don't all fit.
     private func detailsLine(_ detail: JellyfinClient.Detail) -> some View {
@@ -253,13 +320,14 @@ struct JellyDetailPage: View {
         return ViewThatFits(in: .horizontal) {
             ForEach(Array(stride(from: outlined.count, through: 0, by: -1)), id: \.self) { count in
                 HStack(spacing: 8) {
-                    if let score = detail.CommunityRating, score > 0 {
+                    // With MDBList's scores on their own line, not the server's as well.
+                    if scores.isEmpty, let score = detail.CommunityRating, score > 0 {
                         HStack(spacing: 3) {
                             Image(systemName: "star.fill").font(.app(size: 11)).foregroundStyle(Color(themed: "#f5c451"))
                             Text(String(format: "%.1f", score)).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                         }
                     }
-                    if let critics = detail.CriticRating, critics > 0 {
+                    if scores.isEmpty, let critics = detail.CriticRating, critics > 0 {
                         HStack(spacing: 3) {
                             Circle().fill(Color(red: 0.98, green: 0.2, blue: 0.04)).frame(width: 9, height: 9)
                             Text("\(Int(critics))%").font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
@@ -304,10 +372,10 @@ struct JellyDetailPage: View {
     private func topTenLine(_ rank: String) -> some View {
         HStack(spacing: 8) {
             VStack(spacing: -2) {
-                Text("TOP").font(.app(size: 7, weight: .heavy))
-                Text("10").font(.app(size: 11, weight: .heavy))
+                Text("TOP").font(.app(size: 11, weight: .heavy))
+                Text("10").font(.app(size: 13, weight: .heavy))
             }
-            .foregroundStyle(.white).frame(width: 22, height: 24)
+            .foregroundStyle(.white).padding(4).frame(minWidth: 34, minHeight: 34)
             .background(Color(red: 0.86, green: 0.1, blue: 0.12), in: RoundedRectangle(cornerRadius: 3))
             Text(rank).font(.app(size: 15, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
         }
@@ -369,7 +437,8 @@ struct JellyDetailPage: View {
         return Text("\(label): \(shown)\(tail)").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
     }
 
-    /// Favourite, Watched, Share and (a film) File info: a symbol with its name under it.
+    /// Favourite, Watched, Rate, Planned and Share: a symbol with its name under it. (A film's File
+    /// info is in •••.)
     private func actionRow(_ detail: JellyfinClient.Detail, client: JellyfinClient) -> some View {
         HStack(alignment: .top, spacing: 0) {
             actionButton(favourite ? "heart.fill" : "heart", title: "Favourite", label: favourite ? "Remove from favourites" : "Add to favourites") {
@@ -395,12 +464,36 @@ struct JellyDetailPage: View {
                     }
                 }
             }
+            if let diary = JellyTitleDiary.route(detail) {
+                let title = JellyTitleDiary.title(detail, store: store)
+                let rated = (title?.score ?? 0) > 0
+                actionButton(rated ? "star.fill" : "star", title: "Rate", label: rated ? "Change your rating" : "Rate") { showRate = true }
+                    .accessibilityIdentifier("jellyspace-detail-rate")
+                planButton(diary, title: title)
+            }
             ShareLink(item: shareText(detail)) { actionLabel("paperplane", title: "Share") }
                 .buttonStyle(.springPress).accessibilityLabel("Share " + name)
-            if !series, chosenSource(detail) != nil {
-                actionButton("info.circle", title: "File info", label: "File info") { showFileInfo = true }
-                    .accessibilityIdentifier("jellyspace-detail-file-info")
+        }
+    }
+    /// Planned in your diary, on or off. A title you've started shows where it stands there instead, and
+    /// opens its diary page (Planned would take its watches away).
+    @ViewBuilder private func planButton(_ diary: CatalogRoute, title: MediaTitle?) -> some View {
+        let started = title.map { $0.status != "planned" && !store.titleScope($0.id).activeEvents.isEmpty } ?? false
+        if started, let title {
+            actionButton("book.fill", title: title.status.capitalized, label: title.status.capitalized + " in your diary") { router.push(diary, tab: router.selectedTab) }
+                .accessibilityIdentifier("jellyspace-detail-planned")
+        } else {
+            let planned = title?.status == "planned"
+            actionButton(planned ? "bookmark.fill" : "bookmark", title: "Planned", label: planned ? "Remove from Planned" : "Add to Planned") {
+                guard !planning else { return }
+                planning = true
+                Task {
+                    diaryProblem = await JellyTitleDiary.plan(diary, name: name, store: store)
+                    planning = false
+                }
             }
+            .opacity(planning ? 0.5 : 1).animation(.easeOut(duration: 0.15), value: planning)
+            .accessibilityIdentifier("jellyspace-detail-planned")
         }
     }
     private func actionButton(_ symbol: String, title: String, label: String, action: @escaping () -> Void) -> some View {
@@ -411,7 +504,7 @@ struct JellyDetailPage: View {
     private func actionLabel(_ symbol: String, title: String) -> some View {
         VStack(spacing: 6) {
             Image(systemName: symbol).font(.app(size: 22)).foregroundStyle(HomeStyle.primary)
-                .contentTransition(.symbolEffect(.replace)).frame(height: 26)
+                .contentTransition(.symbolEffect(.replace)).jellyHop(on: symbol.contains(".fill")).frame(height: 26)
             Text(title).font(.app(size: 11, weight: .medium)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
         }.frame(maxWidth: .infinity).padding(.vertical, 4).contentShape(Rectangle())
     }
@@ -474,7 +567,7 @@ struct JellyDetailPage: View {
     private func hasMore(_ detail: JellyfinClient.Detail, client: JellyfinClient) -> Bool {
         detail.RemoteTrailers?.contains { $0.Url.flatMap(URL.init(string:)) != nil } == true
             || (!series && (client.streamURL(route.id, source: version) != nil || chosenSource(detail) != nil))
-            || offersDiary(detail) || canDelete(detail)
+            || series || offersDiary(detail) || canDelete(detail)
     }
     /// The top bar's •••: File info, the trailer online, its diary page, Infuse, and deleting it.
     @ViewBuilder private func moreMenu(_ detail: JellyfinClient.Detail, client: JellyfinClient) -> some View {
@@ -483,6 +576,18 @@ struct JellyDetailPage: View {
         let info = !series && chosenSource(detail) != nil
         if hasMore(detail, client: client) {
             Menu {
+                if series { Button("Shuffle episodes", systemImage: "shuffle") { Task { await shuffle(client) } }.disabled(shuffling) }
+                if series, !episodes.isEmpty {
+                    // What's left to watch of the season shown (all of it when you've seen it).
+                    let left = episodes.filter { $0.UserData?.Played != true }, wanted = (left.isEmpty ? episodes : left).filter { JellyDownloads.shared.entry($0.Id) == nil }
+                    if !wanted.isEmpty {
+                        // Short, so the menu keeps it on one line.
+                        Button(wanted.count == episodes.count ? "Download season" : "Download \(wanted.count) left", systemImage: "arrow.down.circle") {
+                            JellyDownloads.shared.add(wanted, client: client)
+                            Haptics.play(.light)
+                        }.accessibilityIdentifier("jellyspace-download-season")
+                    }
+                } else if let item { JellyDownloadButton(item: item) }
                 if info { Button("File info", systemImage: "info.circle") { showFileInfo = true } }
                 if let online { Button("Watch trailer online", systemImage: "play.rectangle") { openURL(online) } }
                 if offersDiary(detail) { Button("View in Diary", systemImage: "book") { openDiary(detail) } }
@@ -510,13 +615,13 @@ struct JellyDetailPage: View {
     private func openDiary(_ detail: JellyfinClient.Detail) {
         let tab = router.selectedTab
         if detail.kind == "Movie" || detail.kind == "Series", let id = JellyDiaryLink.tmdb(detail.ProviderIds) {
-            router.paths[tab, default: NavigationPath()].append(CatalogRoute(kind: detail.kind == "Movie" ? .movie : .tv, id: id))
+            router.push(CatalogRoute(kind: detail.kind == "Movie" ? .movie : .tv, id: id), tab: tab)
             return
         }
         guard let item, let client = JellySpace.client else { return }
         Task {
             guard let found = await JellyDiaryLink.route(for: item, client: client) else { return }
-            router.paths[tab, default: NavigationPath()].append(found)
+            router.push(found, tab: tab)
         }
     }
     private func canDelete(_ detail: JellyfinClient.Detail) -> Bool {
@@ -528,7 +633,7 @@ struct JellyDetailPage: View {
         do {
             try await client.delete(route.id)
             JellyServerEdits.shared.deleted.insert(route.id)
-            dismiss()
+            leaving = true
         } catch {
             deleteFailure = FriendlyError.message(error)
         }
@@ -570,10 +675,47 @@ struct JellyDetailPage: View {
     }
     private func play(_ client: JellyfinClient) {
         if series {
-            if let next = nextEpisode ?? firstEpisode ?? episodes.first { playing = JellySpace.playback(next, client: client) }
+            if let next = nextEpisode ?? firstEpisode ?? episodes.first { start(JellySpace.playback(next, client: client)) }
         } else if let item {
-            playing = JellySpace.playback(item, client: client, source: version)
+            start(JellySpace.playback(item, client: client, source: version))
         }
+    }
+    /// Play, in the audio and subtitles chosen on the page.
+    private func start(_ playback: JellyPlayback?) {
+        var playback = playback
+        playback?.tracks = trackPlan
+        playing = playback
+    }
+    /// The show's episodes in a random order, one after another (its specials left out).
+    private func shuffle(_ client: JellyfinClient) async {
+        guard !shuffling else { return }
+        shuffling = true
+        defer { shuffling = false }
+        guard let all = try? await client.allEpisodes(of: route.id, user: user) else { diaryProblem = nil; return }
+        let mixed = all.filter { ($0.ParentIndexNumber ?? 1) >= 1 }.shuffled()
+        guard let first = mixed.first ?? all.first, var playback = JellySpace.playback(first, client: client) else { return }
+        playback.queue = mixed
+        playback.tracks = trackPlan
+        playing = playback
+    }
+
+    // MARK: Scores, audio and subtitles
+
+    private func loadScores() async {
+        guard let detail, let found = JellyTitleDiary.route(detail), CriticScores.canLoad(store) else { return }
+        let loaded = await CriticScores.load(store: store, tmdbId: found.id, isSeries: found.kind == .tv)
+        guard !Task.isCancelled, !loaded.isEmpty else { return }
+        withAnimation(.easeOut(duration: 0.25)) { scores = loaded }
+    }
+    /// The file Play opens: a film's chosen version, a show's next episode.
+    private var trackSource: String {
+        series ? (nextEpisode ?? firstEpisode)?.Id ?? "" : (detail?.Id ?? "") + "|" + (version ?? "")
+    }
+    private func loadTracks() async {
+        guard let client = JellySpace.client, let detail else { return }
+        guard series else { trackStreams = chosenSource(detail)?.MediaStreams ?? []; return }
+        guard let next = (nextEpisode ?? firstEpisode)?.Id, let episode = try? await client.detail(next, user: user), !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.2)) { trackStreams = episode.MediaSources?.first?.MediaStreams ?? [] }
     }
 
     // MARK: The tabs: Episodes, More like this, Extras
@@ -585,7 +727,7 @@ struct JellyDetailPage: View {
         let available = tabs
         if let current = tab.flatMap({ available.contains($0) ? $0 : nil }) ?? available.first {
             VStack(alignment: .leading, spacing: 16) {
-                // The names, the chosen one under a red bar on the line across the page.
+                // The names, the chosen one under a bar on the line across the page.
                 HStack(alignment: .top, spacing: 22) {
                     ForEach(available, id: \.self) { item in
                         Button { withAnimation(.snappy(duration: 0.25)) { tab = item } } label: {
@@ -594,7 +736,7 @@ struct JellyDetailPage: View {
                                 .fixedSize().padding(.top, 12)
                                 .overlay(alignment: .top) {
                                     if item == current {
-                                        Rectangle().fill(Color(red: 0.86, green: 0.1, blue: 0.12)).frame(height: 4)
+                                        Rectangle().fill(ThemeStore.accent).frame(height: 3)
                                             .matchedGeometryEffect(id: "bar", in: tabSpace)
                                     }
                                 }
@@ -649,7 +791,7 @@ struct JellyDetailPage: View {
                 Spacer(minLength: 8)
                 if !episodes.isEmpty {
                     let left = episodes.filter { $0.UserData?.Played != true }.count
-                    Text(left == 0 ? "All watched" : left == episodes.count ? "\(episodes.count) episodes" : "\(episodes.count) · \(left) left")
+                    Text(left == 0 ? "All watched" : left == episodes.count ? episodes.count.counted("episode", "episodes") : "\(episodes.count) · \(left) left")
                         .font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.secondary)
                 }
             }
@@ -720,7 +862,7 @@ struct JellyDetailPage: View {
     /// Closes the sheet and opens a person's or genre's list on this tab.
     private func open(_ route: JellyListRoute) {
         showCredits = false
-        router.paths[router.selectedTab, default: NavigationPath()].append(route)
+        router.push(route, tab: router.selectedTab)
     }
 
     // MARK: Loading
@@ -864,6 +1006,48 @@ struct JellyDetailPage: View {
             // Not read: this season's stay on the page (they went with the connection after a video), another's don't.
             episodes = []
         }
+    }
+}
+
+/// A title's own logo in place of its name: fitted at the left, faded in when it's read; the name until
+/// then, and when it can't be.
+struct JellyTitleLogo<Name: View>: View {
+    let url: URL
+    let name: String
+    @ViewBuilder let fallback: Name
+    @State private var loaded: JellyLoadedPicture?
+    @State private var missing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(url: URL, name: String, @ViewBuilder fallback: () -> Name) {
+        self.url = url; self.name = name; self.fallback = fallback()
+    }
+    var body: some View {
+        if let image = loaded?.image(for: url) ?? JellyfinPosterCache.shared.resident(url) {
+            Image(uiImage: image).resizable().scaledToFit()
+                .frame(maxWidth: 250, maxHeight: Self.height(image.size), alignment: .leading)
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
+                .padding(.top, 2)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+                .accessibilityElement(children: .ignore).accessibilityLabel(name).accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("jellyspace-detail-logo")
+        } else {
+            // The name's room is kept but not shown while the logo comes, so the name doesn't flash first.
+            fallback.opacity(missing ? 1 : 0).accessibilityHidden(!missing)
+                .task(id: url) {
+                    // A slow server: the name after a moment, then the logo over it.
+                    let waiting = Task { try? await Task.sleep(for: .milliseconds(600)); if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { missing = true } } }
+                    let picture = await JellyLoadedPicture(url)
+                    waiting.cancel()
+                    withAnimation(.easeOut(duration: 0.25)) { loaded = picture; missing = picture == nil }
+                }
+        }
+    }
+    /// A wide logo is 48 high; a square one gets more, or its words would be tiny.
+    nonisolated static func height(_ size: CGSize) -> CGFloat {
+        guard size.height > 0 else { return 48 }
+        let shape = size.width / size.height
+        return shape >= 3 ? 56 : shape >= 1.8 ? 76 : 100
     }
 }
 

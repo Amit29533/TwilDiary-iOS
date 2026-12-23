@@ -16,7 +16,8 @@ struct RandomPickScope: Identifiable {
 struct RandomPickDialog: View {
     let titles: [MediaTitle]
     let onClose: () -> Void
-    let onOpen: (String) -> Void
+    let onOpen: (String, Namespace.ID) -> Void
+    @Namespace private var pickSource
     let onAdd: () -> Void
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -70,14 +71,14 @@ struct RandomPickDialog: View {
                             }.buttonStyle(.plain).accessibilityLabel("Close random pick")
                         }.foregroundStyle(theme.accent).padding(.bottom, 7)
                         if let picked {
-                            pickCard(picked, compact: compact).id(sequence)
+                            pickCard(picked, compact: compact).id(sequence).posterSource(pickSource)
                                 .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 14)))
                             HStack(spacing: 10) {
                                 // Two buttons of one kind and one size (owner): the app's capsule buttons, 44 pt.
                                 Button { choose() } label: { HStack(spacing: 6) { DiaryIcon(name: "shuffle", size: 15); Text("Pick again") }.frame(maxWidth: .infinity) }
                                     .buttonStyle(.diarySecondary)
                                     .disabled(active.count < 2 || rolling).accessibilityIdentifier("random-pick-again")
-                                Button { onOpen(picked.id) } label: { HStack(spacing: 6) { Text("Open title"); DiaryIcon(name: "arrow-up-right", size: 15) }.frame(maxWidth: .infinity) }
+                                Button { onOpen(picked.id, pickSource) } label: { HStack(spacing: 6) { Text("Open title"); DiaryIcon(name: "arrow-up-right", size: 15) }.frame(maxWidth: .infinity) }
                                     .buttonStyle(.diaryPrimary).accessibilityIdentifier("random-pick-open")
                             }.font(.app(size: 14, weight: .semibold)).padding(.top, 16)
                         } else {

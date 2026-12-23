@@ -209,7 +209,7 @@ private struct SearchTVDBListLink: View {
                     .padding([.horizontal, .top], 10)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(list.name).font(.subheadline.weight(.bold)).foregroundStyle(HomeStyle.primary)
-                        .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
+                        .lineLimit(1).multilineTextAlignment(.leading)
                     // The count's line is there before the count is (a blank line until then): it
                     // appeared on load and the whole shelf, and everything under it, jumped down.
                     let count = (preview?.count).map { $0 == 1 ? "1 title" : "\($0) titles" }

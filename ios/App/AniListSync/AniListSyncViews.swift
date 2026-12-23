@@ -59,7 +59,7 @@ struct AniListSyncSection: View {
                 Button(role: .destructive) { confirmRemove = true } label: {
                     Text("Disconnect and remove").font(.app(size: 17)).frame(maxWidth: .infinity, minHeight: 52)
                 }.buttonStyle(.plain).foregroundStyle(.red).cardSurface(16).accessibilityIdentifier("anilist-sync-remove")
-                SettingsFootnote(text: "Signs out and deletes everything TwilDiary kept for AniList on this iPhone. Nothing on AniList changes.")
+                SettingsFootnote(text: "Signs out and clears local AniList data. Your AniList account is unchanged.")
             }
         }
         .task { await sync.resume(store: store) }
@@ -86,7 +86,7 @@ struct AniListSyncSection: View {
                         Text("Looking up your anime on AniList: \(progress.done.formatted()) of \(progress.total.formatted())…")
                             .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                         SendProgressBar(fraction: Double(progress.done) / Double(progress.total))
-                        Text("About two seconds a title, the first time only. Nothing is sent.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
+                        Text("First lookup takes about 2 seconds per title. No edits sent.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     }
                 } else if sync.checking {
                     Text("Reading AniList…").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
@@ -211,7 +211,7 @@ struct AniListSyncSection: View {
         working = true; message = nil
         defer { working = false }
         do {
-            if try await account.signIn(using: webSession) { message = "Signed in. Turn on “Also save my activity to AniList”: your anime go on their own, about two seconds each." }
+            if try await account.signIn(using: webSession) { message = "Signed in. Enable “Also save my activity to AniList” to sync anime." }
         } catch { message = FriendlyError.message(error) }
     }
 }
@@ -223,7 +223,7 @@ struct AniListLimitsView: View {
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 16) {
-                SettingsGroup(label: "AniList", info: "AniList allows 90 requests a minute, 30 for now while its API recovers. TwilDiary sends one every two seconds, so it never hits the limit.") {
+                SettingsGroup(label: "AniList", info: "TwilDiary sends one request every 2 seconds to stay within AniList’s limit.") {
                     SettingsRow(title: "Requests", subtitle: "30 a minute for now (90 normally)") { EmptyView() }
                     SettingsDivider()
                     SettingsRow(title: "Entries on your list", subtitle: sync.readStats.map { $0.entries.formatted() } ?? "Check to count them") { EmptyView() }

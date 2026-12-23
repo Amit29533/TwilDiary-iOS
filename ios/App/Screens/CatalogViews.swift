@@ -18,8 +18,8 @@ struct CatalogGrid: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns), alignment: .leading, spacing: useGrid ? Gap.gridRow : 10) {
                 ForEach(items, id: \.displayKey) { item in
                     Group {
-                        if let saved = store.libraryIdentity(item) { CardLink(value: saved) { card(item).zoomSource(ZoomID.title(saved)) } }
-                        else { CardLink(value: item.route) { card(item).zoomSource(ZoomID.catalog(item.route)) } }
+                        if let saved = store.libraryIdentity(item) { CardLink(value: saved) { card(item) } }
+                        else { CardLink(value: item.route) { card(item) } }
                     }.buttonStyle(.springPress).accessibilityIdentifier("catalog-" + item.displayKey)
                 }
             }
@@ -52,18 +52,18 @@ struct CatalogPoster: View {
         let score = PosterScores.score(for: item, store: store)
         VStack(alignment: .leading, spacing: 0) {
             Group {
-                if item.artwork == nil {
+                if item.artwork == nil && !showsCaption {
                     // No poster: the name on a grey tile the size of one, not a placeholder that looks broken.
                     Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .lineLimit(4).minimumScaleFactor(0.8).padding(10)
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(uiColor: .tertiarySystemFill))
-                        .posterAspect()
+                        .posterAspect().posterArtwork()
                 } else {
-                    Artwork(path: item.artwork, title: item.name, initialsOnly: false)
+                    Artwork(path: item.artwork, title: item.name, initialsOnly: false, posterScore: score)
                         .posterAspect()
                 }
             }
-                .overlay(alignment: Studio.badgeCorner(.bottomLeading)) { if let score { PosterScoreBadge(score: score) } }
+                .overlay(alignment: Studio.badgeCorner(.topLeading)) { if item.artwork == nil, !showsCaption, let score { PosterScoreBadge(score: score) } }
                 .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                 .wantsPosterScore(item, known: score, store: store)
             if !showsCaption {
@@ -72,21 +72,10 @@ struct CatalogPoster: View {
                 ProfileCardCaption(title: item.name).padding(.top, 8)
                 if let year = item.year { ProfileCardCaption(title: String(year), secondary: true).padding(.top, 4) }
             } else {
-                // The name (up to two lines) and one details line right under it; a hidden copy keeps
-                // two lines' room below, so every card in a row is one height.
-                ZStack(alignment: .topLeading) {
-                    caption(name: " ", reserve: true).hidden().accessibilityHidden(true)
-                    caption(name: item.name, reserve: false)
-                }
+                Text.shelfTitle(item.name).posterTitle()
+                Text(details).posterMetadata()
             }
         }.accessibilityElement(children: .combine)
-    }
-    private func caption(name: String, reserve: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(2, reservesSpace: reserve)
-                .multilineTextAlignment(.leading).padding(.top, 8)
-            Text(details).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1).padding(.top, 3)
-        }
     }
     /// "2008 · Marcus Pike", or the year alone.
     private var details: String {
@@ -99,7 +88,8 @@ struct CatalogSearchView: View {
     @PosterSizing private var posterSize
     var universal = false
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .subheadline) private var addControlHeight: CGFloat = 44
+    /// Grows as its symbol does (iPhone's largest sizes made a circle that filled the row).
+    private var addControlHeight: CGFloat { 44 * max(1, TextScale.current) }
     @State private var libraryExpanded = false
     @State private var onlineExpanded = false
     @AppStorage("recentSearches.v1") private var recentJSON = "[]"
@@ -157,14 +147,14 @@ struct CatalogSearchView: View {
         let counts = Dictionary(grouping: ranked, by: \.kind).mapValues { $0.count }
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 4) {
-                SearchField(placeholder: universal ? "Movies, shows, anime, people" : "Title or IMDb ID…", text: $query, label: "Search library and online", autoFocus: !universal, focusRevision: universal ? router.searchFocusRevision : 0, dismissRevision: dismissKeyboard,
+                SearchField(placeholder: universal ? "Titles or people" : "Title or IMDb ID…", text: $query, label: "Search library and online", autoFocus: !universal, focusRevision: universal ? router.searchFocusRevision : 0, dismissRevision: dismissKeyboard,
                             ai: universal ? $aiSearch : nil, onSearch: {
                                 if aiSearch && ready { aiQuery = normalized }
                             })
                 if universal {
                     NavigationLink(value: SearchLabRoute()) {
                         Image(systemName: "flask").frame(minWidth: 28, minHeight: 32)
-                    }.buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Advanced filters").accessibilityIdentifier("search-browse-lab")
+                    }.dynamicTypeSize(...DynamicTypeSize.xLarge).buttonStyle(.glass).buttonBorderShape(.circle).accessibilityLabel("Search Lab").accessibilityHint("Open advanced filters").accessibilityIdentifier("search-browse-lab")
                 }
                 if let onClose { Button(action: onClose) { RoundTool(icon: "x") }.buttonStyle(.plain).accessibilityLabel("Close search") }
             }
@@ -188,7 +178,7 @@ struct CatalogSearchView: View {
                 if !localMatches.isEmpty {
                     HStack { Text("In Library · \(localMatches.count)").font(.app(size: 15, weight: .semibold)); Spacer(); CollectionLayoutToggle(grid: $grid, collection: "search") }
                     CollectionLayout(grid: grid, columns: 3) { ForEach(localMatches.prefix(libraryShown)) { title in
-                        Button { chooseLibrary(title.id) } label: { searchRow(title) }.buttonStyle(.plain)
+                        PosterButton { chooseLibrary(title.id, source: $0) } label: { searchRow(title) }.buttonStyle(.plain)
                             .accessibilityIdentifier((onLibraryChoose == nil ? "search-library-" : "match-title-") + title.id)
                     } }
                     if localMatches.count > libraryShown { Button("More library matches") { if universal && !libraryExpanded { libraryExpanded = true } else { libraryLimit += 20 } }.font(.app(size: 13)).frame(minHeight: 44) }
@@ -199,11 +189,11 @@ struct CatalogSearchView: View {
                 if loading && results.isEmpty { DiaryLoadingPlaceholder(label: "Searching online", layout: .list(rows: 5)) }
                 if let failure { HStack { Text(failure).font(.app(size: 13)).foregroundStyle(.secondary); Spacer(minLength: 0); Button("Retry") { requestPage(page) }.font(.app(size: 13)) } }
                 CollectionLayout(grid: grid, columns: 3) { ForEach(Array(visibleOnline.prefix(onlineShown)), id: \.key) { item in
-                    Button { chooseCatalog(item.route) } label: { onlineRow(item) }
+                    PosterButton { chooseCatalog(item.route, source: $0) } label: { onlineRow(item) }
                         .buttonStyle(.plain).accessibilityIdentifier("search-" + item.key)
                 } }
                 if visibleOnline.count > onlineShown {
-                    Button("More movies and shows") { onlineExpanded = true }.font(.footnote).foregroundStyle(.primary).frame(minHeight: 44)
+                    Button("More movies and shows") { onlineExpanded = true }.font(.app(size: 13)).foregroundStyle(.primary).frame(minHeight: 44)
                 }
                 }
                 if totalPages > 1 && (!universal || onlineExpanded) {
@@ -227,7 +217,7 @@ struct CatalogSearchView: View {
             // Watch history: when a library title matches (its watches are the ones to find).
             if universal && ready && kind != .people && localMatches.contains(where: { includesCategory($0.category) }) {
                 NavigationLink(value: HistoryRoute(query: normalized)) {
-                    Label("Watch history matches", systemImage: "clock.arrow.circlepath").frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    HStack { Label("Watch history matches", systemImage: "clock.arrow.circlepath"); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }.frame(minHeight: 44)
                 }.simultaneousGesture(TapGesture().onEnded { rememberQuery() }).foregroundStyle(.primary).accessibilityIdentifier("search-history-matches")
             }
         }.padding(.horizontal, 14).padding(.bottom, 12)
@@ -261,7 +251,7 @@ struct CatalogSearchView: View {
                             if ready, let count = count(item, counts: counts, total: total) {
                                 Text(count.formatted()).foregroundStyle(on ? ThemeStore.current.chipInk.opacity(0.7) : HomeStyle.secondary).monospacedDigit()
                             }
-                        }.font(typeSize.isAccessibilitySize ? .subheadline.weight(.semibold) : .app(size: 15, weight: .semibold))
+                        }.font(.app(size: 15, weight: .semibold))
                             .foregroundStyle(on ? ThemeStore.current.chipInk : empty ? HomeStyle.muted : HomeStyle.primary)
                             .padding(.horizontal, 15).padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0).frame(minHeight: 40)
                             .background(on ? HomeStyle.chipText : HomeStyle.round, in: Capsule())
@@ -330,12 +320,12 @@ struct CatalogSearchView: View {
         if aiSearch && kind != .people { SemanticSearchSection(query: aiQuery, kind: kind) }
         if kind != .people {
             if !shown.isEmpty || loading || failure != nil {
-                Text("Shows & movies").font(.headline).foregroundStyle(.primary).padding(.top, 6)
+                Text("Titles").font(.app(size: 17, weight: .semibold)).foregroundStyle(.primary).padding(.top, 6)
             }
             if loading && shown.isEmpty { DiaryLoadingPlaceholder(label: "Searching online", layout: .list(rows: 5)) }
             if let failure, activeScope == searchScope {
                 if let failedPage { RetryNotice(message: failure) { requestPage(failedPage) } }
-                else { Text(failure).font(.subheadline).foregroundStyle(.secondary) }
+                else { Text(failure).font(.app(size: 15)).foregroundStyle(.secondary) }
             }
             // One card, a row per result with a hairline between; posters keep their full 78 by 117
             // size (owner's call, 25 Nov 2026: they had been shrunk without asking).
@@ -346,7 +336,7 @@ struct CatalogSearchView: View {
                         if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(height: 1 / 3).padding(.leading, 24 + posterSize.row) }
                         resultRow(result)
                     }
-                }.modifier(SettingsCard())
+                }.mediaSurface()
             }
             if !loading && failure == nil && (hasMore || (!onlineExpanded && shown.count > 8)) {
                 Button {
@@ -354,7 +344,7 @@ struct CatalogSearchView: View {
                     onlineExpanded = true
                 } label: {
                     Text(onlineExpanded || shown.count <= 8 ? "Load more titles" : hasMore ? "Show more titles" : "Show all \(shown.count)")
-                        .font(.headline).foregroundStyle(HomeStyle.chipText)
+                        .font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
                         .frame(maxWidth: .infinity, minHeight: 50).background(HomeStyle.card, in: Capsule()).overlay(Capsule().strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
                 }.buttonStyle(.springPress).accessibilityIdentifier("search-show-all")
             }
@@ -372,18 +362,19 @@ struct CatalogSearchView: View {
         let plannedID = result.libraryID.flatMap { id in store.title(id)?.status == "planned" ? id : nil }
         let failure = addRoute.flatMap { addFailures[Self.key($0)] }
         return HStack(spacing: 12) {
-            Button {
-                if let id = result.libraryID { chooseLibrary(id) } else if let route = result.route { chooseCatalog(route) }
+            PosterButton { source in
+                if let id = result.libraryID { chooseLibrary(id, source: source) } else if let route = result.route { chooseCatalog(route, source: source) }
             } label: {
                 HStack(spacing: 12) {
                     Artwork(path: result.poster, title: result.name, initialsOnly: false)
                         .frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: 12))
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(result.name).font(.subheadline.weight(.semibold)).foregroundStyle(HomeStyle.primary)
-                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
-                        Text(failure ?? result.detail).font(.footnote).foregroundStyle(failure == nil ? HomeStyle.secondary : Color.orange)
+                        Text.shelfTitle(result.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                            .lineLimit(1).fixedSize(horizontal: false, vertical: true)
+                        Text(failure ?? result.detail).font(.app(size: 13)).foregroundStyle(failure == nil ? HomeStyle.secondary : Color.orange)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                        if let alias = result.alias { Text("Also known as " + alias).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if plannedID == nil, let id = result.libraryID { stateLabel(store.title(id)?.status) }
+                        if let alias = result.alias { Text("Also known as " + alias).font(.app(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
@@ -391,13 +382,12 @@ struct CatalogSearchView: View {
                 .accessibilityIdentifier(result.libraryID.map { "search-library-" + $0 } ?? "search-" + (result.route.map(Self.key) ?? result.id))
             if let route = addRoute { addButton(route, title: result.name) }
             else if let id = plannedID { plannedButton(id, title: result.name) }
-            else if let id = result.libraryID { stateLabel(store.title(id)?.status) }
         }.padding(.horizontal, 12).padding(.vertical, 8)
     }
 
     /// A round button at the row's end: the symbol in a tinted circle, a spinner while it works.
     private func roundControl(_ symbol: String, busy: Bool, ink: Color, fill: Color) -> some View {
-        Image(systemName: symbol).font(.subheadline.weight(.bold)).foregroundStyle(ink)
+        Image(systemName: symbol).font(.app(size: 15, weight: .bold)).foregroundStyle(ink)
             .opacity(busy ? 0 : 1)
             .overlay { if busy { ProgressView().controlSize(.small).tint(ink) } }
             .frame(width: addControlHeight * 0.78, height: addControlHeight * 0.78)
@@ -442,7 +432,7 @@ struct CatalogSearchView: View {
         default: "In library"
         }
         let green = Color(themed: "#7fe0b5")
-        return Text(name).font(.caption.weight(.semibold)).foregroundStyle(watched ? green : HomeStyle.secondary)
+        return Text(name).font(.app(size: 12, weight: .semibold)).foregroundStyle(watched ? green : HomeStyle.secondary)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(watched ? green.opacity(0.16) : Color(uiColor: .tertiarySystemFill), in: Capsule())
             .fixedSize()
@@ -480,13 +470,13 @@ struct CatalogSearchView: View {
     /// A true 2:3 poster in both layouts: the column's width in the grid (not a fixed height,
     /// which squashed posters to squares), 72 by 108 in the list.
     @ViewBuilder private func resultPoster(_ artwork: Artwork) -> some View {
-        if grid { artwork.posterAspect().clipShape(RoundedRectangle(cornerRadius: 8)) }
+        if grid { artwork.posterAspect().clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner))) }
         else { artwork.frame(width: 72, height: 108).clipShape(RoundedRectangle(cornerRadius: 8)) }
     }
     /// Grid captions keep two lines of room, so a row of posters stays level whatever the names.
     private func resultCaption(_ name: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: grid ? 2 : 4) {
-            Text(name).font(.app(size: grid ? 14 : 15, weight: .semibold)).lineLimit(grid ? 2 : 4, reservesSpace: grid)
+            Text.shelfTitle(name).font(.app(size: grid ? 14 : 15, weight: .semibold))
             Text(detail).font(.app(size: grid ? 12 : 13)).foregroundStyle(.secondary).lineLimit(1)
         }
     }
@@ -528,7 +518,7 @@ struct CatalogSearchView: View {
             if !grid { Spacer(minLength: 0); DiaryIcon(name: "arrow-up-right", size: 18).foregroundStyle(.tint) }
         }.padding(.vertical, 9).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).foregroundStyle(.primary)
     }
-    private func chooseLibrary(_ id: String) {
+    private func chooseLibrary(_ id: String, source: Namespace.ID) {
         // Not kept as a recent search: the title shows in Recently viewed (once, not twice).
         dismissKeyboard += 1
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -536,15 +526,15 @@ struct CatalogSearchView: View {
             if store.title(id) == nil { await store.refresh() }
             guard store.title(id) != nil else { failure = "This title is no longer available. Refresh your library and try again."; return }
             if let onLibraryChoose { onLibraryChoose(id) }
-            else { router.openTitle(id, tab: router.selectedTab) }
+            else { router.openFromPoster(id, source: source) }
         }
     }
-    private func chooseCatalog(_ route: CatalogRoute) {
+    private func chooseCatalog(_ route: CatalogRoute, source: Namespace.ID) {
         // Not kept as a recent search: the title shows in Recently viewed (once, not twice).
         dismissKeyboard += 1
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         if let onCatalogChoose { onCatalogChoose(route) }
-        else { router.paths[router.selectedTab, default: NavigationPath()].append(route) }
+        else { router.openFromPoster(route, source: source) }
     }
     private func requestPage(_ number: Int) { pageTask?.cancel(); pageTask = Task { await search(number: number) } }
     private func search(number: Int, reset: Bool = false) async {
@@ -598,142 +588,194 @@ struct CatalogDetailView: View {
     @State private var showCineMind = false
     @State private var showFiles = false
     @State private var headerState = CompactHeaderState()
-    @State private var criticScores: [MDBListSyncEngine.SourceScore] = []
+    /// The sections under the first screen: built just after the page arrives (or as soon as you
+    /// scroll), so its answer landing mid-slide doesn't hold the opening animation.
+    @State private var showsRest = false
+    @State private var resolvedScores: [MDBListSyncEngine.SourceScore]?
+    private var criticScores: [MDBListSyncEngine.SourceScore] { resolvedScores ?? [] }
     /// Tags, companies, status and network from TMDB, as on a saved title's page.
     @State private var extras: TitleExtras?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { geometry in
-            ScrollView {
-                // The same page as a saved title (owner's Show page design), minus your own progress.
-                VStack(alignment: .leading, spacing: Gap.section) {
-                    if let details {
-                        let anime = details.details.suggestedCategory.hasPrefix("anime")
-                        let animated = anime || details.details.genres.contains("Animation") || extras?.genres.contains(where: { $0.id == 16 }) == true
-                        VStack(alignment: .leading, spacing: 22) {
-                            TitleHero(name: details.details.name, poster: CatalogTools.image(details.details.posterPath), backdrop: CatalogTools.image(details.details.backdropPath, size: "w780"), genres: details.details.genres, year: details.details.year, category: details.details.suggestedCategory == "anime-movie" ? "Anime movie" : details.details.suggestedCategory.capitalized, runtime: details.details.runtimeMinutes, series: route.kind == .tv, summary: details.details.overview, expanded: $showOverview, extras: extras, ratingsBelow: true, coverStrip: TitleCover.strip(width: geometry.size.width, safeTop: geometry.safeAreaInsets.top), tmdbID: route.id, onNameScrolled: { headerState.update($0) }) {
-                                RatingBoxes(scores: criticScores, tmdbFallback: details.details.communityScore)
+            ScrollViewReader { proxy in
+                catalogContent(geometry, proxy: proxy)
+            }
+        }
+    }
+
+    private func catalogContent(_ geometry: GeometryProxy, proxy: ScrollViewProxy) -> some View {
+        ScrollView {
+            // The same page as a saved title (owner's Show page design), minus your own progress.
+            VStack(alignment: .leading, spacing: Gap.section) {
+                if let details {
+                    let anime = details.details.suggestedCategory.hasPrefix("anime")
+                    let animated = anime || details.details.genres.contains("Animation") || extras?.genres.contains(where: { $0.id == 16 }) == true
+                    VStack(alignment: .leading, spacing: 22) {
+                        TitleHero(name: details.details.name, poster: CatalogTools.image(details.details.posterPath), backdrop: CatalogTools.image(details.details.backdropPath, size: "w780"), genres: details.details.genres, year: details.details.year, category: details.details.suggestedCategory == "anime-movie" ? "Anime movie" : details.details.suggestedCategory.capitalized, runtime: details.details.runtimeMinutes, series: route.kind == .tv, summary: details.details.overview, expanded: $showOverview, extras: extras, ratingsBelow: true, coverStrip: TitleCover.strip(width: geometry.size.width, safeTop: geometry.safeAreaInsets.top), tmdbID: route.id, onNameScrolled: { headerState.update($0) }, onGuide: {
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
+                                proxy.scrollTo("parental-guide", anchor: .center)
                             }
-                            // On your Jellyfin: play it here, as from a Library title's page (hidden otherwise).
-                            JellyPlayButton(route: route, titleID: details.libraryTitle?.id)
-                            if details.libraryTitle?.trashed == true, let trashed = store.phoneTrashed(route) {
-                                // In the phone's Trash (opened from Trash, say): restored here, with its rating.
-                                Button { Task { if await store.restore(trashed) { await store.waitForTitle(trashed.id); await load() } } } label: {
-                                    primaryLabel(store.busy ? "Restoring…" : "Restore", icon: "arrow.uturn.backward")
-                                }.buttonStyle(.springPress).disabled(store.busy || store.writesBlocked).accessibilityIdentifier("catalog-restore")
-                            } else if details.libraryTitle?.trashed == true {
-                                NavigationLink(value: AppDestination.trash) { primaryLabel("Restore from Trash", icon: "arrow.uturn.backward") }.buttonStyle(.springPress)
-                            } else if let saved = details.libraryTitle {
-                                Button { accepted(saved.id) } label: { primaryLabel("Open in Library", icon: "books.vertical") }.buttonStyle(.springPress)
-                            } else {
-                                HStack(spacing: 10) {
-                                    RatingCircles(mine: nil, community: communityAverage(details.details), onRate: {}, onCommunity: { showInformation = true }, showsMine: false)
-                                    Button { Task { if let id = await store.importTitle(details.details, category: details.details.suggestedCategory) { Haptics.play(.success); await store.waitForTitle(id); accepted(id) } } } label: {
-                                        primaryLabel(store.busy ? "Adding…" : "Add to Planned", icon: "plus")
-                                    }.buttonStyle(.springPress).disabled(store.busy || !store.canMutate).accessibilityIdentifier("catalog-add")
-                                }
+                        }) {
+                            RatingBoxes(scores: criticScores, tmdbFallback: details.details.communityScore,
+                                        representedSource: savedTitle == nil && details.libraryTitle?.trashed != true
+                                            ? communitySource(details.details) : nil,
+                                        loading: resolvedScores == nil && CriticScores.canLoad(store))
+                        }
+                        // On your Jellyfin: play it here, as from a Library title's page (hidden otherwise).
+                        JellyPlayButton(route: route, titleID: details.libraryTitle?.id)
+                        if details.libraryTitle?.trashed == true, let trashed = store.phoneTrashed(route) {
+                            // In the phone's Trash (opened from Trash, say): restored here, with its rating.
+                            Button { Task { if await store.restore(trashed) { await store.waitForTitle(trashed.id); await load() } } } label: {
+                                primaryLabel(store.busy ? "Restoring…" : "Restore", icon: "arrow.uturn.backward")
+                            }.buttonStyle(.springPress).disabled(store.busy || store.writesBlocked).accessibilityIdentifier("catalog-restore")
+                        } else if details.libraryTitle?.trashed == true {
+                            NavigationLink(value: AppDestination.trash) { primaryLabel("Restore from Trash", icon: "arrow.uturn.backward") }.buttonStyle(.springPress)
+                        } else if let saved = savedTitle {
+                            Button { accepted(saved.id) } label: { primaryLabel("Open in Library", icon: "books.vertical") }.buttonStyle(.springPress)
+                        } else {
+                            HStack(spacing: 10) {
+                                RatingCircles(mine: nil, community: communityAverage(details.details), onRate: {}, onCommunity: { showInformation = true }, showsMine: false)
+                                Button { Task { if let id = await store.importTitle(details.details, category: details.details.suggestedCategory) { Haptics.play(.success); await store.waitForTitle(id); accepted(id) } } } label: {
+                                    primaryLabel(store.busy ? "Adding…" : "Add to Planned", icon: "plus")
+                                }.buttonStyle(.springPress).disabled(store.busy || !store.canMutate).accessibilityIdentifier("catalog-add")
                             }
                         }
-                        if let extras, !extras.keywords.isEmpty { TitleTagsSection(keywords: extras.keywords, kind: route.kind) }
-                        if route.kind == .tv { CatalogSeasonPreview(route: route, details: details.details, imdbID: details.details.imdbId ?? extras?.imdbId, store: store) }
+                    }
+                    if let extras, !extras.keywords.isEmpty { TitleTagsSection(keywords: extras.keywords, kind: route.kind) }
+                    if route.kind == .tv { CatalogSeasonPreview(route: route, details: details.details, imdbID: details.details.imdbId ?? extras?.imdbId, store: store) }
+                    if showsRest {
                         CastAndRelated(route: route, sourceTitle: details.details.name, awardsIMDbID: details.details.imdbId ?? extras?.imdbId,
                                        characters: animated ? (details.details.year, route.kind == .movie) : nil,
                                        originalLanguage: extras?.originalLanguage,
                                        relatedAnime: anime ? (details.details.year, route.kind == .movie) : nil,
                                        seeAll: .cast(route, title: details.details.name, anime: animated, year: details.details.year, originalLanguage: extras?.originalLanguage))
-                        if let extras { CompaniesSection(route: route, title: details.details.name, extras: extras, animated: anime || details.details.genres.contains("Animation")) }
+                        if let extras { CompaniesSection(route: route, title: details.details.name, extras: extras, animated: animated) }
                         InListsSection(route: route, title: details.details.name)
                         RelatedCollectionsSection(route: route, title: details.details.name, anime: anime, genres: details.details.genres)
-                        ParentalGuideSection(extras: extras)
-                    } else if loading {
-                        // Shaped as the page that's coming (a grey block, then the cover, poster and
-                        // ratings all appeared at once).
-                        DiaryLoadingPlaceholder(label: "Loading title", layout: .titlePage(coverStrip: TitleCover.strip(width: geometry.size.width, safeTop: geometry.safeAreaInsets.top)))
+                        ParentalGuideSection(extras: extras, imdbID: details.details.imdbId).id("parental-guide")
                     }
-                    if let failure { RetryNotice(message: failure) { Task { await load() } } }
-                }.padding(.horizontal, 16).padding(.bottom, 32)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: extras == nil)
-                    .background(alignment: .top) {
-                        if let details { TitleArtworkBackdrop(path: CatalogTools.image(details.details.backdropPath, size: "w780"), name: details.details.name, topExtension: geometry.safeAreaInsets.top, softened: trailerShowing) }
-                    }
-                    .onPreferenceChange(TitleTrailerShowing.self) { showing in trailerShowing = showing }
-            }.scrollClipDisabled().diaryScreenBackground(path: details.flatMap { CatalogTools.image($0.details.backdropPath, size: "w780") }, name: details?.details.name ?? "").navigationTitle("").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
-                .toolbarBackground(.hidden, for: .navigationBar)
-                .overlay(alignment: .top) { CompactHeaderBackdrop(state: headerState, topInset: geometry.safeAreaInsets.top) }
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        if let details { CompactTitleNavigation(name: details.details.name, poster: CatalogTools.image(details.details.posterPath), state: headerState, pageWidth: geometry.size.width) }
-                    }
-                    // The same ••• button as a saved title (owner's design), replacing ⓘ.
-                    ToolbarItem(placement: .topBarTrailing) {
-                        let saved = savedTitle
-                        Menu {
-                            Button("Sentiments", systemImage: "info.circle") { showInformation = true }.accessibilityIdentifier("catalog-information")
-                            Button("Ask CineMind", systemImage: "sparkle") { showCineMind = true }.disabled(details == nil).accessibilityIdentifier("catalog-cinemind")
-                            // Sentiments, File location and Share only read; the library edits need write access.
-                            let canEdit = store.canMutate && !store.busy && details?.libraryTitle?.trashed != true
-                            Button("Favourite", systemImage: saved?.favorite == true ? "heart.fill" : "heart") {
-                                Task { await libraryAction(["favorite": saved?.favorite != true]) }
-                            }.disabled(!canEdit).accessibilityIdentifier("catalog-favorite")
-                            Button(saved?.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: "text.badge.plus") {
-                                Task { await libraryAction(["queued": saved?.queued != true]) }
-                            }.disabled(!canEdit).accessibilityIdentifier("catalog-queue")
-                            Button("Add to list", systemImage: "text.badge.plus") { showAddToList = true }.accessibilityIdentifier("catalog-add-to-list")
-                            Button("File location", systemImage: "folder") { showFiles = true }.accessibilityIdentifier("catalog-files")
-                            TitleShareItem(name: details?.details.name ?? "Title", kind: route.kind, id: route.id)
-                        } label: { TitleMoreButtonLabel() }
-                            .disabled(details == nil)
-                            .accessibilityLabel("More options for " + (details?.details.name ?? "this title")).accessibilityIdentifier("catalog-more")
-                    }
+                } else if loading {
+                    // Shaped as the page that's coming (a grey block, then the cover, poster and
+                    // ratings all appeared at once).
+                    DiaryLoadingPlaceholder(label: "Loading title", layout: .titlePage(coverStrip: TitleCover.strip(width: geometry.size.width, safeTop: geometry.safeAreaInsets.top)))
                 }
-                // Native: the whole page, header and toolbar included, is the dark artwork page (sheets aren't).
-                .nativeArtworkPage()
-                .sheet(isPresented: $showFiles) {
-                    NavigationStack {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if JellyfinShelf.shared.entries.contains(where: { $0.tmdb == route.id && $0.movie == (route.kind == .movie) }) {
-                                JellyfinPresenceRow(tmdb: route.id, movie: route.kind == .movie)
-                            } else {
-                                Text("Not in your Jellyfin library.").font(.app(size: 15)).foregroundStyle(HomeStyle.secondary)
-                                    .task { await JellyfinShelf.shared.refreshQuietly(store: store) }
-                            }
-                            Spacer(minLength: 0)
-                        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
-                            .navigationTitle("File location").navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showFiles = false } } }
-                    }.presentationDetents([.medium]).presentationDragIndicator(.visible)
+                if let failure { RetryNotice(message: failure) { Task { await load() } } }
+            }.padding(.horizontal, 16).padding(.bottom, 32)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: extras == nil)
+                .background(alignment: .top) {
+                    if let details { TitleArtworkBackdrop(path: CatalogTools.image(details.details.backdropPath, size: "w780"), name: details.details.name, topExtension: geometry.safeAreaInsets.top, softened: trailerShowing) }
                 }
-                .cineMind(isPresented: $showCineMind, title: savedTitle ?? details.map { TraktDiary.catalogTitle($0.details) })
-                .sheet(isPresented: $showAddToList) {
-                    if let details { AddToListSheet(item: CatalogItem(id: route.id, mediaType: route.kind, name: details.details.name, year: details.details.year, posterPath: details.details.posterPath)) }
+                .onPreferenceChange(TitleTrailerShowing.self) { showing in trailerShowing = showing }
+        }.scrollClipDisabled().diaryScreenBackground(path: details.flatMap { CatalogTools.image($0.details.backdropPath, size: "w780") }, name: details?.details.name ?? "").navigationTitle("").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) { CompactHeaderBackdrop(state: headerState, topInset: geometry.safeAreaInsets.top) }
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    if let details { CompactTitleNavigation(name: details.details.name, poster: CatalogTools.image(details.details.posterPath), state: headerState, pageWidth: geometry.size.width) }
                 }
-                .sheet(isPresented: $showInformation) {
-                    CommunityInformationSheet(name: details?.details.name ?? "Title", artwork: details.flatMap { CatalogTools.image($0.details.backdropPath, size: "w780") ?? CatalogTools.image($0.details.posterPath) }, identity: CommunityIdentity(kind: route.kind, id: route.id))
+                // The same ••• button as a saved title (owner's design), replacing ⓘ.
+                ToolbarItem(placement: .topBarTrailing) {
+                    let saved = savedTitle
+                    Menu {
+                        Button("Community", systemImage: "info.circle") { showInformation = true }.accessibilityIdentifier("catalog-information")
+                        Button("Ask CineMind", systemImage: "sparkle") { showCineMind = true }.disabled(details == nil).accessibilityIdentifier("catalog-cinemind")
+                        // Community, File locations and Share only read; the library edits need write access.
+                        let canEdit = store.canMutate && !store.busy && !applyingEdit && details?.libraryTitle?.trashed != true
+                        Button("Favourite", systemImage: saved?.favorite == true ? "heart.fill" : "heart") {
+                            if saved == nil && importedID == nil { plannedAction = .favourite }
+                            else { Task { await libraryAction(["favorite": saved?.favorite != true]) } }
+                        }.disabled(!canEdit).accessibilityIdentifier("catalog-favorite")
+                        Button(saved?.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: saved?.queued == true ? "text.badge.minus" : "play.rectangle") {
+                            if saved == nil && importedID == nil { plannedAction = .queue }
+                            else { Task { await libraryAction(["queued": saved?.queued != true]) } }
+                        }.disabled(!canEdit).accessibilityIdentifier("catalog-queue")
+                        Button("Add to list", systemImage: "text.badge.plus") { showAddToList = true }.accessibilityIdentifier("catalog-add-to-list")
+                        Button("File locations", systemImage: "folder") { showFiles = true }.accessibilityIdentifier("catalog-files")
+                        TitleShareItem(name: details?.details.name ?? "Title", kind: route.kind, id: route.id)
+                    } label: { TitleMoreButtonLabel() }
+                        .disabled(details == nil)
+                        .accessibilityLabel("More options for " + (details?.details.name ?? "this title")).accessibilityIdentifier("catalog-more")
                 }
-                .task(id: route) { await load() }
-                .task(id: route) { extras = try? await TitleExtrasCache.load(store: store, route: route) }
-                .task(id: route) {
-                    // MDBList's ratings, when it's connected; otherwise TMDB's score stands alone.
-                    criticScores = await CriticScores.load(store: store, tmdbId: route.id, isSeries: route.kind == .tv)
+            }
+            // Native: the whole page, header and toolbar included, is the dark artwork page (sheets aren't).
+            .nativeArtworkPage()
+            .alert("Add to Planned?", isPresented: Binding(get: { plannedAction != nil }, set: { if !$0 { plannedAction = nil } }), presenting: plannedAction) { action in
+                Button(action.label) { Task { await libraryAction([action.key: true]) } }
+                Button("Cancel", role: .cancel) {}
+            }
+            .sheet(isPresented: $showFiles) {
+                TitleFileSheet(presented: $showFiles) {
+                    JellyfinLocationStatus(tmdb: route.id, movie: route.kind == .movie)
                 }
-        }
+            }
+            .cineMind(isPresented: $showCineMind, title: savedTitle ?? details.map { TraktDiary.catalogTitle($0.details) })
+            .sheet(isPresented: $showAddToList) {
+                if let details { AddToListSheet(item: CatalogItem(id: route.id, mediaType: route.kind, name: details.details.name, year: details.details.year, posterPath: details.details.posterPath)) }
+            }
+            .sheet(isPresented: $showInformation) {
+                CommunityInformationSheet(name: details?.details.name ?? "Title", artwork: details.flatMap { CatalogTools.image($0.details.backdropPath, size: "w780") ?? CatalogTools.image($0.details.posterPath) }, identity: CommunityIdentity(kind: route.kind, id: route.id))
+            }
+            .onScrollPhaseChange { _, phase in if phase != .idle, details != nil, !showsRest { showsRest = true } }
+            .task(id: details == nil) {
+                guard details != nil, !showsRest else { return }
+                try? await Task.sleep(for: .milliseconds(420))
+                if !Task.isCancelled { showsRest = true }
+            }
+            .task(id: route) { await load() }
+            .task(id: route) { extras = try? await TitleExtrasCache.load(store: store, route: route) }
+            .task(id: route) {
+                // MDBList's ratings, when it's connected; otherwise TMDB's score stands alone.
+                resolvedScores = nil
+                let scores = await CriticScores.load(store: store, tmdbId: route.id, isSeries: route.kind == .tv)
+                guard !Task.isCancelled else { return }
+                resolvedScores = scores
+            }
     }
     private func accepted(_ id: String) { if let onImported { onImported(id) } else { router.replaceTitle(id, tab: router.selectedTab) } }
     /// This title in your library, when it's there.
-    private var savedTitle: MediaTitle? { details?.libraryTitle.flatMap { saved in store.workspace.titles.first { $0.id == saved.id } } }
+    @State private var importedID: String?
+    private enum PlannedAction: String, Identifiable {
+        case favourite, queue
+        var id: String { rawValue }
+        var key: String { self == .favourite ? "favorite" : "queued" }
+        var label: String { self == .favourite ? "Add & favourite" : "Add & queue" }
+    }
+    @State private var plannedAction: PlannedAction?
+    @State private var applyingEdit = false
+    private var savedTitle: MediaTitle? { (importedID ?? details?.libraryTitle?.id).flatMap { store.title($0) } }
     /// Favourite and Queue belong to library titles: a title not there yet is added (as Planned)
     /// first, then changed, and its saved page opens.
     private func libraryAction(_ values: [String: Any]) async {
-        guard let details else { return }
-        if let saved = savedTitle { await store.patch(saved, values: values); return }
-        guard let id = await store.importTitle(details.details, category: details.details.suggestedCategory) else { return }
-        Haptics.play(.success)
+        guard let details, !applyingEdit else { return }
+        applyingEdit = true
+        defer { applyingEdit = false }
+        if importedID == nil, let saved = savedTitle {
+            if await store.patch(saved, values: values) { Haptics.play(.success) }
+            return
+        }
+        if importedID == nil {
+            importedID = await store.importTitle(details.details, category: details.details.suggestedCategory)
+        }
+        guard let id = importedID else { return }
         await store.waitForTitle(id)
-        guard let title = store.title(id) else { return }
-        await store.patch(title, values: values)
+        guard let title = store.title(id) else {
+            store.error = "Title added. Wait for your library to refresh, then retry the edit."
+            return
+        }
+        guard await store.patch(title, values: values) else {
+            if store.error == nil { store.error = "Title added, but the edit couldn’t be saved. Try again." }
+            return
+        }
+        Haptics.play(.success)
         accepted(id)
     }
     /// Trakt's average when MDBList has it, otherwise TMDB's (as on a saved title's page).
+    private func communitySource(_ details: CatalogDetails) -> String? {
+        guard communityAverage(details) != nil else { return nil }
+        let trakt = criticScores.first { RatingsStrip<EmptyView>.canonical($0.source) == "trakt" }
+        return (trakt?.value ?? trakt?.score ?? 0) > 0 ? "trakt" : "tmdb"
+    }
     private func communityAverage(_ details: CatalogDetails) -> Double? {
         if let trakt = criticScores.first(where: { RatingsStrip<EmptyView>.canonical($0.source) == "trakt" }), let value = trakt.value ?? trakt.score, value > 0 {
             return value > 10 ? value / 10 : value
@@ -768,6 +810,7 @@ struct CatalogDetailView: View {
 }
 
 private struct CatalogSeasonPreview: View {
+    @Environment(DiaryStore.self) private var diary
     let route: CatalogRoute
     let imdbID: String?
     let details: CatalogDetails
@@ -787,13 +830,15 @@ private struct CatalogSeasonPreview: View {
         _selected = State(initialValue: details.seasons?.first(where: { $0.number > 0 })?.number ?? details.seasons?.first?.number ?? 1)
         _controller = State(initialValue: CatalogEpisodeController { season, reveal in try await store.catalogEpisodes(route, season: season, reveal: reveal) })
     }
-    @State private var unwatchedOnly = false
-    private func aired(_ episode: CatalogEpisode) -> Bool { episode.airedOn.map { SeasonAdjustment.validDay($0) && $0 <= DiaryDate.day() } == true }
+    @State private var airedOnly = false
+    private func aired(_ episode: CatalogEpisode) -> Bool { episode.airedOn.map { SeasonAdjustment.validDay($0) && $0 <= EpisodeToday.day(diary.now) } == true }
     /// As on the title page: three rows (a sideways row of nine cards in grid), all of them on "Show all".
     private var shown: [CatalogEpisode] {
-        let pool = unwatchedOnly ? controller.items.filter(aired) : controller.items
+        let pool = airedOnly ? items.filter(aired) : items
         return Array(pool.prefix(episodesGrid ? 9 : 3))
     }
+    private var items: [CatalogEpisode] { controller.items(for: selected) }
+    private func retry() { Task { await controller.retry(selected) } }
     private func hidden(_ episode: CatalogEpisode) -> Bool { hideSpoilers && !revealed.contains(episode.number) }
     private func state(_ episode: CatalogEpisode) -> EpisodeRowState { aired(episode) ? .notWatched : .notAired }
     private func artwork(_ episode: CatalogEpisode) -> String? { CatalogTools.image(episode.stillPath) ?? CatalogTools.image(details.backdropPath, size: "w780") }
@@ -803,14 +848,13 @@ private struct CatalogSeasonPreview: View {
             // Seasons, as on a diary show's page; a tile picks the season shown below.
             SeasonCardsSection(preview: details, selected: $selected)
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 10) {
-                    Text("Episodes").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
-                    if !controller.items.isEmpty {
-                        Text(controller.items.count.formatted()).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.soft)
-                            .padding(.horizontal, 10).frame(height: 28).pillSurface(border: nil)
-                            .overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
-                    }
+                // The title page's arrangement: the heading and count, the season and layout, then the filters.
+                HStack(spacing: 10) {
+                    Text("Episodes").shelfHeading()
+                    if !items.isEmpty { CountPill(count: items.count) }
                     Spacer(minLength: 0)
+                }
+                HStack {
                     Menu {
                         Picker("Season", selection: $selected) {
                             ForEach(details.seasons ?? [], id: \.number) { season in Text(season.number == 0 ? "Specials" : "Season \(season.number)").tag(season.number) }
@@ -822,17 +866,26 @@ private struct CatalogSeasonPreview: View {
                         }.padding(.horizontal, 18).frame(height: 44)
                             .pillSurface(border: HomeStyle.dateChipBorder)
                     }.disabled((details.seasons ?? []).count < 2).accessibilityLabel("Season").accessibilityValue(selected == 0 ? "Specials" : "Season \(selected)").accessibilityIdentifier("catalog-season")
-                }
-                HStack(spacing: 8) {
-                    filter("All episodes", on: !unwatchedOnly) { unwatchedOnly = false }
-                    filter("Unwatched", on: unwatchedOnly) { unwatchedOnly = true }
                     Spacer(minLength: 0)
                     layoutSwitch
                 }
-                if controller.loading && controller.items.isEmpty { DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 6)) }
-                if let error = controller.error { RetryNotice(message: error) { Task { await controller.load(selected, reveal: !hideSpoilers || controller.revealed, force: true) } } }
-                if controller.items.isEmpty && !controller.loading && controller.error == nil { Text("No episode metadata yet").font(.subheadline).foregroundStyle(HomeStyle.secondary) }
-                if episodesGrid {
+                if !items.isEmpty {
+                    let airedCount = items.filter(aired).count
+                    NativeSegmentedControl(segments: [
+                        NativeSegment(value: false, title: "All \(items.count)", id: "catalog-filter-all"),
+                        NativeSegment(value: true, title: "Aired \(airedCount)", id: "catalog-filter-aired", dimmed: airedCount == 0)
+                    ], selection: $airedOnly)
+                }
+                if let error = controller.error(for: selected) { RetryNotice(message: error, retry: retry) }
+                switch controller.phase(for: selected) {
+                case .loading: DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 3))
+                case .empty: EpisodeListNote("No episodes yet")
+                case .loaded: if shown.isEmpty { EpisodeListNote("None aired yet") }
+                case .failed: EmptyView()
+                }
+                if shown.isEmpty {
+                    EmptyView()
+                } else if episodesGrid {
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(shown) { episode in
@@ -843,6 +896,9 @@ private struct CatalogSeasonPreview: View {
                             }
                         }
                     }.scrollIndicators(.hidden).scrollClipDisabled()
+                        // A new season or filter starts at its first card, not the old row's offset.
+                        .id("\(selected)-\(airedOnly)")
+                        .transition(.identity)
                 } else {
                     VStack(spacing: 9) {
                         ForEach(shown) { episode in
@@ -851,12 +907,12 @@ private struct CatalogSeasonPreview: View {
                                            onOpen: { open(episode) }, onToggle: {}, showsTick: false)
                                 .accessibilityIdentifier("catalog-episode-\(episode.number)")
                         }
-                    }
+                    }.transition(.identity)
                 }
-                if !controller.items.isEmpty {
+                if !items.isEmpty {
                     // As on the title page: the season's own Episodes page.
-                    Button { router.paths[router.selectedTab, default: NavigationPath()].append(ShowPageRoute.catalogEpisodes(route, season: selected)) } label: {
-                        HStack(spacing: 6) { Text("Show all \(controller.items.count) episodes"); DiaryIcon(name: "chevron-right", size: 14) }
+                    Button { router.push(ShowPageRoute.catalogEpisodes(route, season: selected), tab: router.selectedTab) } label: {
+                        HStack(spacing: 6) { Text("Show all \(items.count) episodes"); DiaryIcon(name: "chevron-right", size: 14) }
                             .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
                             .frame(maxWidth: .infinity).frame(height: 48)
                             .pillSurface(border: HomeStyle.shortcutBorder)
@@ -866,7 +922,7 @@ private struct CatalogSeasonPreview: View {
             if route.kind == .tv {
                 SeriesRatingCard(show: route.id, imdbID: imdbID).id(route.id)
             }
-        }.task(id: selected) { await controller.load(selected, reveal: !hideSpoilers) }
+        }.task(id: selected) { await controller.load(selected, reveal: !hideSpoilers || !revealed.isEmpty) }
             .onChange(of: selected) { _, _ in showAll = false; revealed = []; selectedEpisode = nil }
             .sheet(isPresented: Binding(get: { selectedEpisode != nil }, set: { if !$0 { selectedEpisode = nil } })) {
                 // The title page's episode sheet; the last episode stays while it slides away.
@@ -882,47 +938,36 @@ private struct CatalogSeasonPreview: View {
             Task { await controller.load(selected, reveal: true) }
         } else { selectedEpisode = episode.number }
     }
-    private func filter(_ name: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(name).font(.app(size: 14, weight: .semibold)).foregroundStyle(on ? ThemeStore.current.accentInk : HomeStyle.soft)
-                .padding(.horizontal, 20).frame(height: 44)
-                .pillSurface(chosen: on ? ThemeStore.accent : nil)
-        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-    }
     private var layoutSwitch: some View {
-        Button { episodesGrid.toggle() } label: {
-            HStack(spacing: 0) {
-                DiaryIcon(name: "layout-grid", size: 17).foregroundStyle(episodesGrid ? HomeStyle.chipText : HomeStyle.secondary)
-                    .frame(width: 40, height: 36).background(episodesGrid ? HomeStyle.chip : .clear, in: Capsule())
-                DiaryIcon(name: "list", size: 17).foregroundStyle(episodesGrid ? HomeStyle.secondary : HomeStyle.chipText)
-                    .frame(width: 40, height: 36).background(episodesGrid ? .clear : HomeStyle.chip, in: Capsule())
-            }.padding(3).pillSurface(border: nil)
-                .overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline)).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("Show episodes as " + (episodesGrid ? "list" : "grid")).accessibilityIdentifier("catalog-episodes-layout")
+        StudioLayoutSwitch(grid: $episodesGrid, identifier: "catalog-episodes-layout", shelfIcon: true)
     }
 
     // MARK: The title page's episode sheet
 
     private var sheetTitle: MediaTitle? { PreviewDiaryModels.title(route, details: details) }
-    private var sheetEpisodes: [Episode] { PreviewDiaryModels.episodes(controller.items, route: route, season: selected, artwork: artwork) }
+    private var sheetEpisodes: [Episode] { PreviewDiaryModels.episodes(items, route: route, season: selected, artwork: artwork) }
     @ViewBuilder private func episodeSheet(_ number: Int) -> some View {
-        if let title = sheetTitle, let source = controller.items.first(where: { $0.number == number }),
+        if let title = sheetTitle, let source = items.first(where: { $0.number == number }),
            let episode = sheetEpisodes.first(where: { $0.number == number }) {
             EpisodeInfoSheet(title: title, season: selected, episodes: sheetEpisodes, episode: episode,
                              page: { item in
-                                 let source = controller.items.first { $0.number == item.number } ?? source
-                                 return .init(name: source.name.isEmpty ? "Episode \(item.number)" : source.name, summary: source.overview,
-                                              artwork: artwork(source), hidden: false, tmdbScore: source.communityScore,
-                                              traktScore: TraktTitleReads.cachedRatings(show: route.id, season: selected)[item.number], watched: false)
+                                 let source = items.first { $0.number == item.number } ?? source
+                                 return .init(name: source.name.isEmpty ? "Episode \(item.number)" : source.name,
+                                              summary: source.overview.isEmpty ? EpisodeInfoSheet.noSummary : source.overview,
+                                              artwork: artwork(source), hidden: false, runtime: source.runtimeMinutes, tmdbScore: source.communityScore,
+                                              traktScore: TraktTitleReads.cachedRatings(show: route.id, season: selected)[item.number], watched: false,
+                                              loading: !controller.revealed && controller.loading,
+                                              error: controller.revealed ? nil : controller.error, retry: retry)
                              },
                              onToggleWatched: { _ in }, onNeighbour: { showNeighbour(of: number, forward: $0) },
                              onNote: {}, onClose: { selectedEpisode = nil }, inDiary: false)
                 .presentationDetents([.large]).presentationDragIndicator(.visible)
+        } else {
+            EpisodeSheetStatus(phase: controller.phase(for: selected), retry: retry) { selectedEpisode = nil }
         }
     }
     /// The next or previous episode in the open sheet (a deliberate choice, so a hidden one is revealed).
     private func showNeighbour(of number: Int, forward: Bool) {
-        let items = controller.items
         guard let index = items.firstIndex(where: { $0.number == number }), items.indices.contains(index + (forward ? 1 : -1)) else { return }
         let next = items[index + (forward ? 1 : -1)]
         revealed.insert(next.number)
@@ -984,13 +1029,13 @@ struct CastAndRelated: View {
     var body: some View {
         // Sections the app's one gap apart, 22 pt headings, 111 pt tiles 12 pt apart.
         VStack(alignment: .leading, spacing: Gap.section) {
-            if let characters, let sourceTitle { AnimeCharactersRow(title: sourceTitle, year: characters.year, movie: characters.movie, tmdbID: route.id, originalLanguage: originalLanguage, seeAll: seeAll) }
+            if let characters, let sourceTitle { AnimeCharactersRow(title: sourceTitle, year: characters.year, movie: characters.movie, tmdbID: route.id, originalLanguage: originalLanguage, seeAll: seeAll.map { _ in .cast(route, title: sourceTitle, anime: true, year: characters.year, originalLanguage: originalLanguage, voices: true) }) }
             if !cast.isEmpty {
               VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Cast").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
                     Spacer(minLength: 8)
-                    if let seeAll { SeeAllLink(value: seeAll, identifier: "title-cast-all") }
+                    if let seeAll { SeeAllLink(value: seeAll, destination: "cast", identifier: "title-cast-all") }
                 }.frame(minHeight: 44)
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
@@ -1000,9 +1045,12 @@ struct CastAndRelated: View {
                                     Artwork(path: CatalogTools.image(person.profilePath, size: "w185"), title: person.name).frame(width: 111, height: 148).clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                                         // Press and hold to peek at the photo; a tap still opens the person.
                                         .fullScreenArtwork(CatalogTools.image(person.profilePath, size: "w185"), title: person.name) {
-                                            router.paths[router.selectedTab, default: NavigationPath()].append(PersonRoute(id: person.id, sourceTitle: sourceTitle, sourceRole: person.character))
+                                            router.push(PersonRoute(id: person.id, sourceTitle: sourceTitle, sourceRole: person.character), tab: router.selectedTab)
                                         }
-                                    Text(person.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).padding(.top, 11)
+                                    Text(person.name.replacingOccurrences(of: "-", with: "\u{2011}"))
+                                        .font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                                        .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.85)
+                                        .accessibilityLabel(person.name).padding(.top, 11)
                                     Text(person.character).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2).padding(.top, 3)
                                 }.frame(width: 111, alignment: .leading).multilineTextAlignment(.leading)
                             }.buttonStyle(.plain).accessibilityIdentifier("cast-person-" + String(person.id))
@@ -1027,7 +1075,7 @@ struct CastAndRelated: View {
                     HStack {
                         Text("More like this").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
                         Spacer(minLength: 8)
-                        SeeAllLink(value: ShowPageRoute.related(route, title: sourceTitle ?? ""), identifier: "title-related-all")
+                        SeeAllLink(value: ShowPageRoute.related(route, title: sourceTitle ?? ""), destination: "similar titles", identifier: "title-related-all")
                     }.frame(minHeight: 44)
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 12) {
@@ -1075,11 +1123,10 @@ struct CastAndRelated: View {
     private func relatedPoster(_ item: CatalogItem) -> some View {
         let score = PosterScores.score(for: item, store: store)
         return VStack(alignment: .leading, spacing: 0) {
-            Artwork(path: item.artwork, title: item.name, initialsOnly: false).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
-                .overlay(alignment: Studio.badgeCorner(.bottomLeading)) { if let score { PosterScoreBadge(score: score) } }
+            Artwork(path: item.artwork, title: item.name, initialsOnly: false, posterScore: score).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
                 .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                 .wantsPosterScore(item, known: score, store: store)
-            Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 10)
+            Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, 10)
             Text(item.year.map(String.init) ?? "").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).padding(.top, 3)
         }.frame(width: posterSize.shelf, alignment: .leading).accessibilityElement(children: .combine)
     }
@@ -1096,5 +1143,5 @@ struct CastAndRelated: View {
 struct RetryNotice: View {
     let message: String
     let retry: () -> Void
-    var body: some View { VStack(alignment: .leading, spacing: 10) { Text(message).font(.subheadline).foregroundStyle(.secondary); Button("Retry", action: retry).buttonStyle(.glass) }.frame(maxWidth: .infinity, alignment: .leading).diaryPanel() }
+    var body: some View { VStack(alignment: .leading, spacing: 10) { Text(message).font(.app(size: 15)).foregroundStyle(.secondary); Button("Retry", action: retry).buttonStyle(.glass) }.frame(maxWidth: .infinity, alignment: .leading).diaryPanel() }
 }

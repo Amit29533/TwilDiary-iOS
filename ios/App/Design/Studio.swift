@@ -9,7 +9,7 @@ import TwilDiaryCore
 /// (Studio was a theme for one build; `DesignLabMigration` moves anyone on it to Native with every choice on.)
 enum StudioChange: String, CaseIterable, Identifiable {
     // Home
-    case homeHeader, heroTrack, groupedRecent
+    case homeHeaderLeft, heroTrack, groupedRecent
     // Glance
     case lastWatchedTrack, glanceRows
     // Title page
@@ -34,7 +34,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
 
     var area: Area {
         switch self {
-        case .homeHeader, .heroTrack, .groupedRecent: .home
+        case .homeHeaderLeft, .heroTrack, .groupedRecent: .home
         case .lastWatchedTrack, .glanceRows: .glance
         case .parentalSeverity: .title
         case .personHero, .personName: .people
@@ -44,7 +44,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
     /// The heading it sits under on its area's page.
     var section: String {
         switch self {
-        case .homeHeader, .heroTrack: "Hero"
+        case .homeHeaderLeft, .heroTrack: "Hero"
         case .groupedRecent: "Lists"
         case .lastWatchedTrack: "Last watched"
         case .glanceRows: "The list"
@@ -55,7 +55,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .homeHeader: "Logo"
+        case .homeHeaderLeft: "Star position"
         case .heroTrack: "Progress"
         case .groupedRecent: "Recently watched"
         case .lastWatchedTrack: "Progress"
@@ -69,7 +69,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
     /// The two choices: as it was (off) and the redraw (on).
     var choices: (off: String, on: String) {
         switch self {
-        case .homeHeader: ("Left", "Right")
+        case .homeHeaderLeft: ("Right", "Left")
         case .heroTrack, .lastWatchedTrack: ("Bar", "Episode capsules")
         case .groupedRecent: ("Separate cards", "One grouped card")
         case .glanceRows: ("Cards", "Compact")
@@ -82,10 +82,10 @@ enum StudioChange: String, CaseIterable, Identifiable {
     /// One line under the choice, where the two words need explaining.
     var note: String? {
         switch self {
-        case .glanceRows: "Compact: one card, smaller posters, the bar under the details."
-        case .parentalSeverity: "By severity: amber for Moderate, red for Severe, the same in every row."
-        case .personHero: "Own photo: blurred behind the name, so no other actor shows there."
-        case .personName: "Two-tone shows the second name in the accent colour."
+        case .glanceRows: "Compact uses smaller posters and a lower progress bar."
+        case .parentalSeverity: "Moderate is amber. Severe is red."
+        case .personHero: "Blur the person’s photo behind their name."
+        case .personName: "Use the accent colour for the second name."
         default: nil
         }
     }
@@ -134,6 +134,8 @@ enum DesignLabMigration {
         var off = Set(defaults.stringArray(forKey: "studio.lab.off") ?? [])
         // The name's colour was part of "personFacts" then; it's its own choice now.
         if off.contains("personFacts") { off.insert("personName") }
+        // The old homeHeader flag opted into the now-default trailing star.
+        if !off.contains("homeHeader") { off.insert("homeHeaderLeft") }
         defaults.set(StudioChange.allCases.map(\.rawValue).filter { !off.contains($0) }, forKey: DesignLabKeys.on)
         defaults.set((off.contains("badgeTopLeft") ? DesignBadge.original : .topLeft).rawValue, forKey: DesignLabKeys.badge)
         defaults.set((off.contains("recommendedMatch") ? DesignMatch.onPoster : .inCaption).rawValue, forKey: DesignLabKeys.match)
@@ -144,10 +146,10 @@ enum DesignLabMigration {
 /// Design Lab's choices. Nothing is on until the owner picks Studio or a piece (Original).
 @MainActor @Observable final class StudioLab {
     static let shared = StudioLab()
-    private(set) var on: Set<String>
-    private(set) var badge: DesignBadge
-    private(set) var corners: DesignCorners
-    private(set) var match: DesignMatch
+    private(set) var on: Set<String> = []
+    private(set) var badge: DesignBadge = .original
+    private(set) var corners: DesignCorners = .standard
+    private(set) var match: DesignMatch = .onPoster
 
     /// Original (every choice as it was) or Custom (your own mix). Owner's request: no Studio preset.
     enum Preset: String, CaseIterable, Identifiable {
@@ -158,8 +160,12 @@ enum DesignLabMigration {
 
     private init() {
         DesignLabMigration.run()
+        reload()
+    }
+
+    func reload() {
         let defaults = UserDefaults.standard
-        on = Set(defaults.stringArray(forKey: DesignLabKeys.on) ?? [])
+        on = Set(defaults.stringArray(forKey: DesignLabKeys.on) ?? []).subtracting(["homeHeader"])
         badge = DesignBadge(rawValue: defaults.string(forKey: DesignLabKeys.badge) ?? "") ?? .original
         corners = DesignCorners(rawValue: defaults.string(forKey: DesignLabKeys.corners) ?? "") ?? .standard
         match = DesignMatch(rawValue: defaults.string(forKey: DesignLabKeys.match) ?? "") ?? .onPoster
@@ -200,7 +206,7 @@ enum DesignLabMigration {
             on = []; badge = .original; corners = .standard; match = .onPoster
         case .custom:
             guard self.preset == .original, let saved = defaults.stringArray(forKey: DesignLabKeys.savedOn) else { return }
-            on = Set(saved)
+            on = Set(saved).subtracting(["homeHeader"])
             badge = DesignBadge(rawValue: defaults.string(forKey: DesignLabKeys.savedBadge) ?? "") ?? .original
             corners = DesignCorners(rawValue: defaults.string(forKey: DesignLabKeys.savedCorners) ?? "") ?? .standard
             match = DesignMatch(rawValue: defaults.string(forKey: DesignLabKeys.savedMatch) ?? "") ?? .onPoster
@@ -217,6 +223,8 @@ enum Studio {
     @MainActor static func on(_ change: StudioChange) -> Bool { StudioLab.shared.isOn(change) }
     /// The theme's accent, for tinted buttons and progress (blue in Native, violet in Twilight…).
     @MainActor static var accent: Color { TilePrefs.shared.theme.accent }
+    @MainActor static var actionFill: Color { ThemeStore.current.native ? ThemePalette.nativeFill : accent }
+    @MainActor static var actionText: Color { ThemeStore.current.native ? ThemePalette.nativeText : accent }
     /// The rating-badge corner a poster uses: the caller's own unless Design Lab moves them all.
     @MainActor static func badgeCorner(_ usual: Alignment) -> Alignment {
         switch StudioLab.shared.badge {
@@ -252,7 +260,7 @@ struct StudioTintedButtonStyle: ButtonStyle {
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         var body: some View {
             let accent = Studio.accent
-            configuration.label.foregroundStyle(accent)
+            configuration.label.foregroundStyle(Studio.actionText)
                 .background(accent.opacity(0.18), in: Capsule())
                 .contentShape(Capsule())
                 .opacity(enabled ? 1 : 0.45)
@@ -266,29 +274,51 @@ struct StudioTintedButtonStyle: ButtonStyle {
 /// accent), with the light thumb sliding across.
 struct StudioLayoutSwitch: View {
     @Binding var grid: Bool
-    /// The grid side's identifier; the list side adds "-list".
     var identifier = "layout"
-    @Namespace private var thumb
+    var gridTitle = "Grid"
+    var labelPrefix = "Show as "
+    var shelfIcon = false
+    var shelves: Binding<Bool>? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    private var current: String { shelves?.wrappedValue == true ? "Shelves" : grid ? gridTitle : "List" }
+
     var body: some View {
-        HStack(spacing: 2) {
-            side(false, symbol: "list.bullet", label: "Show as list")
-            side(true, symbol: "square.grid.2x2", label: "Show as grid")
-        }.padding(3).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-            // A light tap as the thumb moves (the round toggle it replaced had one).
-            .haptic(.selection, trigger: grid)
+        HStack(spacing: 0) {
+            side("List", symbol: "list.bullet", suffix: "-list")
+            side(gridTitle, symbol: gridTitle == "Cards" || shelfIcon ? "rectangle.split.3x1" : "square.grid.2x2", suffix: "")
+            if shelves != nil { side("Shelves", symbol: "rectangle.grid.1x2", suffix: "-shelves") }
+        }
+        .background(alignment: .leading) {
+            let index: CGFloat = current == "Shelves" ? 2 : grid ? 1 : 0
+            Capsule().fill(Studio.accent).padding(3).frame(width: 44, height: 44)
+                .offset(x: index * (direction == .rightToLeft ? -44 : 44))
+                .animation(reduceMotion || shelfIcon ? nil : .easeOut(duration: 0.22), value: index)
+                .allowsHitTesting(false)
+        }
+        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        .haptic(.selection, trigger: current)
     }
-    private func side(_ value: Bool, symbol: String, label: String) -> some View {
-        Button { withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { grid = value } } label: {
+
+    private func side(_ name: String, symbol: String, suffix: String) -> some View {
+        let on = current == name
+        return Button {
+            var transaction = Transaction(animation: reduceMotion || shelfIcon ? nil : .easeOut(duration: 0.22))
+            transaction.disablesAnimations = reduceMotion || shelfIcon
+            withTransaction(transaction) {
+                shelves?.wrappedValue = name == "Shelves"
+                grid = name == gridTitle
+            }
+        } label: {
             Image(systemName: symbol).font(.app(size: 15, weight: .semibold))
-                .foregroundStyle(grid == value ? Color(uiColor: .label) : Color(uiColor: .secondaryLabel))
-                .frame(width: 42, height: 34)
-                .background { if grid == value { Capsule().fill(Color(uiColor: .systemGray4)).matchedGeometryEffect(id: "thumb", in: thumb) } }
-                .contentShape(Capsule())
-        }.buttonStyle(.plain).accessibilityLabel(label).accessibilityAddTraits(grid == value ? .isSelected : [])
-            .accessibilityValue(grid ? "Grid" : "List")
-            .accessibilityIdentifier(value ? identifier : identifier + "-list")
+                .foregroundStyle(on ? ThemeStore.current.accentInk : HomeStyle.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(shelves == nil ? labelPrefix + name.lowercased() : name == "Shelves" ? "Genre sections" : name + " layout")
+        .accessibilityAddTraits(on ? .isSelected : []).accessibilityValue(current)
+        .accessibilityIdentifier(identifier + suffix)
     }
+
 }
 
 /// The episode track: capsules for the season, the watched ones filled and the next one outlined.
@@ -383,14 +413,14 @@ struct DesignLabView: View {
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 20) {
-                SettingsIntro(eyebrow: "Design Lab", text: "Choose how each part of the app looks. Works with every theme.")
+                SettingsIntro(eyebrow: "Design Lab", text: "Customise any theme.")
                 VStack(alignment: .leading, spacing: 8) {
                     DesignLabHeading(text: "Starting point")
                     NativeSegmentedControl(segments: StudioLab.Preset.allCases.map { NativeSegment(value: $0, title: $0.title, id: "design-lab-preset-" + $0.rawValue) },
                                            selection: Binding(get: { lab.preset }, set: { lab.apply($0) }))
-                    SettingsFootnote(text: lab.preset == .custom ? "Your own mix. Original shows the app as it was; Custom brings your mix back."
-                                     : lab.hasSavedMix ? "Every choice as it was. Custom brings your mix back."
-                                     : "Every choice as it was. Change any choice below to make your own mix.")
+                    SettingsFootnote(text: lab.preset == .custom ? "Switch to Original without losing your mix."
+                                     : lab.hasSavedMix ? "Choose Custom to restore your mix."
+                                     : "Change any option to create a custom mix.")
                 }
                 SettingsGroup(label: "Redrawn") {
                     ForEach(Array(StudioChange.Area.pages.enumerated()), id: \.element) { index, area in
@@ -409,7 +439,7 @@ struct DesignLabView: View {
                     }
                 }
                 SettingsGroup(label: "Feel") {
-                    DesignLabChoice(title: "Rating badge", note: "As is: each place keeps its corner. Top or Bottom: every poster the same. Off: none.",
+                    DesignLabChoice(title: "Rating badge", note: "As is keeps each screen’s badge position.",
                                     segments: DesignBadge.allCases.map { NativeSegment(value: $0, title: $0.title, id: "design-lab-badge-" + $0.rawValue) },
                                     selection: Binding(get: { lab.badge }, set: { lab.setBadge($0) }))
                     SettingsDivider()
@@ -465,7 +495,7 @@ struct DesignLabAreaView: View {
                                         selection: Binding(get: { lab.match }, set: { lab.setMatch($0) }))
                     }
                 }
-                SettingsFootnote(text: "Each choice changes that part of the app right away.")
+                SettingsFootnote(text: "Changes apply immediately.")
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }.diaryScreenBackground().diaryPageNavigation(area.rawValue)
     }
@@ -499,9 +529,10 @@ private struct DesignLabToggleChoice: View {
     let change: StudioChange
     let lab: StudioLab
     var body: some View {
+        let original = NativeSegment(value: false, title: change.choices.off, id: "design-lab-\(change.rawValue)-off")
+        let alternative = NativeSegment(value: true, title: change.choices.on, id: "design-lab-\(change.rawValue)-on")
         DesignLabChoice(title: change.title, note: change.note,
-                        segments: [NativeSegment(value: false, title: change.choices.off, id: "design-lab-\(change.rawValue)-off"),
-                                   NativeSegment(value: true, title: change.choices.on, id: "design-lab-\(change.rawValue)-on")],
+                        segments: change == .homeHeaderLeft ? [alternative, original] : [original, alternative],
                         selection: Binding(get: { lab.isOn(change) }, set: { lab.set(change, on: $0) }))
     }
 }

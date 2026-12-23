@@ -36,6 +36,8 @@ struct StatsMonth {
 
     /// The whole year (Statistics → Yearly) rather than one month.
     let wholeYear: Bool
+    /// Today is in it.
+    let isCurrent: Bool
     init(workspace: Workspace, month: Date, now: Date, wholeYear: Bool = false) {
         let calendar = DiaryDate.calendar()
         let begin = calendar.date(from: calendar.dateComponents(wholeYear ? [.year] : [.year, .month], from: month)) ?? month
@@ -73,6 +75,7 @@ struct StatsMonth {
         }
         days = monthDays
         let today = calendar.startOfDay(for: now)
+        isCurrent = begin <= today && today < end
         elapsed = end <= today ? count : max(0, (calendar.dateComponents([.day], from: begin, to: today).day ?? 0) + 1)
         biggest = monthDays.filter { $0.minutes > 0 }.max { $0.minutes < $1.minutes }
         var best = 0, run = 0
@@ -114,6 +117,7 @@ struct StatsMonthNavigator: View {
     /// "‹ 2026 ›": steps a year at a time.
     var byYear = false
     @AppStorage("theme") private var theme = DiaryTheme.twilight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         let calendar = DiaryDate.calendar()
         let parts: Set<Calendar.Component> = byYear ? [.year] : [.year, .month]
@@ -126,7 +130,8 @@ struct StatsMonthNavigator: View {
                 .accessibilityLabel(byYear ? "Previous year" : "Previous month")
             Spacer()
             Text(byYear ? String(calendar.component(.year, from: month)) : month.formatted(.dateTime.month(.wide).year()))
-                .font(.app(size: 19, weight: .bold)).foregroundStyle(theme.accent).contentTransition(.numericText())
+                .font(.app(size: 19, weight: .bold)).foregroundStyle(theme.accent)
+                .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth(duration: 0.3), value: month)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             step("chevron.right", enabled: shown < current) { month = calendar.date(byAdding: unit, value: 1, to: month) ?? month }
@@ -138,29 +143,31 @@ struct StatsMonthNavigator: View {
             Image(systemName: symbol).font(.app(size: 15, weight: .semibold)).foregroundStyle(enabled ? HomeStyle.primary : HomeStyle.secondary.opacity(0.5))
                 .frame(width: 44, height: 44).background(HomeStyle.round, in: Circle())
                 .overlay(Circle().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
-        }.buttonStyle(.plain).disabled(!enabled)
+        }.buttonStyle(.springPress).disabled(!enabled)
     }
 }
 
-/// THIS MONTH: the month's watch time, then TV time and movie time (each opens its part of the library).
+/// THIS MONTH (YOUR MONTH for a past one): its watch time, then TV time and movie time (each opens its part of the library).
 struct StatsMonthCard: View {
     let month: StatsMonth
     @Environment(AppRouter.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) { DiaryIcon(name: "sparkles", size: 14); Text(month.wholeYear ? "THIS YEAR" : "THIS MONTH").font(.app(size: 13, weight: .semibold)).tracking(2) }.foregroundStyle(ThemeStore.current.native ? StatsHero.ink.opacity(0.85) : theme.accent.opacity(0.9))
+            HStack(spacing: 8) { DiaryIcon(name: "sparkles", size: 14); Text((month.isCurrent ? "THIS " : "YOUR ") + (month.wholeYear ? "YEAR" : "MONTH")).font(.app(size: 13, weight: .semibold)).tracking(2) }.foregroundStyle(ThemeStore.current.native ? StatsHero.ink.opacity(0.85) : theme.accent.opacity(0.9))
             VStack(alignment: .leading, spacing: 2) {
                 Text(longDuration(month.totalMinutes)).font(.app(size: 52, weight: .heavy)).tracking(-1.5).foregroundStyle(StatsHero.ink).lineLimit(1).minimumScaleFactor(0.6)
+                    .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth(duration: 0.3), value: month.totalMinutes)
                 Text("of watch time in " + (month.wholeYear ? String(DiaryDate.calendar().component(.year, from: month.start)) : month.start.formatted(.dateTime.month(.wide)))).font(.app(size: 16)).foregroundStyle(StatsHero.ink.opacity(0.75))
             }
             HStack(spacing: 10) {
                 Button { router.library("all") } label: {
-                    tile("TV time", longDuration(month.tvMinutes), month.episodes == 0 ? "no episodes yet" : month.episodes.counted("episode", "episodes") + " · " + month.shows.counted("show", "shows"))
-                }.buttonStyle(.plain)
+                    tile("TV time", longDuration(month.tvMinutes), month.episodes == 0 ? (month.isCurrent ? "no episodes yet" : "no episodes") : month.episodes.counted("episode", "episodes") + " · " + month.shows.counted("show", "shows"))
+                }.buttonStyle(.springPress)
                 Button { router.library("all") } label: {
-                    tile("Movie time", longDuration(month.movieMinutes), month.movies == 0 ? "no movies yet" : month.movies.counted("movie", "movies"))
-                }.buttonStyle(.plain)
+                    tile("Movie time", longDuration(month.movieMinutes), month.movies == 0 ? (month.isCurrent ? "no movies yet" : "no movies") : month.movies.counted("movie", "movies"))
+                }.buttonStyle(.springPress)
             }
         }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
             .background {
@@ -193,38 +200,43 @@ struct StatsMonthOverTimeCard: View {
     @Binding var selected: Date
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
-        StatsCard(title: "Over time", subtitle: month.wholeYear ? "Watch time per month · tap one to open it" : "Watch time per month") {
-            let points = Array(month.months.enumerated())
-            let peak = month.months.max { $0.minutes < $1.minutes }
-            Chart(points, id: \.offset) { index, item in
-                AreaMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).interpolationMethod(.monotone)
-                    .foregroundStyle(LinearGradient(colors: [theme.accent.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom))
-                LineMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).interpolationMethod(.monotone)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5)).foregroundStyle(theme.accent)
-                if item.minutes > 0, item.start == peak?.start || index == points.count - 1 {
-                    PointMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).symbolSize(60).foregroundStyle(theme.accent)
-                        .annotation(position: .top) { Text(longDuration(item.minutes).components(separatedBy: " ").first ?? "").font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.ink) }
-                }
-            }.chartYAxis(.hidden).chartXAxis(.hidden).frame(height: 150)
-                .chartOverlay { _ in
-                    HStack(spacing: 0) {
-                        ForEach(points, id: \.offset) { _, item in
-                            Button { selected = item.start } label: { Color.clear.contentShape(Rectangle()) }.buttonStyle(.plain)
-                                .accessibilityLabel(item.start.formatted(.dateTime.month(.wide).year()) + ", " + longDuration(item.minutes))
+        let hasTime = month.months.contains { $0.minutes > 0 }
+        StatsCard(title: "Over time", subtitle: hasTime && month.wholeYear ? "Watch time per month · tap one to open it" : "Watch time per month") {
+            if !hasTime {
+                Text("No watch time in this period.").font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                let points = Array(month.months.enumerated())
+                let peak = month.months.max { $0.minutes < $1.minutes }
+                Chart(points, id: \.offset) { index, item in
+                    AreaMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).interpolationMethod(.monotone)
+                        .foregroundStyle(LinearGradient(colors: [theme.accent.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom))
+                    LineMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).interpolationMethod(.monotone)
+                        .lineStyle(StrokeStyle(lineWidth: 2.5)).foregroundStyle(theme.accent)
+                    if item.minutes > 0, item.start == peak?.start || index == points.count - 1 {
+                        PointMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).symbolSize(60).foregroundStyle(theme.accent)
+                            .annotation(position: .top) { Text(longDuration(item.minutes).components(separatedBy: " ").first ?? "").font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.ink) }
+                    }
+                }.chartYAxis(.hidden).chartXAxis(.hidden).frame(height: 150)
+                    .chartOverlay { _ in
+                        HStack(spacing: 0) {
+                            ForEach(points, id: \.offset) { _, item in
+                                Button { selected = item.start } label: { Color.clear.contentShape(Rectangle()) }.buttonStyle(.plain)
+                                    .accessibilityLabel(item.start.formatted(.dateTime.month(.wide).year()) + ", " + longDuration(item.minutes))
+                            }
                         }
                     }
-                }
-            // "Oct", "Dec", "Feb"… on every other month (single letters like O N D J read as code), always
-            // the last month, which is highlighted.
-            HStack(spacing: 0) {
-                ForEach(points, id: \.offset) { index, item in
-                    let last = index == points.count - 1
-                    let labelled = last || (points.count - 1 - index).isMultiple(of: 2)
-                    Text(labelled ? item.start.formatted(.dateTime.month(.abbreviated)) : "")
-                        .font(.app(size: 11, weight: last ? .bold : .regular)).lineLimit(1).fixedSize()
-                        .foregroundStyle(last ? theme.accent : .secondary).frame(maxWidth: .infinity)
-                }
-            }.accessibilityHidden(true)
+                // "Oct", "Dec", "Feb"… on every other month (single letters like O N D J read as code), always
+                // the last month, which is highlighted.
+                HStack(spacing: 0) {
+                    ForEach(points, id: \.offset) { index, item in
+                        let last = index == points.count - 1
+                        let labelled = last || (points.count - 1 - index).isMultiple(of: 2)
+                        Text(labelled ? item.start.formatted(.dateTime.month(.abbreviated)) : "")
+                            .font(.app(size: 11, weight: last ? .bold : .regular)).lineLimit(1).fixedSize()
+                            .foregroundStyle(last ? theme.accent : .secondary).frame(maxWidth: .infinity)
+                    }
+                }.accessibilityHidden(true)
+            }
         }
     }
 }
@@ -250,8 +262,8 @@ struct StatsYourDaysCard: View {
             // One line (owner's request); it shrinks a little on narrow phones rather than wrapping.
             HStack(spacing: 10) {
                 legend(Circle().fill(theme.accent), "Shows"); legend(Circle().fill(movie), "Movies")
-                legend(Circle().fill(.white), "Both"); legend(Circle().fill(Color.primary.opacity(0.1)), "None")
-                legend(Circle().strokeBorder(.white, lineWidth: 1.5), "Binge day")
+                legend(Circle().fill(HomeStyle.ink), "Both"); legend(Circle().fill(Color.primary.opacity(0.1)), "None")
+                legend(Circle().strokeBorder(HomeStyle.ink, lineWidth: 1.5), "Binge day")
             }.lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(month.watchedDays) of \(month.elapsed)").font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.ink)
@@ -261,14 +273,14 @@ struct StatsYourDaysCard: View {
         }
     }
     private func cell(_ day: StatsMonth.Day, calendar: Calendar) -> some View {
-        let fill: Color = day.shows && day.movies ? .white : day.shows ? theme.accent : day.movies ? movie : Color.primary.opacity(0.07)
+        let fill: Color = day.shows && day.movies ? HomeStyle.ink : day.shows ? theme.accent : day.movies ? movie : Color.primary.opacity(0.07)
         let biggest = day.date == month.biggest?.date
         let future = day.date > calendar.startOfDay(for: now)
         return NavigationLink(value: HistoryRoute(day: day.date)) {
             Text(day.date.formatted(.dateTime.day())).font(.app(size: 14, weight: day.watched ? .bold : .regular))
-                .foregroundStyle(day.watched ? (day.shows && day.movies ? Color.black : ThemeStore.current.accentInk) : HomeStyle.secondary)
+                .foregroundStyle(day.watched ? (day.shows && day.movies ? (ThemeStore.current.native ? Color(uiColor: .systemBackground) : .black) : ThemeStore.current.accentInk) : HomeStyle.secondary)
                 .frame(width: 40, height: 40).background(fill, in: Circle())
-                .overlay { if biggest { Circle().strokeBorder(.white, lineWidth: 2).padding(-3) } }
+                .overlay { if biggest { Circle().strokeBorder(HomeStyle.ink, lineWidth: 2).padding(-3) } }
                 .opacity(future ? 0.35 : 1)
         }.buttonStyle(.plain).disabled(!day.watched)
             .accessibilityLabel(day.date.formatted(date: .abbreviated, time: .omitted) + (day.watched ? ", " + DiaryDate.duration(day.minutes) : ", no watch"))
@@ -302,8 +314,7 @@ struct StatsMonthHallOfFame: View {
                         HStack(spacing: 10) {
                             moment(first)
                             VStack(spacing: 6) {
-                                let days = max(0, DiaryDate.calendar().dateComponents([.day], from: first.date, to: latest.date).day ?? 0)
-                                Text(days.counted("day", "days")).font(.app(size: 14, weight: .semibold)).foregroundStyle(.secondary)
+                                Text(StatsHallOfFameCard.span(first.date, latest.date)).font(.app(size: 14, weight: .semibold)).foregroundStyle(.secondary)
                                 HStack(spacing: 0) { Circle().fill(theme.accent).frame(width: 8, height: 8); Rectangle().fill(theme.accent.opacity(0.5)).frame(height: 2); Circle().fill(theme.accent).frame(width: 8, height: 8) }
                             }.frame(maxWidth: .infinity)
                             moment(latest)
@@ -373,17 +384,31 @@ struct StatsFacesCard: View {
 /// details for each title, read on this iPhone). Each opens the company's titles.
 struct StatsStudiosCard: View {
     @Environment(DiaryStore.self) private var store
-    @State private var rows: [(company: TitleCompany, count: Int, movie: Bool)] = []
+    typealias Row = (company: TitleCompany, count: Int, movie: Bool)
+    @State private var rows: [Row] = []
+    @State private var failed = false
+    @State private var retry = 0
     @State private var loaded = false
     @State private var all = false
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
         StatsCard(title: "Studios") {
-            // The rows' own shape (a 120 pt block was half their height: the card jumped open).
-            if !loaded { DiaryLoadingPlaceholder(label: "Counting studios", layout: .bars(rows: 5)) }
-            else if rows.isEmpty { Text("No studios yet.").font(.subheadline).foregroundStyle(.secondary) }
+            if !loaded && rows.isEmpty {
+                DiaryLoadingPlaceholder(label: "Counting studios", layout: .bars(rows: 5))
+            } else if !loaded {
+                Label("Updating studios…", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else if failed {
+                HStack {
+                    Text(rows.isEmpty ? "Couldn’t load studios." : "Some studios couldn’t refresh.").font(.subheadline)
+                    Spacer()
+                    Button("Retry") { retry += 1 }.frame(minHeight: 44)
+                }
+            } else if rows.isEmpty {
+                Text("No studios yet.").font(.subheadline).foregroundStyle(.secondary)
+            }
             let most = max(1, rows.first?.count ?? 1)
-            ForEach(Array((all ? rows : Array(rows.prefix(5))).enumerated()), id: \.offset) { _, row in
+            ForEach(all ? rows : Array(rows.prefix(5)), id: \.company.key) { row in
                 NavigationLink(value: CompanyRoutes.explore(row.company, kind: row.movie ? .movie : .tv)) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -402,25 +427,74 @@ struct StatsStudiosCard: View {
                         .font(.app(size: 14, weight: .semibold)).foregroundStyle(theme.accent).frame(minHeight: 36)
                 }.buttonStyle(.plain)
             }
-        }.task(id: store.activeTitles.count) { await load() }
+        }.task(id: Request(session: store.sessionRevision, routes: routes, retry: retry)) {
+            await load(routes, session: store.sessionRevision)
+        }
     }
-    private func load() async {
-        // The 40 titles you've watched most, so a large diary stays a handful of cached reads.
-        var plays: [String: Int] = [:]
-        for event in store.activeEvents { plays[event.titleId, default: 0] += 1 }
-        let titles = store.activeTitles.filter { $0.tmdbId != nil && plays[$0.id] != nil }
-            .sorted { (plays[$0.id] ?? 0) > (plays[$1.id] ?? 0) }.prefix(40)
-        var counts: [String: (company: TitleCompany, count: Int, movie: Bool)] = [:]
-        for title in titles {
-            guard let id = title.tmdbId, !Task.isCancelled else { continue }
-            let route = CatalogRoute(kind: title.isSeries ? .tv : .movie, id: id)
-            guard let extras = try? await TitleExtrasCache.load(store: store, route: route) else { continue }
-            for company in extras.companies where !company.isNetwork {
-                let entry = counts[company.key] ?? (company, 0, !title.isSeries)
+    private struct Request: Equatable {
+        let session: UUID
+        let routes: [CatalogRoute]
+        let retry: Int
+    }
+    private var routes: [CatalogRoute] {
+        store.memoized("stats.studioRoutes") {
+            var plays: [String: Int] = [:]
+            for event in store.activeEvents { plays[event.titleId, default: 0] += 1 }
+            return store.activeTitles.filter { $0.tmdbId != nil && plays[$0.id] != nil }
+                .sorted { (plays[$0.id] ?? 0) > (plays[$1.id] ?? 0) }.prefix(40)
+                .compactMap { title in
+                    title.tmdbId.map { CatalogRoute(kind: title.isSeries ? .tv : .movie, id: $0) }
+                }
+        }
+    }
+    // Rebuild in diary order so parallel responses don't change which browse route wins a tie.
+    static func ranked(_ routes: [CatalogRoute], extras: [CatalogRoute: TitleExtras]) -> [Row] {
+        var counts: [String: Row] = [:]
+        for route in routes {
+            guard let value = extras[route] else { continue }
+            for company in value.companies where !company.isNetwork {
+                let entry = counts[company.key] ?? (company, 0, route.kind == .movie)
                 counts[company.key] = (company, entry.count + 1, entry.movie)
             }
         }
-        rows = counts.values.sorted { $0.count != $1.count ? $0.count > $1.count : $0.company.name < $1.company.name }
+        return counts.values.sorted {
+            if $0.count != $1.count { return $0.count > $1.count }
+            if $0.company.name != $1.company.name { return $0.company.name < $1.company.name }
+            return $0.company.key < $1.company.key
+        }
+    }
+    private func load(_ routes: [CatalogRoute], session: UUID) async {
+        guard !Task.isCancelled, store.sessionRevision == session else { return }
+        var results: [CatalogRoute: TitleExtras] = [:]
+        var seen = Set<CatalogRoute>()
+        let unique = routes.filter { seen.insert($0).inserted }
+        for route in unique { results[route] = TitleExtrasCache.cached(route) }
+        rows = Self.ranked(routes, extras: results)
+        loaded = false
+        failed = false
+        // load() returns fresh hits immediately and revalidates expired entries.
+        // Give uncached titles the first slots and limit parallel requests to four.
+        let queue = unique.filter { results[$0] == nil } + unique.filter { results[$0] != nil }
+        let diary = store
+        await withTaskGroup(of: (CatalogRoute, TitleExtras?).self) { group in
+            var remaining = queue.makeIterator()
+            for _ in 0..<4 {
+                guard let route = remaining.next() else { break }
+                group.addTask { (route, try? await TitleExtrasCache.load(store: diary, route: route)) }
+            }
+            var completed = 0
+            for await (route, value) in group {
+                guard !Task.isCancelled, diary.sessionRevision == session else { group.cancelAll(); return }
+                if let value { results[route] = value } else { failed = true }
+                completed += 1
+                if rows.isEmpty || completed.isMultiple(of: 8) { rows = Self.ranked(routes, extras: results) }
+                if let next = remaining.next() {
+                    group.addTask { (next, try? await TitleExtrasCache.load(store: diary, route: next)) }
+                }
+            }
+        }
+        guard !Task.isCancelled, diary.sessionRevision == session else { return }
+        rows = Self.ranked(routes, extras: results)
         loaded = true
     }
 }

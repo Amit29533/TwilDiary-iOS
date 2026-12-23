@@ -7,7 +7,8 @@ struct HistoryView: View {
     @AppStorage("historyGrid") private var grid = false
     @State private var filters: HistoryQuery
     @State private var showRange: Bool
-    @State private var limit = 12
+    @State private var limit = Self.step
+    private static let step = 24
     @State private var dateSelection: HistoryDateSelection?
     init(initialDay: Date? = nil, initialUnknown: Bool = false, initialQuery: String = "") {
         let day = initialDay.map { DiaryDate.day($0) } ?? ""
@@ -23,12 +24,10 @@ struct HistoryView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Your watch history").font(.app(size: 26, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary)
-                                .lineLimit(1).minimumScaleFactor(0.8)
                             Text("\(Text(entries.count.formatted()).foregroundStyle(HomeStyle.chipText).fontWeight(.bold)) \(entries.count == 1 ? "watch" : "watches")")
-                                .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).accessibilityIdentifier("history-count")
+                                .font(.headline).foregroundStyle(HomeStyle.secondary).accessibilityIdentifier("history-count")
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        CollectionLayoutToggle(grid: $grid, collection: "history")
+                        if !typeSize.isAccessibilitySize { CollectionLayoutToggle(grid: $grid, collection: "history") }
                     }
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
@@ -51,38 +50,44 @@ struct HistoryView: View {
                     if filters.filtered {
                         HStack { Text("Showing \(entries.count) of " + store.activeEventCount.counted("watch", "watches")).font(.app(size: 13)).foregroundStyle(.secondary); Spacer(minLength: 0); Button("Clear filters") { filters = HistoryQuery() }.font(.app(size: 13, weight: .semibold)) }
                     }
-                    if entries.isEmpty {
-                        DiaryEmptyState(title: "No watches found", description: "Try another title or date range. Unknown dates are excluded from date ranges.")
-                    } else if grid && !typeSize.isAccessibilitySize {
-                        CollectionLayout(grid: true, spacing: 12) {
-                            ForEach(entries.prefix(limit)) { entry in
-                                CardLink(value: entry.title.id) { HistoryRow(entry: entry, grid: true) }.buttonStyle(.plain).accessibilityIdentifier("history-event-" + entry.id)
+                    VStack(alignment: .leading, spacing: 16) {
+                        if entries.isEmpty {
+                            DiaryEmptyState(title: "No watches found", description: "Try another title or date range. Unknown dates are excluded from date ranges.")
+                        } else if grid && !typeSize.isAccessibilitySize {
+                            CollectionLayout(grid: true, spacing: 12) {
+                                ForEach(entries.prefix(limit)) { entry in
+                                    CardLink(value: entry.title.id) { HistoryRow(entry: entry, grid: true) }.buttonStyle(.springPress).accessibilityIdentifier("history-event-" + entry.id)
+                                }
                             }
-                        }
-                    } else {
-                        ForEach(HistoryDay.group(Array(entries.prefix(limit)))) { day in
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(alignment: .firstTextBaseline) {
-                                    Text(day.label).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary)
-                                    Spacer(minLength: 8)
-                                    Text(day.entries.count.counted("watch", "watches")).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
-                                }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                                VStack(spacing: 0) {
-                                    ForEach(Array(day.entries.enumerated()), id: \.element.id) { index, entry in
-                                        if index > 0 { SettingsDivider() }
-                                        CardLink(value: entry.title.id) { HistoryDayRow(entry: entry) }.buttonStyle(.plain)
-                                            .accessibilityIdentifier("history-event-" + entry.id)
+                        } else {
+                            let totals = store.historyDayCounts(filters)
+                            // Row by row as they near the screen: a day can hold hundreds of watches (an import).
+                            LazyVStack(alignment: .leading, spacing: 0) {
+                                ForEach(HistoryDay.group(Array(entries.prefix(limit)))) { day in
+                                    HStack(alignment: .firstTextBaseline) {
+                                        Text(day.label).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary)
+                                        Spacer(minLength: 8)
+                                        Text((totals[day.id] ?? day.entries.count).counted("watch", "watches")).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                                    }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                                        .padding(.top, day.first ? 0 : 16).padding(.bottom, 10)
+                                    ForEach(day.rows) { row in
+                                        VStack(spacing: 0) {
+                                            if row.first { EmptyView() } else { SettingsDivider() }
+                                            CardLink(value: row.entry.title.id) { HistoryDayRow(entry: row.entry) }.buttonStyle(.plain)
+                                                .accessibilityIdentifier("history-event-" + row.id)
+                                        }.mediaSurfaceRow(first: row.first, last: row.last)
                                     }
-                                }.modifier(SettingsCard())
+                                }
                             }
                         }
-                    }
-                    if limit < entries.count { ScrollLoadTrigger(token: limit, loading: false) { limit += 12 } }
+                    }.layoutFade(grid)
+                    if limit < entries.count { ScrollLoadTrigger(token: limit, loading: false) { limit += Self.step } }
                     HStack(alignment: .top, spacing: 6) { DiaryIcon(name: "clock-3", size: 13); Text("Unknown dates stay unknown. Dates are never guessed.").font(.app(size: 12)) }.foregroundStyle(.secondary)
                 }.padding(14).padding(.bottom, 100)
             }.refreshable { await store.refresh() }
         }.diaryScreenBackground().diaryPageNavigation("Recently watched")
-            .onChange(of: filters) { _, _ in limit = 12 }
+            .haptic(.selection, trigger: filters)
+            .onChange(of: filters) { _, _ in limit = Self.step }
             .sheet(item: $dateSelection) { selection in
                 HistoryCalendarSheet(selection: selection) { day in
                     if selection.field == .from { filters.from = day } else { filters.to = day }
@@ -143,11 +148,26 @@ private struct HistoryCalendarSheet: View {
     }
 }
 
-/// The watches of one day, newest day first ("Fri, 6 Nov"); undated ones come last.
+/// The watches of one day, newest day first ("Fri, 6 Nov", or "Fri, 6 Nov 2023" for another year); undated ones come last.
 struct HistoryDay: Identifiable {
     let id: String
     let label: String
     let entries: [HistoryEntry]
+    /// The first day on the page has no gap above it.
+    var first = false
+    struct Row: Identifiable {
+        let entry: HistoryEntry
+        let first: Bool
+        let last: Bool
+        var id: String { entry.id }
+    }
+    var rows: [Row] {
+        entries.enumerated().map { Row(entry: $1, first: $0 == 0, last: $0 == entries.count - 1) }
+    }
+    static func label(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
+        let day = Date.FormatStyle.dateTime.weekday(.abbreviated).day().month(.abbreviated)
+        return date.formatted(calendar.isDate(date, equalTo: now, toGranularity: .year) ? day : day.year())
+    }
     static func group(_ entries: [HistoryEntry]) -> [HistoryDay] {
         var order: [String] = [], byDay: [String: [HistoryEntry]] = [:], labels: [String: String] = [:]
         for entry in entries {
@@ -155,11 +175,11 @@ struct HistoryDay: Identifiable {
             let key = date.map { DiaryDate.day($0) } ?? "unknown"
             if byDay[key] == nil {
                 order.append(key)
-                labels[key] = date.map { $0.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) } ?? "Date unknown"
+                labels[key] = date.map { label($0) } ?? "Date unknown"
             }
             byDay[key, default: []].append(entry)
         }
-        return order.map { HistoryDay(id: $0, label: labels[$0] ?? $0, entries: byDay[$0] ?? []) }
+        return order.enumerated().map { HistoryDay(id: $1, label: labels[$1] ?? $1, entries: byDay[$1] ?? [], first: $0 == 0) }
     }
 }
 

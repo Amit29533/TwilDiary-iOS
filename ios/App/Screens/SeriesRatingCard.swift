@@ -24,9 +24,16 @@ struct SeriesRatingCard: View {
         get { selection.index }
         nonmutating set { selection.index = newValue }
     }
-    /// Your watched episodes of this title as "season:number", worked out once when the card loads
-    /// (not on every finger movement along the chart).
+    @Environment(\.dynamicTypeSize) private var textSize
+    private var stacked: Bool { textSize >= .xxxLarge }
+    private var comparisonLayout: AnyLayout {
+        stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    }
+    /// Your watched episodes of this title as "season:number", worked out when what you've watched
+    /// changes (not on every finger movement along the chart).
     @State private var watched: Set<String> = []
+    private struct Watched: Equatable { let episodes: Set<String>, known: Int }
+    private var watchedNow: Watched? { titleID.map { Watched(episodes: store.watchedEpisodeIDs($0), known: store.titleEpisodes($0).count) } }
 
     /// One episode on the line: it and its overall score.
     struct Point: Identifiable, Equatable {
@@ -52,18 +59,36 @@ struct SeriesRatingCard: View {
         }
         // None for this show: the room it held closes smoothly.
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: readFor == show)
+        // Marked here, on another device or by a sync: names show or hide at once, the chart as it was.
+        .onChange(of: watchedNow, initial: true) { _, _ in watched = titleID.map(watchedPlaces) ?? [] }
         .task(id: show) {
-            watched = titleID.map(watchedPlaces) ?? []
-            ratings = await SeriesRatingsLoader.load(tmdb: show, imdbID: imdbID, store: store)
-            readFor = show
+            adopt(SeriesRatingsLoader.cached(show))
+            for _ in 0..<4 {
+                adopt(await SeriesRatingsLoader.load(tmdb: show, imdbID: imdbID, store: store))
+                guard !Task.isCancelled else { return }
+                readFor = show
+                // A source or season that failed is asked again while the chart is up; it fills in where it
+                // is. With no chart, its room has closed: one arriving later would push the page.
+                guard ratings.map({ $0.episodes.count >= 2 }) == true, let wait = SeriesRatingsLoader.wait(show) else { return }
+                try? await Task.sleep(for: .seconds(wait + 0.2))
+                guard !Task.isCancelled else { return }
+            }
         }
+    }
+    /// Newer ratings, with the episode you picked still picked (a season arriving moves the places).
+    private func adopt(_ newer: SeriesRatings?) {
+        guard let newer else { return }
+        if let index = selected, let picked = ratings?.episodes.first(where: { $0.index == index }) {
+            selected = newer.episodes.first { $0.season == picked.season && $0.number == picked.number }?.index
+        }
+        ratings = newer
     }
 
     /// The card's own parts while it loads (heading, scores, the 128 pt chart, highest and lowest),
     /// so it's as tall as the card that replaces it (a 270 pt block wasn't).
     private var placeholder: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(" ").font(.app(size: 17, weight: .bold)).lineLimit(1).hidden()
+            Text(" ").font(.app(size: 17, weight: .bold)).lineLimit(1).hidden().frame(minHeight: 44)
                 .overlay(alignment: .leading) { Capsule().fill(SkeletonFill.line).frame(width: 110, height: 12) }
             HStack(spacing: 12) {
                 ForEach(0..<3, id: \.self) { _ in
@@ -71,18 +96,18 @@ struct SeriesRatingCard: View {
                         Circle().fill(SkeletonFill.fill).frame(width: 22, height: 22)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(" ").font(.app(size: 16, weight: .bold))
-                            Text(" ").font(.app(size: 11))
+                            Text(" ").font(.app(size: 12))
                         }.hidden().frame(minWidth: 34, alignment: .leading)
                             .overlay(alignment: .leading) { Capsule().fill(SkeletonFill.line).frame(width: 26, height: 10) }
                     }
                 }
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(SkeletonFill.fill).frame(height: 128)
-            HStack(spacing: 8) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(SkeletonFill.fill).frame(height: stacked ? 174 : 128)
+            comparisonLayout {
                 ForEach(0..<2, id: \.self) { _ in
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(" ").font(.caption2)
-                        Text(" ").font(.caption.weight(.semibold))
+                        Text(" ").font(.app(size: 12))
+                        Text(" ").font(.app(size: 13, weight: .semibold))
                     }.hidden().padding(.horizontal, 9).padding(.vertical, 6).frame(maxWidth: .infinity)
                         .background(SkeletonFill.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
@@ -98,11 +123,20 @@ struct SeriesRatingCard: View {
         let episode = selected.flatMap { index in ratings.episodes.first { $0.index == index } }
         return VStack(alignment: .leading, spacing: 8) {
             Button { selected = nil } label: {
-                Text(episode.map(heading) ?? "\(ratings.episodes.count) episodes")
-                    .font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary)
-                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                    .contentTransition(.identity)
-            }.buttonStyle(.plain).accessibilityHint(episode == nil ? "" : "Back to the whole show")
+                HStack(spacing: 8) {
+                    Text(episode.map(heading) ?? ratings.countText)
+                        .font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary)
+                        .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                        .contentTransition(.identity)
+                    if episode != nil {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                            .accessibilityHidden(true)
+                    }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(episode == nil)
+                .accessibilityIdentifier("series-chart-heading")
+                .accessibilityHint(episode == nil ? "" : "Back to the whole show")
             // Same size whichever episode is touched, so nothing below jumps while tracing.
             scores(ratings, episode: episode)
                 .transaction { $0.animation = nil }
@@ -185,10 +219,10 @@ struct SeriesRatingCard: View {
     private func score(_ score: SeriesRatings.Score?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(score.map { $0.value.formatted(.number.precision(.fractionLength(1))) } ?? "–")
-                .font(.app(size: 16, weight: .bold)).foregroundStyle(score.map { RatingCircles.color($0.value) } ?? .secondary)
+                .font(.app(size: 16, weight: .bold)).foregroundStyle(score.map { RatingCircles.color($0.value) } ?? HomeStyle.soft)
             // Always two lines (blank when there are no votes), so the chart below stays put.
             Text(score.flatMap { $0.votes > 0 ? $0.votes.formatted(.number.notation(.compactName)) : nil } ?? " ")
-                .font(.app(size: 11)).foregroundStyle(.secondary)
+                .font(.app(size: 12)).foregroundStyle(HomeStyle.soft)
         }.monospacedDigit().frame(minWidth: 34, alignment: .leading).contentTransition(.identity)
     }
 
@@ -196,7 +230,7 @@ struct SeriesRatingCard: View {
 
     private func extremes(_ points: [Point]) -> some View {
         let best = points.max { $0.value < $1.value }, lowest = points.min { $0.value < $1.value }
-        return HStack(spacing: 8) {
+        return comparisonLayout {
             if let best { extreme("Highest", best) }
             if let lowest, lowest.episode.index != best?.episode.index { extreme("Lowest", lowest) }
         }
@@ -205,24 +239,41 @@ struct SeriesRatingCard: View {
         Button { selected = point.episode.index } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(label).font(.caption2).foregroundStyle(.secondary)
-                    Text(heading(point.episode)).font(.caption.weight(.semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                    Text(label).font(.app(size: 12)).foregroundStyle(HomeStyle.soft)
+                    ViewThatFits(in: .horizontal) {
+                        Text(heading(point.episode)).fixedSize()
+                        Text("S\(point.episode.season) · E\(point.episode.number)")
+                    }.font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                        .accessibilityElement(children: .ignore).accessibilityLabel(heading(point.episode))
                 }
                 Spacer(minLength: 4)
                 Text(point.value.formatted(.number.precision(.fractionLength(1)))).font(.app(size: 14, weight: .bold)).foregroundStyle(RatingCircles.color(point.value)).monospacedDigit()
             }.padding(.horizontal, 9).padding(.vertical, 6).frame(maxWidth: .infinity).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 11)).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).accessibilityAddTraits(selected == point.episode.index ? .isSelected : [])
     }
 }
 
 /// The chart's line, drawn once: it only redraws when the scores change, not while a finger slides
 /// along it (the marker on top does that), which keeps tracing smooth on long shows.
+/// Where the average's label goes at the chart's right end: clear of the line, whose last episodes it covered.
+enum SeriesRatingLabel {
+    /// The rating it hangs from, and whether it's under it. Under the lowest of the last episodes and the
+    /// average; over the highest when there's no room under them.
+    static func place(_ points: [(index: Int, value: Double)], average: Double, first: Int, last: Int, large: Bool = false) -> (y: Double, under: Bool) {
+        let start = Double(last) - Double(last - first) * (large ? 0.32 : 0.22)
+        let near = points.filter { Double($0.index) >= start }.map(\.value) + [average]
+        let low = near.min() ?? average
+        return low >= (large ? 2.6 : 2) ? (low, true) : (near.max() ?? average, false)
+    }
+}
+
 private struct SeriesRatingLine: View, Equatable {
     let points: [SeriesRatingCard.Point]
     let seasons: [SeriesRatings.Episode]
     let selection: SeriesRatingSelection
     /// The theme and light or dark: the line redraws in the new colours when either changes.
     let look: String
+    @Environment(\.dynamicTypeSize) private var textSize
     private struct SeasonStart: Identifiable { let index: Int; let season: Int; var id: Int { index } }
 
     nonisolated static func == (a: SeriesRatingLine, b: SeriesRatingLine) -> Bool {
@@ -234,8 +285,10 @@ private struct SeriesRatingLine: View, Equatable {
         let average = values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
         let low = values.min() ?? 0, high = values.max() ?? 10
         let starts = seasonStarts(seasons)
-        let step = max(1, Int((Double(starts.count) / 8).rounded(.up)))
+        let large = textSize >= .xxxLarge
+        let step = max(1, Int((Double(starts.count) / (large ? 4 : 8)).rounded(.up)))
         let first = seasons.first?.index ?? 1, last = seasons.last?.index ?? 2
+        let label = SeriesRatingLabel.place(points.map { ($0.episode.index, $0.value) }, average: average, first: first, last: last, large: large)
         return Chart {
             ForEach(points) { point in
                 AreaMark(x: .value("Episode", point.episode.index), y: .value("Rating", point.value))
@@ -249,9 +302,11 @@ private struct SeriesRatingLine: View, Equatable {
             RuleMark(y: .value("Average", average))
                 .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
                 .foregroundStyle(RatingCircles.color(average).opacity(0.85))
-                // Inside the chart, over the line's right end (beside it, it ran off the card).
-                .annotation(position: .top, alignment: .trailing, spacing: 3) {
-                    Text("avg " + average.formatted(.number.precision(.fractionLength(1)))).font(.app(size: 10, weight: .semibold)).monospacedDigit()
+            // Its label, inside the chart at the right end (beside it, it ran off the card).
+            RuleMark(y: .value("Average", label.y))
+                .foregroundStyle(.clear)
+                .annotation(position: label.under ? .bottom : .top, alignment: .trailing, spacing: 3) {
+                    Text("avg " + average.formatted(.number.precision(.fractionLength(1)))).font(.app(size: 11, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(RatingCircles.color(average))
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(HomeStyle.card.opacity(0.85), in: Capsule())
@@ -262,25 +317,29 @@ private struct SeriesRatingLine: View, Equatable {
         }
         .chartYScale(domain: 0...10)
         .chartXScale(domain: first...last)
-        .chartYAxis { AxisMarks(position: .leading, values: [0, 2, 4, 6, 8, 10]) { _ in AxisGridLine().foregroundStyle(.secondary.opacity(0.15)); AxisValueLabel() } }
+        .chartYAxis { AxisMarks(position: .leading, values: large ? [0, 5, 10] : [0, 2, 4, 6, 8, 10]) { value in
+            AxisGridLine().foregroundStyle(.secondary.opacity(0.15))
+            AxisValueLabel { if let n = value.as(Int.self) { Text(String(n)).font(.app(size: 11)).foregroundStyle(HomeStyle.soft) } }
+        } }
         .chartXAxis {
             AxisMarks(values: starts.enumerated().filter { $0.offset % step == 0 }.map { $0.element.index }) { value in
-                AxisValueLabel { if let index = value.as(Int.self), let season = starts.first(where: { $0.index == index })?.season { Text("S\(season)").font(.caption2) } }
+                AxisValueLabel { if let index = value.as(Int.self), let season = starts.first(where: { $0.index == index })?.season { Text("S\(season)").font(.app(size: 11)).foregroundStyle(HomeStyle.soft) } }
             }
         }
-        .chartXSelection(value: Binding(get: { selection.index }, set: { picked in
-            guard let picked, let index = nearest(picked, in: points.map { $0.episode.index }), index != selection.index else { return }
-            selection.index = index
-        }))
-        .chartGesture { proxy in
-            SpatialTapGesture().onEnded { proxy.selectXValue(at: $0.location.x) }
-                .simultaneously(with: DragGesture(minimumDistance: 8).onChanged { drag in
-                    guard abs(drag.translation.width) >= abs(drag.translation.height) else { return }
-                    proxy.selectXValue(at: drag.location.x)
-                })
+        .chartOverlay { proxy in
+            SeriesRatingMarker(proxy: proxy, points: points, selection: selection)
+            GeometryReader { area in
+                let pick = { (x: CGFloat) in
+                    guard let plot = proxy.plotFrame, let picked = proxy.value(atX: x - area[plot].minX, as: Double.self),
+                          let index = nearest(Int(picked.rounded()), in: points.map { $0.episode.index }), index != selection.index else { return }
+                    selection.index = index
+                }
+                Color.clear.contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().onEnded { pick($0.location.x) })
+                    .gesture(SeriesRatingScrub(move: pick))
+            }
         }
-        .chartOverlay { proxy in SeriesRatingMarker(proxy: proxy, points: points, selection: selection) }
-        .frame(height: 128)
+        .frame(height: large ? 174 : 128)
     }
 
     /// The line's colour by score, low at the bottom: purple, red, orange, yellow, green, then blue
@@ -298,6 +357,33 @@ private struct SeriesRatingLine: View, Equatable {
     }
     private func nearest(_ value: Int, in indexes: [Int]) -> Int? {
         indexes.min { abs($0 - value) < abs($1 - value) }
+    }
+}
+
+/// Along the chart, the finger picks an episode; up or down, the page scrolls. SwiftUI's drag took
+/// both, so the page stood still under a swipe that began on the chart (see Motion's SidePan).
+struct SeriesRatingScrub: UIGestureRecognizerRepresentable {
+    let move: (CGFloat) -> Void
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        pan.maximumNumberOfTouches = 1
+        return pan
+    }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        if recognizer.state == .began || recognizer.state == .changed { move(context.converter.localLocation.x) }
+    }
+    static func along(_ velocity: CGPoint) -> Bool { abs(velocity.x) > abs(velocity.y) }
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            return SeriesRatingScrub.along(pan.velocity(in: pan.view))
+        }
+        // The page's swipe back waits to see which way it goes; its scrolling doesn't have to.
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other is UIPanGestureRecognizer && !(other.view is UIScrollView)
+        }
     }
 }
 

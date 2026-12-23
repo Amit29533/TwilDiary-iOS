@@ -107,6 +107,47 @@ struct MostWatchedSection<Content: View>: View {
     }
 }
 
+/// A diary ranking can arrive before AniList resolves the staff identity.
+/// Never save a TMDB person ID as an AniList favourite.
+private struct VoiceFavouriteLookup: View {
+    let row: RankedRow
+    @Environment(DiaryStore.self) private var store
+    @State private var checking = false
+    @State private var unavailable = false
+    @State private var match: AniPerson?
+    var body: some View {
+        if let match {
+            FavouriteHeartButton(kind: .voice, ref: match.id, name: row.name, image: row.image, subtitle: row.detail)
+        } else {
+            Button { checking = true } label: {
+                Group {
+                    if checking { ProgressView().tint(.white) }
+                    else { Image(systemName: "heart").font(.app(size: 16, weight: .semibold)) }
+                }.foregroundStyle(.white).frame(width: 34, height: 34)
+                    .background(.black.opacity(0.55), in: Circle()).frame(width: 44, height: 44)
+            }.buttonStyle(.plain).disabled(checking)
+                .accessibilityLabel("Find " + row.name + " on AniList for favourites")
+                .task(id: checking) {
+                    guard checking else { return }
+                    defer { checking = false }
+                    #if DEBUG
+                    if store.isPreview { unavailable = true; return }
+                    #endif
+                    let found = await AniListClient.shared.staff(named: [row.name])
+                    guard !Task.isCancelled else { return }
+                    guard let actor = found[row.name] else { unavailable = true; return }
+                    match = actor
+                    if !FavouritesStore.shared.contains(.voice, actor.id) {
+                        FavouritesStore.shared.toggle(.voice, ref: actor.id, name: row.name, image: row.image, subtitle: row.detail, store: store)
+                    }
+                }
+                .alert("Couldn’t match this voice actor on AniList", isPresented: $unavailable) {
+                    Button("OK", role: .cancel) {}
+                } message: { Text("Try again later or open their profile to check their details.") }
+        }
+    }
+}
+
 struct MostWatchedShelf: View {
     let ranking: PeopleRankingRoute
     /// Three round photos with name and count, then a round See all (Statistics' reference design).
@@ -121,9 +162,11 @@ struct MostWatchedShelf: View {
                     VStack(spacing: 6) {
                         Artwork(path: person.row.image, title: person.row.name, alignment: .top).frame(width: 64, height: 64).clipShape(Circle())
                             .overlay(Circle().strokeBorder(HomeStyle.outline(0.1)))
-                        Text(person.row.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            .multilineTextAlignment(.center).lineLimit(2).truncationMode(.tail)
-                        Text(person.row.count).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                        Text(person.row.name.replacingOccurrences(of: "-", with: "\u{2011}"))
+                            .font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                            .multilineTextAlignment(.center).lineLimit(1)
+                            .allowsTightening(true).minimumScaleFactor(0.85).accessibilityLabel(person.row.name)
+                        Text(person.row.count).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     }.frame(maxWidth: .infinity).contentShape(Rectangle()).accessibilityElement(children: .combine)
                 }
             }
@@ -138,13 +181,13 @@ struct MostWatchedShelf: View {
         }
     }
     private var shelf: some View {
-        ScrollView(.horizontal) {
+        return ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 12) {
                 ForEach(Array(ranking.people.enumerated()), id: \.element.id) { index, person in
                     RankedPersonLink(person: person, identifier: ranking.identifier) {
                         VStack(alignment: .leading, spacing: 4) {
                             Color.clear.aspectRatio(0.83, contentMode: .fit)
-                                .overlay { Artwork(path: person.row.image, title: person.row.name, alignment: .top) }
+                                .overlay { Artwork(path: person.row.image, title: person.row.name, personPlaceholder: true, alignment: .top) }
                                 .clipShape(RoundedRectangle(cornerRadius: 18))
                                 .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HomeStyle.outline(0.08)))
                                 .overlay(alignment: .topLeading) {
@@ -155,16 +198,24 @@ struct MostWatchedShelf: View {
                                 }
                                 .padding(.bottom, 6)
                             Text(person.row.name).font(.app(size: 16, weight: .bold)).foregroundStyle(HomeStyle.primary)
-                                .lineLimit(1).truncationMode(.tail)
-                            Text([person.row.count, person.row.extra].compactMap { $0 }.joined(separator: " · "))
-                                .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.tail)
+                                .shelfNameLines()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(person.row.count)
+                                // Keep the next section fixed across tabs. Only voice actors
+                                // have a second statistic, separate from the one-line name.
+                                if let extra = person.row.extra { Text(extra) }
+                                else { Text(" ").accessibilityHidden(true) }
+                            }.font(.subheadline).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }.multilineTextAlignment(.leading).contentShape(Rectangle())
                             .accessibilityElement(children: .combine)
                     }
                     .overlay(alignment: .topTrailing) {
                         if let saved = person.favourite {
                             FavouriteHeartButton(kind: saved.kind, ref: saved.ref, name: person.row.name, image: person.row.image, subtitle: person.row.detail)
-                                .padding(-2)
+                                .padding(1)
+                        } else if case .voice = person.destination {
+                            VoiceFavouriteLookup(row: person.row).padding(1)
                         }
                     }
                     .containerRelativeFrame(.horizontal) { width, _ in min(150, max(100, (width - 36) / 2.85)) }

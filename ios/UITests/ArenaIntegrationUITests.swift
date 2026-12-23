@@ -86,9 +86,9 @@ import XCTest
         // Simkl: kept in sync below them, never the main tracker.
         XCTAssertTrue(app.buttons["settings-simkl"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["settings-simkl"].label.contains("Main"))
-        let actions = app.buttons["mdblist-actions"]
-        reveal(actions, app: app); actions.tap()
-        XCTAssertTrue(app.buttons["Check now"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["mdblist-actions"].exists)
+        XCTAssertTrue(app.buttons["mdblist-quick-sign-in"].exists)
+        XCTAssertFalse(app.buttons["trakt-actions"].exists)
         capture("Trackers and their actions", app: app)
     }
 }

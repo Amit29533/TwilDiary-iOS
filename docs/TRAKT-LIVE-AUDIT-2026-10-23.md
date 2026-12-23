@@ -41,7 +41,7 @@ After the tests, exports `(2)` and `(3)` bracketed disconnect/reconnect. Their S
 | Disconnect / OAuth reconnect         | Disconnected UI appeared, reconnect completed through OAuth for the same account, and the entire exported diary remained byte-for-byte identical.                                   |
 | Responsive review                    | History context, selectors, search and review controls rendered at 320, 393 and 1280 px with document width within the viewport.                                                    |
 
-Evidence: [Imported episode and original date](screenshots/trakt-live-imported-episode.png).
+Evidence: [Imported episode and original date](screenshots/trakt-live-imported-episode.jpg).
 
 The test-created/imported titles are Office Space, Horrible Bosses, I Want to Eat Your Pancreas, Silo, Spooky in Love and Plastic Memories. Wednesday gained the explicitly tested S1 E4 watch and has personal rating 6 after the temporary decimal test. These records remain available for inspection; the original backup remains local.
 

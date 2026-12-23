@@ -68,7 +68,7 @@ struct LibraryView: View {
             .onChange(of: filterScope) { _, _ in selected.formIntersection(filtered.map(\.id)); visibleLimit = 48 }
             .onChange(of: filtered.map(\.id)) { _, ids in selected.formIntersection(ids) }
             // Opens at half height; pulling it up by its top brings the whole board.
-            .sheet(isPresented: $showFilters) { filterSheet.presentationDetents([.medium, .large]).presentationContentInteraction(.resizes).presentationDragIndicator(.visible) }
+            .sheet(isPresented: $showFilters) { filterSheet.presentationDetents([.fraction(0.68), .large]).presentationContentInteraction(.resizes).presentationDragIndicator(.visible) }
             .sheet(item: $review) { value in CollectionReviewView(review: value) { selecting = false; selected = [] } }
             .sheet(item: $addingToList) { target in AddToListSheet(item: target.item) }
     }
@@ -81,7 +81,7 @@ struct LibraryView: View {
             Spacer(minLength: 8)
             Text("\(selected.count) selected").font(.app(size: 17, weight: .semibold)).foregroundStyle(Color(themed: "#f3f0f7")).accessibilityIdentifier("selection-count")
             Spacer(minLength: 8)
-            Button("All") { selected = Set(filtered.prefix(CollectionRequest.limit).map(\.id)) }.accessibilityLabel("Select all shown").accessibilityIdentifier("selection-all")
+            CollectionBatchPicker(titles: filtered, selected: $selected).accessibilityIdentifier("selection-all")
         }.font(.app(size: 16, weight: .semibold)).tint(theme.accent).padding(.horizontal, 18).frame(height: 54)
     }
     /// Jellyfin keeps the titles on the owner's Jellyfin server; every other filter still applies.
@@ -96,15 +96,15 @@ struct LibraryView: View {
                     let empty = !on && (counts[key] ?? 0) == 0
                     Button { status = on ? "all" : key } label: {
                         HStack(spacing: 7) {
-                            Circle().fill(Self.statusDot(key)).frame(width: 8, height: 8).opacity(empty ? 0.4 : 1)
-                            Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(on ? HomeStyle.chipText : empty ? HomeStyle.muted : HomeStyle.primary)
+                            Circle().fill(on ? theme.ink : Self.statusDot(key)).frame(width: 8, height: 8).opacity(empty ? 0.4 : 1)
+                            Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(on ? theme.ink : empty ? HomeStyle.secondary : HomeStyle.primary)
                             Text("\(counts[key] ?? 0)").font(.app(size: 13, weight: .semibold)).monospacedDigit()
-                                .foregroundStyle(on ? HomeStyle.chipText.opacity(0.8) : HomeStyle.secondary)
-                        }.padding(.horizontal, 14).frame(height: 40)
-                            .background(on ? HomeStyle.chip : HomeStyle.round, in: Capsule())
+                                .foregroundStyle(on ? theme.ink : HomeStyle.secondary)
+                        }.padding(.horizontal, 14).frame(minHeight: 44)
+                            .background(on ? Studio.actionFill : HomeStyle.round, in: Capsule())
                             .overlay(Capsule().strokeBorder(on ? HomeStyle.chipText.opacity(0.5) : HomeStyle.dateChipBorder, lineWidth: on ? 1 : HomeStyle.hairline))
                             .contentShape(Capsule())
-                    }.buttonStyle(.plain).accessibilityLabel(name).accessibilityValue("\(counts[key] ?? 0) titles")
+                    }.buttonStyle(.plain).accessibilityLabel(name).accessibilityValue((counts[key] ?? 0).counted("title", "titles"))
                         .accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("library-status-" + key)
                 }
                 // Lists: the ones you saved from anywhere and yours on Trakt.
@@ -115,13 +115,15 @@ struct LibraryView: View {
                         if !SavedLists.shared.all.isEmpty {
                             Text("\(SavedLists.shared.all.count)").font(.app(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.secondary)
                         }
-                    }.padding(.horizontal, 14).frame(height: 40)
+                    }.padding(.horizontal, 14).frame(minHeight: 44)
                         .background(HomeStyle.round, in: Capsule())
                         .overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
                         .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityIdentifier("library-lists")
             }.padding(.horizontal, 14)
         }.scrollIndicators(.hidden).padding(.vertical, 6)
+            // The same tick as the category pills above.
+            .haptic(.selection, trigger: status)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Motion.swipeSpace)) } action: { chipRow = $0 }
     }
     /// Watching in the accent, Planned grey, Completed green (design), Dropped red.
@@ -136,7 +138,17 @@ struct LibraryView: View {
         }
     }
     private var sortRow: some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { sortMenu.fixedSize(); Spacer(minLength: 0); layoutTools }
+            VStack(alignment: .leading, spacing: 8) {
+                sortMenu
+                HStack { layoutTools; Spacer(minLength: 0) }
+            }
+        }.padding(.horizontal, Gap.gutter).padding(.bottom, 6)
+    }
+
+    private var sortMenu: some View {
+        Group {
             Menu {
                 Picker("Order", selection: $sort) {
                     Text("Recently added").tag(LibraryQuery.Sort.added); Text("Library order").tag(LibraryQuery.Sort.library)
@@ -144,32 +156,29 @@ struct LibraryView: View {
                     Text("Highest rating").tag(LibraryQuery.Sort.score)
                 }
             } label: {
-                FilterPill(label: sortLabel, icon: "arrow-down-up")
+                FilterPill(label: sortLabel, icon: "arrow-down-up", compact: true)
             }.accessibilityLabel("Sort").accessibilityValue(sortLabel).accessibilityIdentifier("library-order")
-            Spacer(minLength: 0)
+        }
+    }
+    @ViewBuilder private var layoutTools: some View {
             Button { showFilters = true } label: {
                 roundTool("sliders-horizontal").overlay(alignment: .topTrailing) {
                     if activeFilterCount > 0 {
                         Text("\(activeFilterCount)").font(.app(size: 11, weight: .bold)).foregroundStyle(theme.ink)
-                            .frame(minWidth: 18, minHeight: 18).background(theme.accent, in: Circle()).offset(x: 3, y: -3)
+                            .frame(minWidth: 18, minHeight: 18).background(Studio.actionFill, in: Circle()).offset(x: 3, y: -3)
                     }
                 }
             }.buttonStyle(.plain).accessibilityLabel("Filters").accessibilityValue(activeFilterCount == 0 ? "None" : "\(activeFilterCount) active").accessibilityIdentifier("library-filters")
             if !selecting {
-                Button { cycleLayout() } label: { roundTool(layout == .grid ? "layout-grid" : layout == .list ? "list" : "rows-3") }
-                    .buttonStyle(.plain).accessibilityLabel(nextLayoutLabel).accessibilityValue(layout.rawValue.capitalized).accessibilityIdentifier("library-layout")
+                StudioLayoutSwitch(grid: Binding(get: { layout == .grid }, set: { list = !$0 && !genreRows }),
+                                   identifier: "library-layout", shelves: $genreRows)
             }
-        }.padding(.leading, 18).padding(.trailing, 14).padding(.bottom, 6)
     }
     private func roundTool(_ icon: String) -> some View {
         DiaryIcon(name: icon, size: 19).foregroundStyle(Color(themed: "#c5c0cf")).frame(width: 44, height: 44)
             .background(Color.primary.opacity(0.08), in: Circle()).contentShape(Circle())
     }
     /// The toggle names what it switches to: Grid → List → Shelves → Grid.
-    private var nextLayoutLabel: String { switch layout { case .grid: "List layout"; case .list: "Genre sections"; case .shelves: "Grid layout" } }
-    private func cycleLayout() {
-        switch layout { case .grid: list = true; genreRows = false; case .list: list = false; genreRows = true; case .shelves: list = false; genreRows = false }
-    }
     private var sortLabel: String {
         switch sort { case .added: "Recently added"; case .title: "Title A–Z"; case .year: "Newest year"; case .score: "Highest rating"; case .library: "Library order" }
     }
@@ -178,21 +187,44 @@ struct LibraryView: View {
 
     /// True full screen: the whole header (logo, title, Select) scrolls with the collection.
     private var libraryHeader: some View {
-        PageHeader(name: "Library", count: "\(collection.count) \(collection.count == 1 ? "title" : "titles")", height: 54)
+        let total = collection.count
+        let scope = category != .all || status != "all" || activeFilterCount > 0
+        let count = scope ? "\(filtered.count.formatted()) of \(total.formatted())" : total.formatted()
+        return PageHeader(name: "Library", count: status == "jellyfin"
+            ? "\(visibleResultCount) on Jellyfin"
+            : count + (total == 1 ? " title" : " titles"), height: 54)
     }
     private var collectionContent: some View {
         EdgeToEdgeScroll {
             VStack(spacing: 0) {
                 if !selecting { libraryHeader }
-                CategoryPicker(selection: Binding(get: { category }, set: { category = $0 }))
+                let picker = CategoryPicker(selection: Binding(get: { category }, set: { category = $0 }))
+                ViewThatFits(in: .horizontal) {
+                    if ThemeStore.current.native {
+                        picker
+                    } else {
+                        picker.fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ScrollView(.horizontal) { picker }.scrollIndicators(.hidden)
+                }
                 statusChips
                 sortRow
+                if activeFilterCount > 0 && !selecting {
+                    HStack {
+                        Text(activeFilterNames.joined(separator: " · ")).font(.subheadline)
+                            .foregroundStyle(HomeStyle.secondary).lineLimit(2)
+                        Spacer(minLength: 8)
+                        Button("Reset") { clearFilters() }.font(.subheadline.bold())
+                            .frame(minHeight: 44).accessibilityLabel("Reset all library filters")
+                    }.padding(.horizontal, 14)
+                }
                 if ratingSource == .trakt || ratingSource == .mdblist {
                     if store.communityRatings.loading { ratingStatus("Loading community ratings…") }
                     else if store.communityRatings.unavailable {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("Some \(ratingSource.label) ratings are unavailable.").font(.app(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                            Button("Retry") { Task { await store.loadPublicRatings(collection, source: ratingSource, retry: true) } }.font(.app(size: 12, weight: .semibold)).accessibilityIdentifier("ratings-retry")
+                        HStack(spacing: 8) {
+                            Text("Some \(ratingSource.label) ratings are unavailable.").font(.subheadline).foregroundStyle(HomeStyle.primary).frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Retry") { Task { await store.loadPublicRatings(collection, source: ratingSource, retry: true) } }.font(.subheadline.bold()).frame(minHeight: 44).accessibilityIdentifier("ratings-retry")
                         }.padding(.horizontal, 14).padding(.bottom, 10)
                     }
                 }
@@ -200,7 +232,14 @@ struct LibraryView: View {
                 else if collection.isEmpty { DiaryEmptyState(title: "Nothing here just yet", description: "Add a movie or show to start your library.").padding(.horizontal, 14).padding(.top, 20) }
                 else if filtered.isEmpty && jellyfinExtras.isEmpty { noMatches }
                 else {
-                    if !filtered.isEmpty { diaryTitles }
+                    if status == "jellyfin", !filtered.isEmpty, !selecting {
+                        HStack {
+                            Text("In your diary").font(.app(size: 22, weight: .bold))
+                            CountPill(count: filtered.count)
+                            Spacer()
+                        }.padding(.horizontal, 14).padding(.bottom, 10)
+                    }
+                    if !filtered.isEmpty { diaryTitles.layoutFade(layout.rawValue) }
                     jellyfinSection
                 }
             }.padding(.bottom, selecting ? 90 : 24)
@@ -224,7 +263,7 @@ struct LibraryView: View {
                     Text("Not in your diary").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
                     CountPill(count: extras.count)
                 }.frame(minHeight: Gap.headingRow).accessibilityElement(children: .combine).accessibilityIdentifier("library-jellyfin-extras")
-                Text("On your Jellyfin. Open one to add it.").font(.app(size: 13)).foregroundStyle(.secondary)
+                Text(extras.contains(where: { $0.tmdb == nil }) ? "Open a title to add it or match it to your diary." : "On your Jellyfin. Open one to add it.").font(.app(size: 13)).foregroundStyle(.secondary)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Gap.item, alignment: .top), count: posterSize.columns), alignment: .leading, spacing: Gap.gridRow) {
                     ForEach(extras) { JellyfinEntryCard(entry: $0) }
                 }
@@ -270,8 +309,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: Gap.section) {
           VStack(alignment: .leading, spacing: Gap.heading) {
             HStack(spacing: 10) {
-                Text("All titles").font(.app(size: 22, weight: .bold)).tracking(-0.22)
-                CountPill(count: filtered.count)
+                Text(category == .all ? "All titles" : category.rawValue).font(.app(size: 22, weight: .bold)).tracking(-0.22)
                 Spacer()
             }.frame(minHeight: Gap.headingRow)
             VStack(alignment: .leading, spacing: 14) {
@@ -324,7 +362,7 @@ struct LibraryView: View {
             Text("No titles match").font(.app(size: 17, weight: .semibold)).foregroundStyle(Color(themed: "#f3f0f7"))
             Text(activeFilterNames.joined(separator: " · ")).font(.app(size: 14)).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("Clear filters") { clearFilters() }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                .padding(.horizontal, 18).frame(height: 40).background(HomeStyle.chip, in: Capsule()).buttonStyle(.plain).padding(.top, 6)
+                .padding(.horizontal, 18).frame(minHeight: 44).background(HomeStyle.chip, in: Capsule()).buttonStyle(.plain).padding(.top, 6)
         }.frame(maxWidth: .infinity).padding(.vertical, 40).padding(.horizontal, 24)
     }
     private var skeleton: some View {
@@ -348,11 +386,11 @@ struct LibraryView: View {
             }.buttonStyle(.plain).disabled(store.busy || (!on && selected.count >= CollectionRequest.limit))
                 .accessibilityIdentifier("select-title-" + title.id).accessibilityAddTraits(on ? .isSelected : [])
         } else {
-            CardLink(value: title.id) { Group { if row { LibraryListRow(title: title) } else { LibraryPosterCard(title: title) } }.zoomSource(ZoomID.title(title.id)) }
+            CardLink(value: title.id) { Group { if row { LibraryListRow(title: title) } else { LibraryPosterCard(title: title) } } }
                 .buttonStyle(.springPress).contentShape(Rectangle()).accessibilityIdentifier("title-" + title.id)
                 .contextMenu {
                     Button("Select", systemImage: "checkmark.circle") { selecting = true; selected = [title.id] }
-                    Button(title.favorite ? "Remove favorite" : "Favorite", systemImage: title.favorite ? "heart.slash" : "heart") { review = CollectionReview(titles: [title], change: .favorite(!title.favorite)) }
+                    Button(title.favorite ? "Remove favourite" : "Favourite", systemImage: title.favorite ? "heart.slash" : "heart") { review = CollectionReview(titles: [title], change: .favorite(!title.favorite)) }
                     Button(title.queued == true ? "Remove from Queue" : "Add to Queue", systemImage: "text.badge.plus") { review = CollectionReview(titles: [title], change: .queue(title.queued != true)) }
                     if title.tmdbId != nil { Button("Add to list", systemImage: "list.bullet.rectangle") { addingToList = ListTarget(item: DiscoveryTools.item(title)) } }
                     Button("Move to Trash", systemImage: "trash", role: .destructive) {
@@ -377,7 +415,7 @@ struct LibraryView: View {
         let chosen = filtered.filter { selected.contains($0.id) }
         return GlassEffectContainer {
             HStack(spacing: 0) {
-                barButton("Favorite", icon: "heart", identifier: "selection-favorite") { prepareReview(.favorite(!chosen.allSatisfy(\.favorite))) }
+                barButton("Favourite", icon: "heart", identifier: "selection-favorite") { prepareReview(.favorite(!chosen.allSatisfy(\.favorite))) }
                 barButton("Queue", icon: "download", identifier: "selection-queue") { prepareReview(.queue(!chosen.allSatisfy { $0.queued == true })) }
                 Menu {
                     ForEach(["planned", "watching", "completed", "dropped"], id: \.self) { value in Button(value.capitalized) { prepareReview(.status(value)) } }
@@ -391,7 +429,7 @@ struct LibraryView: View {
         Button(action: action) { barLabel(name, icon: icon, color: color) }.buttonStyle(.plain).frame(maxWidth: .infinity).accessibilityIdentifier(identifier)
     }
     private func barLabel(_ name: String, icon: String, color: Color) -> some View {
-        VStack(spacing: 3) { DiaryIcon(name: icon, size: 20); Text(name).font(.app(size: 11, weight: .medium)) }
+        VStack(spacing: 3) { DiaryIcon(name: icon, size: 20); Text(name).font(.app(size: 12, weight: .medium)) }
             .foregroundStyle(color).frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
     }
     private func prepareReview(_ change: CollectionChange) { let titles = filtered.filter { selected.contains($0.id) }; if !titles.isEmpty { review = CollectionReview(titles: titles, change: change) } }
@@ -410,6 +448,9 @@ struct LibraryView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    Text("Filters apply as you choose them. Closing keeps your changes.")
+                        .font(.app(size: 14)).foregroundStyle(HomeStyle.soft)
+                        .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
                     sheetLabel("Genre", detail: genres.isEmpty ? nil : "\(genres.count) selected")
                     let allGenres = genreCounts
                     // The six most common, then "N more" for the rest (any chosen one always shows).
@@ -418,7 +459,7 @@ struct LibraryView: View {
                         ForEach(visible, id: \.0) { name, count in
                             let on = genres.contains(name)
                             sheetChip(name, count: count, on: on) { var value = genres; if on { value.remove(name) } else { value.insert(name) }; genres = value }
-                                .accessibilityLabel(name).accessibilityValue("\(count) titles").accessibilityIdentifier("filter-genre-" + name)
+                                .accessibilityLabel(name).accessibilityValue(count.counted("title", "titles")).accessibilityIdentifier("filter-genre-" + name)
                         }
                         if allGenres.count > visible.count || showAllGenres && allGenres.count > 6 {
                             Button { withAnimation(.smooth(duration: 0.25)) { showAllGenres.toggle() } } label: {
@@ -426,7 +467,7 @@ struct LibraryView: View {
                                     Text(showAllGenres ? "Fewer" : "\(allGenres.count - visible.count) more")
                                     Image(systemName: showAllGenres ? "chevron.up" : "chevron.down").contentTransition(.symbolEffect(.replace)).font(.app(size: 11, weight: .bold))
                                 }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                                    .padding(.horizontal, 16).frame(height: 42)
+                                    .padding(.horizontal, 16).frame(minHeight: 44)
                                     .overlay(Capsule().strokeBorder(HomeStyle.chipText.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
                             }.buttonStyle(.plain).accessibilityIdentifier("filter-genre-more")
                         }
@@ -455,7 +496,7 @@ struct LibraryView: View {
                             sheetChip("\(least)+", on: minScore == least) { minScore = least }.accessibilityIdentifier("filter-rating-\(least)")
                         }
                     }
-                    sheetLabel("Show")
+                    sheetLabel("Options")
                     VStack(spacing: 0) {
                         Button { shelfName = activeFilterNames.joined(separator: " · "); namingShelf = true } label: {
                             HStack(spacing: 12) {
@@ -466,7 +507,7 @@ struct LibraryView: View {
                         }.buttonStyle(.plain).disabled(activeFilterNames.isEmpty).opacity(activeFilterNames.isEmpty ? 0.45 : 1)
                             .accessibilityIdentifier("filter-save-shelf")
                         SettingsDivider()
-                        Toggle(isOn: $favoritesOnly) { Text("Favorites only").font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).frame(maxWidth: .infinity, alignment: .leading) }
+                        Toggle(isOn: $favoritesOnly) { Text("Favourites only").font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).frame(maxWidth: .infinity, alignment: .leading) }
                             .toggleStyle(SettingsToggleStyle()).padding(.horizontal, 16).frame(minHeight: 58).accessibilityIdentifier("filter-favorites")
                         SettingsDivider()
                         Button { showFilters = false; openTrash() } label: {
@@ -482,16 +523,13 @@ struct LibraryView: View {
             }
             // The result button stays pinned while the filters scroll.
             .safeAreaInset(edge: .bottom) {
-                Button { showFilters = false } label: { Text("Show \(filtered.count) \(filtered.count == 1 ? "title" : "titles")") }
-                    .buttonStyle(SettingsPrimaryButtonStyle()).padding(.horizontal, 20).padding(.vertical, 8).accessibilityIdentifier("filter-show")
-                    // Solid under the button down to the screen edge, so chips never show beneath it.
-                    .background(alignment: .bottom) {
-                        LinearGradient(stops: [.init(color: Color(themed: "#111116").opacity(0), location: 0), .init(color: Color(themed: "#111116"), location: 0.4)],
-                                       startPoint: .top, endPoint: .bottom)
-                            .padding(.top, -24).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
-                    }
+                Button { showFilters = false } label: { Text("Show " + visibleResultCount.counted("title", "titles")) }
+                    .buttonStyle(LabShowButtonStyle()).padding(.horizontal, 20).padding(.vertical, 12).accessibilityIdentifier("filter-show")
+                    .filterFooter(Color(themed: "#111116"))
             }
             .navigationTitle("Filters").navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color(themed: "#111116"), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showFilters = false } label: {
@@ -499,7 +537,7 @@ struct LibraryView: View {
                     }.accessibilityLabel("Close")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { genres = []; tag = ""; drive = ""; favoritesOnly = false; minScore = 0 } label: { Text("Clear").lineLimit(1).fixedSize() }
+                    Button { clearFilters() } label: { Text("Reset").lineLimit(1).fixedSize() }
                         .font(.app(size: 15, weight: .semibold)).disabled(activeFilterCount == 0)
                 }
             }
@@ -519,8 +557,8 @@ struct LibraryView: View {
                 if let icon { Image(systemName: icon).font(.app(size: 13)).foregroundStyle(on ? ThemeStore.current.accentInk : HomeStyle.secondary) }
                 Text(label).font(.app(size: 15, weight: .semibold)).foregroundStyle(on ? ThemeStore.current.accentInk : HomeStyle.primary).lineLimit(1)
                 if let count { Text(count.formatted()).font(.app(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(on ? ThemeStore.current.accentInk.opacity(0.7) : HomeStyle.secondary) }
-            }.padding(.horizontal, 16).frame(height: 42)
-                .pillSurface(chosen: on ? theme.accent : nil)
+            }.padding(.horizontal, 16).frame(minHeight: 44)
+                .pillSurface(chosen: on ? Studio.actionFill : nil)
                 .contentShape(Capsule())
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
@@ -546,7 +584,7 @@ struct LibraryView: View {
     private var collectionTags: [String] { Array(Set(collection.flatMap { $0.tags ?? [] })).sorted() }
     private var collection: [MediaTitle] { store.activeTitles }
     private var trashCount: Int { store.phoneOnly ? PhoneTrash.shared.titles.count : store.workspace.titles.count { $0.deletedAt != nil } }
-    private var activeFilterCount: Int { genres.count + (tag.isEmpty ? 0 : 1) + (drive.isEmpty ? 0 : 1) + (favoritesOnly ? 1 : 0) + (minScore > 0 ? 1 : 0) }
+    private var activeFilterCount: Int { activeFilterNames.count }
     private var activeFilterNames: [String] {
         var names: [String] = []
         if category != .all { names.append(category.rawValue) }
@@ -554,7 +592,7 @@ struct LibraryView: View {
         names += genres.sorted()
         if !tag.isEmpty { names.append(tag) }
         if !drive.isEmpty { names.append(driveLabel) }
-        if favoritesOnly { names.append("Favorites") }
+        if favoritesOnly { names.append("Favourites") }
         if minScore > 0 { names.append("Rated \(minScore)+") }
         return names
     }
@@ -578,13 +616,14 @@ struct LibraryView: View {
     }
     /// Jellyfin titles not in the diary, shown under the Jellyfin chip (not while selecting:
     /// only diary titles can be changed together).
+    private var visibleResultCount: Int { filtered.count + jellyfinExtras.count }
     private var jellyfinExtras: [JellyfinEntry] {
         status == "jellyfin" && !selecting ? extras(genres: genres, drive: drive, favorites: favoritesOnly) : []
     }
     /// Matched against the whole Jellyfin list once per change of either list (and these filters): it
     /// was matched on every draw, twice with the Jellyfin chip chosen (its count and its titles).
     private func extras(genres: Set<String>, drive: String, favorites: Bool) -> [JellyfinEntry] {
-        guard tag.isEmpty else { return [] }
+        guard tag.isEmpty, minScore == 0 else { return [] }
         let disk = diskKey(drive), category = categoryKey, order = sort
         let key = ["library.jellyfin", String(jellyfin.revision), category, genres.sorted().joined(separator: ","), disk, String(favorites), String(describing: order)]
             .joined(separator: "|")
@@ -654,18 +693,10 @@ struct LibraryPosterCard: View {
     @Environment(DiaryStore.self) private var store
     private var ratingSource: PublicRatingSource { TilePrefs.shared.ratingSource }
     private var theme: DiaryTheme { TilePrefs.shared.theme }
-    private var showsRating: Bool { TilePrefs.shared.posterRatings }
     private var showsCaption: Bool { TilePrefs.shared.posterCaptions }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Artwork(path: title.poster, title: title.name, initialsOnly: false).posterAspect()
-                .overlay(alignment: .topLeading) {
-                    if showsRating, let score {
-                        HStack(spacing: 3) { Image(systemName: "star.fill").font(.app(size: 9)).foregroundStyle(Color(themed: "#ffc83d")); Text(score.formatted(.number.precision(.fractionLength(1)))) }
-                            .font(.app(size: 12, weight: .bold)).foregroundStyle(.white)
-                            .padding(.horizontal, 7).frame(height: 22).background(.black.opacity(0.72), in: Capsule()).padding(6)
-                    }
-                }
+            Artwork(path: title.poster, title: title.name, initialsOnly: false, posterScore: score, scoreCorner: .topLeading).posterAspect()
                 .overlay(alignment: .topTrailing) {
                     if !selecting, let icon = stateIcon { DiaryIcon(name: icon, size: 14).foregroundStyle(.white).frame(width: 24, height: 24).background(.black.opacity(0.6), in: Circle()).padding(6) }
                 }
@@ -678,8 +709,8 @@ struct LibraryPosterCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                 .overlay(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)).strokeBorder(HomeStyle.outline(0.08)))
             if showsCaption {
-                Text(title.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(Color(themed: "#f3f0f7")).lineLimit(1).padding(.top, 6)
-                Text([title.year.map(String.init), title.categoryName].compactMap { $0 }.joined(separator: " · ")).font(.app(size: 11)).foregroundStyle(Color(themed: "#a09aa9")).lineLimit(1).padding(.top, 2)
+                Text(title.name).posterTitle()
+                PosterYearAndKind(year: title.year, kind: title.categoryName)
             }
         }.contentShape(Rectangle()).accessibilityElement(children: .ignore).accessibilityLabel(title.name)
             .accessibilityValue(Self.details(title, score: score, progress: progress, present: present))
@@ -698,7 +729,7 @@ struct LibraryPosterCard: View {
     static func details(_ title: MediaTitle, score: Double?, progress: Double, present: Bool) -> String {
         [title.categoryName, title.status.capitalized, score.map { "Rating " + $0.formatted(.number.precision(.fractionLength(1))) },
          title.status != "completed" && progress > 0 ? "\(Int((progress * 100).rounded())) percent watched" : nil,
-         title.favorite ? "Favorite" : nil, title.queued == true ? "In Queue" : nil, present ? "On your PC" : nil].compactMap { $0 }.joined(separator: ", ")
+         title.favorite ? "Favourite" : nil, title.queued == true ? "In Queue" : nil, present ? "On your PC" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -719,17 +750,19 @@ struct LibraryListRow: View {
                 Text(title.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(Color(themed: "#f3f0f7")).lineLimit(1)
                 Text(([title.year.map(String.init), title.categoryName, title.genres.first]).compactMap { $0 }.joined(separator: " · ")).font(.app(size: 12)).foregroundStyle(Color(themed: "#a09aa9")).lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(title.status.capitalized).font(.app(size: 11, weight: .medium)).foregroundStyle(Color(themed: "#c5c0cf"))
-                        .padding(.horizontal, 8).frame(height: 20).overlay(Capsule().strokeBorder(HomeStyle.outline(0.16)))
-                    if let score { Text(score.formatted(.number.precision(.fractionLength(1)))).font(.app(size: 12)).foregroundStyle(Color(themed: "#a09aa9")) }
+                    Text(title.status.capitalized).font(.app(size: 12, weight: .medium)).foregroundStyle(Color(themed: "#c5c0cf"))
+                        .padding(.horizontal, 8).frame(minHeight: 24).overlay(Capsule().strokeBorder(HomeStyle.outline(0.16)))
+                    if let score {
+                        Label("\(ratingSource.label) \(score.formatted(.number.precision(.fractionLength(1))))", systemImage: "star.fill")
+                            .font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.primary)
+                    }
                 }.padding(.top, 2)
             }
             Spacer(minLength: 0)
             if let selected {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.app(size: 22)).contentTransition(ThemeStore.current.native ? .symbolEffect(.replace) : .identity).foregroundStyle(selected ? theme.accent : Color(themed: "#a09aa9"))
             } else { DiaryIcon(name: "chevron-right", size: 15).foregroundStyle(Color(themed: "#a09aa9")) }
-        }.padding(10).background(Color(themed: "#16151b"), in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected == true ? theme.accent.opacity(0.7) : Color.primary.opacity(0.1)))
+        }.padding(10).mediaSurface(highlight: selected == true ? theme.accent : nil)
             .contentShape(Rectangle()).accessibilityElement(children: .ignore).accessibilityLabel(title.name)
             .accessibilityValue(LibraryPosterCard.details(title, score: score, progress: store.libraryProgress(title), present: store.hasPresentLocation(title.id)))
     }
@@ -774,7 +807,7 @@ struct GlanceView: View {
                         } label: {
                             HStack(spacing: 6) { Text(sort.wrappedValue.label); Image(systemName: "chevron.down").font(.app(size: 11, weight: .bold)) }
                                 .font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                .padding(.horizontal, 14).frame(height: 40).pillSurface(border: nil)
+                                .padding(.horizontal, 14).frame(minHeight: 44).pillSurface(border: nil)
                                 .overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
                         }.accessibilityLabel("Order").accessibilityValue(sort.wrappedValue.label).accessibilityIdentifier("glance-sort")
                         Spacer(minLength: 0)
@@ -860,5 +893,32 @@ struct GlanceView: View {
         let progress = chosen == .almostDone ? Dictionary(uniqueKeysWithValues: titles.map { ($0.id, store.libraryProgress($0)) }) : [:]
         let activity = chosen == .recentlyUpdated ? store.glanceActivity : [:]
         return GlanceOverview.order(titles, sort: chosen, lastActivity: activity, progress: progress)
+    }
+}
+
+/// Large selections replace the current selection with a single server-sized batch.
+struct CollectionBatchPicker: View {
+    let titles: [MediaTitle]
+    @Binding var selected: Set<String>
+    private let limit = CollectionRequest.limit
+
+    var body: some View {
+        if titles.count <= limit {
+            let ids = Set(titles.map(\.id))
+            let clear = !ids.isEmpty && selected == ids
+            Button(clear ? "Select none" : "Select all") { selected = clear ? [] : ids }
+                .disabled(ids.isEmpty)
+        } else {
+            Menu("Batches") {
+                ForEach(0..<((titles.count + limit - 1) / limit), id: \.self) { index in
+                    let first = index * limit
+                    let end = min(first + limit, titles.count)
+                    Button("Select \(first + 1)–\(end)") {
+                        selected = Set(titles[first..<end].map(\.id))
+                    }
+                }
+                Button("Select none") { selected = [] }
+            }
+        }
     }
 }

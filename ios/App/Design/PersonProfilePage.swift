@@ -92,30 +92,30 @@ struct PersonProfilePage<Content: View>: View {
                     Text(parts.first ?? name).foregroundStyle(.white)
                     // Design Lab: one colour (the accent second name read as a link).
                     if parts.count > 1 { Text(parts[1]).foregroundStyle(Studio.on(.personName) ? Color.white : theme.accent) }
-                }.font(.app(size: fit.nameSize, weight: .bold)).tracking(-0.9).lineLimit(3).truncationMode(.tail).minimumScaleFactor(0.8)
+                }.font(.app(size: dynamicType.isAccessibilitySize ? max(26, fit.nameSize) : fit.nameSize, weight: .bold)).tracking(-0.9).lineLimit(3).truncationMode(.tail).minimumScaleFactor(0.8)
                     .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
                     .accessibilityElement(children: .combine).accessibilityIdentifier(identifier + "-name")
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         CompactHeaderTransition.progress(nameBottom: proxy.frame(in: .named("profile-scroll")).maxY - topInset)
                     } action: { header.update($0) }
                 if let native = ProfileText.line(nativeName), native != ProfileText.line(name) {
-                    Text(native).font(.app(size: 14)).foregroundStyle(.white.opacity(0.8)).lineLimit(2).truncationMode(.tail).padding(.top, 4)
+                    Text(native).font(.app(size: dynamicType.isAccessibilitySize ? 17 : 14)).foregroundStyle(.white.opacity(0.85)).lineLimit(dynamicType.isAccessibilitySize ? nil : 2).truncationMode(.tail).padding(.top, 4)
                         .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
                 }
                 if let role = ProfileText.line(role) {
-                    Text(role).font(.app(size: 17)).foregroundStyle(.white.opacity(0.62)).lineLimit(1).padding(.top, 4)
+                    Text(role).font(.app(size: dynamicType.isAccessibilitySize ? 18 : 17)).foregroundStyle(.white.opacity(0.78)).lineLimit(dynamicType.isAccessibilitySize ? nil : 1).padding(.top, 4)
                         .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
                 }
                 // The facts sit together (16 pt values, no dividers), so Born, Age and Birthplace
                 // usually all fit beside the photo.
                 ForEach(fit.beside.map { heroFacts[$0] }) { fact in
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) { Image(systemName: fact.icon).font(.app(size: 11)); Text(fact.label) }.font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
+                        HStack(spacing: 6) { Image(systemName: fact.icon).font(.app(size: 11)); Text(fact.label) }.font(.app(size: dynamicType.isAccessibilitySize ? 15 : 13)).foregroundStyle(HomeStyle.secondary)
                         Text(fact.value).font(.app(size: 16, weight: .semibold)).foregroundStyle(.white).lineLimit(2).truncationMode(.tail).minimumScaleFactor(0.85)
                     }.padding(.vertical, 6).accessibilityElement(children: .combine).accessibilityIdentifier(fact.id)
                 }.padding(.top, heroFacts.isEmpty ? 0 : 8)
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.horizontal, 14).padding(.top, topInset + 64).padding(.bottom, 8)
+        }.padding(.horizontal, 14).padding(.top, topInset + (backdrop == nil ? 16 : 64)).padding(.bottom, 8)
             .background(alignment: .top) {
                 if ProfileHeaderDebug.showsPattern {
                     // UI tests: stripes under the toolbar prove the header stays sharp there.
@@ -177,7 +177,12 @@ private struct ProfileCompactName: View {
     let state: CompactHeaderState
     var body: some View {
         HStack(spacing: 8) {
-            Artwork(path: image, title: name, alignment: .top).frame(width: 28, height: 28).clipShape(Circle())
+            if let image {
+                Artwork(path: image, title: name, alignment: .top).frame(width: 28, height: 28).clipShape(Circle())
+            } else {
+                Text(String(name.prefix(1))).font(.app(size: 14, weight: .bold))
+                    .frame(width: 28, height: 28).background(HomeStyle.chip, in: Circle())
+            }
             Text(name).font(.app(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.tail)
         }.frame(height: 28)
             .foregroundStyle(.white).opacity(Double(state.progress))
@@ -204,6 +209,7 @@ private struct ProfileFavourite: View {
         } label: {
             // The bar's own Liquid Glass (same as the back button beside it).
             Image(systemName: saved ? "heart.fill" : "heart").contentTransition(.symbolEffect(.replace)).symbolEffect(.bounce, value: saved).font(.app(size: 17, weight: .semibold)).foregroundStyle(theme.accent)
+                .frame(width: 40, height: 40).background(.black.opacity(0.72), in: Circle())
         }.buttonStyle(.plain).accessibilityLabel(saved ? "Remove from favourites" : "Add to favourites")
             .accessibilityValue(saved ? "Saved" : "Not saved").accessibilityIdentifier(identifier)
             .haptic(.selection, trigger: feedback)
@@ -215,7 +221,7 @@ struct ProfileBiography: View {
     @Binding var expanded: Bool
     var identifier = "profile-biography"
     var collapsedLines = 4
-    var style: Font = .body
+    var style: Font = .app(size: 17)
     var moreLabel = "More"
     var lessLabel = "Less"
     @State private var fullHeight: CGFloat = 0
@@ -237,8 +243,8 @@ struct ProfileBiography: View {
                     }
                 if overflows {
                     Button { expanded = true } label: {
-                        HStack(spacing: 5) { Text(moreLabel); Image(systemName: "chevron.right").font(.caption) }
-                            .font(.subheadline).frame(minHeight: 44)
+                        HStack(spacing: 5) { Text(moreLabel); Image(systemName: "chevron.right").font(.app(size: 12)) }
+                            .font(.app(size: 15)).frame(minHeight: 44)
                     }.buttonStyle(.plain).foregroundStyle(ThemeStore.current.native ? Color(uiColor: .label) : HomeStyle.chipText).fontWeight(.semibold)
                         .accessibilityLabel("Read the whole " + (identifier == "profile-aliases" ? "list of names" : "biography"))
                 }
@@ -247,7 +253,7 @@ struct ProfileBiography: View {
                 .onChange(of: String(text.characters)) { _, _ in expanded = false }
                 .sheet(isPresented: $expanded) {
                     NavigationStack {
-                        ScrollView { prose.lineLimit(nil).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(20) }
+                        ScrollView { Text(text).font(.body).lineSpacing(5).lineLimit(nil).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(20) }
                             .background(Color(themed: "#111116"))
                             .navigationTitle(identifier == "profile-aliases" ? "Other names" : "About").navigationBarTitleDisplayMode(.inline)
                             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { expanded = false } } }
@@ -265,7 +271,7 @@ struct ProfileBiography: View {
 private struct WebsiteButtonSurface: ViewModifier {
     func body(content: Content) -> some View {
         if ThemeStore.current.native {
-            content.background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            content.background(Color(uiColor: .tertiarySystemFill), in: Capsule())
         } else {
             content.background(Color(themed: "#1b1b20"), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(HomeStyle.outline(0.12)))
@@ -286,16 +292,23 @@ private struct BiographyCard: ViewModifier {
 
 struct ProfileWebsiteButtons: View {
     let links: [ProfileWebsiteLink]
+    @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 20
     var body: some View {
         if !links.isEmpty {
             InlineFlowLayout(spacing: 8, rowSpacing: 8) {
                 ForEach(links) { link in
                     Link(destination: link.url) {
-                        Group {
-                            if let asset = link.asset { Image(asset).renderingMode(.template).resizable().scaledToFit() }
-                            else { Image(systemName: link.symbol).resizable().scaledToFit() }
-                        }.frame(width: 20, height: 20).foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
+                        HStack(spacing: 8) {
+                            Group {
+                                if let asset = link.asset { Image(asset).renderingMode(.template).resizable().scaledToFit() }
+                                else { Image(systemName: link.symbol).resizable().scaledToFit() }
+                            }.frame(width: min(iconSize, 32), height: min(iconSize, 32)).padding(7).foregroundStyle(.white)
+                            if links.count == 1 && link.asset == "site-anilist" {
+                                Text("AniList").font(.app(size: 17, weight: .medium)).foregroundStyle(.white)
+                            }
+                        }
+                        .padding(.horizontal, links.count == 1 && link.asset == "site-anilist" ? 12 : 0)
+                        .frame(minWidth: 44, minHeight: 44)
                             .modifier(WebsiteButtonSurface())
                     }.buttonStyle(.plain).accessibilityLabel(link.label)
                         .accessibilityHint(ProfileDeepLink.parse(link.url) == nil ? "Opens website" : "Opens inside TwilDiary").accessibilityIdentifier("profile-site-" + link.id)
@@ -319,7 +332,7 @@ struct ProfileHeroFit {
     /// Fact lines are compact (16 pt values, no dividers), so Born, Age and Birthplace usually all
     /// fit beside the photo.
     init(width: CGFloat, name: String, nativeName: String?, role: String?, facts: [ProfileFact], largeText: Bool = false) {
-        photoWidth = min(220, (width - 28) * 0.47)
+        photoWidth = largeText ? min(138, (width - 28) * 0.33) : min(220, (width - 28) * 0.47)
         let column = max(120, width - 28 - photoWidth - 16)
         let photoHeight = photoWidth * 1.45
         // The name: the first word on its own line, the rest in the accent (as drawn).

@@ -9,6 +9,7 @@ import XCTest
         for _ in 0..<10 { if row.isHittable { break }; app.swipeDown() }
         XCTAssertTrue(row.isHittable); row.tap()
         XCTAssertTrue(app.navigationBars["Statistics"].waitForExistence(timeout: 5))
+        app.selectStatisticsOverview()
     }
     private func launch(longSynopsis: Bool = false) -> XCUIApplication {
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing"]
@@ -27,18 +28,28 @@ import XCTest
         let titles = ["after-rain", "again", "frieren"].map { app.buttons["title-" + $0] }
         for title in titles { XCTAssertTrue(title.waitForExistence(timeout: 5)); XCTAssertGreaterThanOrEqual(title.frame.minX, 10); XCTAssertLessThanOrEqual(title.frame.maxX, app.frame.width - 10) }
         XCTAssertLessThan(titles[0].frame.maxX, titles[1].frame.minX); XCTAssertLessThan(titles[1].frame.maxX, titles[2].frame.minX)
-        // Match the phone web grid and controls; measure layout, not text-ink widths.
+        // Three columns, two 12-point gaps and a 14-point inset on either side.
         XCTAssertEqual(titles[0].frame.minX, 14, accuracy: 1)
-        XCTAssertEqual(titles[0].frame.width, (app.frame.width - 48) / 3, accuracy: 1)
-        XCTAssertEqual(titles[1].frame.minX - titles[0].frame.maxX, 10, accuracy: 1)
-        XCTAssertEqual(titles[2].frame.minX - titles[1].frame.maxX, 10, accuracy: 1)
+        let columnWidth = (app.frame.width - 2 * 14 - 2 * 12) / 3
+        for title in titles { XCTAssertEqual(title.frame.width, columnWidth, accuracy: 1) }
+        for (left, right) in zip(titles, titles.dropFirst()) {
+            XCTAssertEqual(right.frame.minX - left.frame.maxX, 12, accuracy: 1)
+        }
+        XCTAssertEqual(titles[2].frame.maxX, app.frame.width - 14, accuracy: 1)
         // Sort on the left, then the filter and layout buttons as 44 pt circles inside the margins.
         let order = app.buttons["library-order"], filters = app.buttons["library-filters"], layout = app.buttons["library-layout"]
         XCTAssertGreaterThanOrEqual(order.frame.height, 44)
         XCTAssertEqual(filters.frame.width, 44, accuracy: 1); XCTAssertEqual(filters.frame.height, 44, accuracy: 1)
         XCTAssertEqual(layout.frame.width, 44, accuracy: 1); XCTAssertLessThanOrEqual(layout.frame.maxX, app.frame.width - 10)
         XCTAssertLessThan(order.frame.maxX, filters.frame.minX); XCTAssertLessThan(filters.frame.maxX, layout.frame.minX)
-        XCTAssertEqual(app.buttons["category-all"].frame.minX, 14, accuracy: 1)
+        // Native's shared track has a 16 pt inset and a 3 pt inner margin.
+        XCTAssertEqual(app.buttons["category-all"].frame.minX, 19, accuracy: 1)
+        XCTAssertEqual(app.buttons["category-anime"].frame.maxX, app.frame.width - 19, accuracy: 1)
+        for category in ["all", "movies", "shows", "anime"] {
+            let segment = app.buttons["category-" + category].frame
+            XCTAssertEqual(segment.width, (app.frame.width - 38) / 4, accuracy: 1)
+            XCTAssertGreaterThanOrEqual(segment.height, 44)
+        }
         // The status row starts with Watching (there is no All chip: tapping the chosen status again shows everything).
         let chip = app.buttons["library-status-watching"]
         XCTAssertGreaterThanOrEqual(chip.frame.minX, 10); XCTAssertLessThan(chip.frame.maxY, order.frame.minY + 1)
@@ -53,9 +64,9 @@ import XCTest
         app.tabBars.buttons["Search"].tap()
         let field = app.textFields["Search library and online"]
         XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Frieren\n")
-        XCTAssertTrue(app.buttons["search-library-frieren"].exists); XCTAssertFalse(app.buttons["search-library-again"].exists)
+        XCTAssertTrue(app.buttons["search-library-frieren"].waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["search-library-again"].exists)
         capture("Search", app: app)
-        openStatistics(app); XCTAssertTrue(app.buttons["30D"].waitForExistence(timeout: 5)); capture("Stats", app: app)
+        openStatistics(app); XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 5)); capture("Stats", app: app)
         for tab in ["home", "library", "glance", "search", "profile"] {
             let button = app.tabBars.buttons[tab.capitalized]
             XCTAssertTrue(button.isHittable); XCTAssertGreaterThanOrEqual(button.frame.minX, 0); XCTAssertLessThanOrEqual(button.frame.maxX, app.frame.width)

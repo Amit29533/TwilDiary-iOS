@@ -24,6 +24,13 @@ struct JellyIndexEntry: Codable, Sendable {
     let duplicateKey: String
     var played: Bool { item.UserData?.Played == true }
     var lastPlayed: Date? { JellyWords.date(item.UserData?.LastPlayedDate) }
+    /// Begun but not finished: a film stopped partway, a show with some of its episodes watched.
+    var started: Bool {
+        guard !played else { return false }
+        if (item.UserData?.PlayedPercentage ?? 0) > 0 { return true }
+        guard item.kind == "Series", let left = item.UserData?.UnplayedItemCount, let all = item.RecursiveItemCount else { return false }
+        return left < all
+    }
 }
 
 /// Every film, show and video on the server, read once (kept while the app runs), with how many titles
@@ -182,7 +189,9 @@ enum JellyRecommender {
         let target = index.entries[spot]
         var random = SeededRandom(seed: SeededRandom.hash(id + Self.today))
         // Words close to the title's own count half (rain ~ storm, dance ~ party).
-        let related = Self.relatedWords(Array(target.words.keys))
+        // The rarest words first (then by letter): taken as the dictionary had them, which words counted
+        // changed from one launch to the next, and with them the titles shown.
+        let related = Self.relatedWords(target.words.keys.sorted { index.idf($0) != index.idf($1) ? index.idf($0) > index.idf($1) : $0 < $1 })
         let tmdbRank = Dictionary(signals.tmdb.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         var scored: [(score: Double, reason: String, entry: JellyIndexEntry)] = []
         for (offset, candidate) in index.entries.enumerated() where offset != spot {
@@ -251,14 +260,19 @@ enum JellyRecommender {
             scored.append((strongTotal * 10 + weakTotal, reason, candidate))
         }
         var seen = Set<String>(), picks: [JellyRecommendation] = []
-        for pick in scored.sorted(by: { $0.score > $1.score }) where seen.insert(pick.entry.duplicateKey).inserted {
+        for pick in scored.sorted(by: { $0.score != $1.score ? $0.score > $1.score : $0.entry.item.Id < $1.entry.item.Id }) where seen.insert(pick.entry.duplicateKey).inserted {
             picks.append(JellyRecommendation(item: pick.entry.item, reason: pick.reason))
             if picks.count == limit { break }
         }
         return picks
     }
 
-    static var today: String { String(Int(Date.now.timeIntervalSince1970 / 86_400)) }
+    /// The day on your calendar, so picks change at your midnight (they changed at midnight in London).
+    static var today: String { day(.now) }
+    static func day(_ date: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return "\(parts.year ?? 0)-\(parts.month ?? 0)-\(parts.day ?? 0)"
+    }
 
     /// Words near these in meaning, by Apple's on-device English word model (rain → storm, monsoon).
     static func relatedWords(_ words: [String]) -> [String: Double] {
@@ -364,7 +378,7 @@ extension JellyRecommender {
         let recent = index.entries.filter { $0.lastPlayed != nil }.sorted { ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast) }.prefix(10)
         var recentThemes: [String] = []
         for entry in recent {
-            for word in entry.words.keys.sorted(by: { index.idf($0) > index.idf($1) }) where eligible[word] != nil && !recentThemes.contains(word) {
+            for word in entry.words.keys.sorted(by: { index.idf($0) != index.idf($1) ? index.idf($0) > index.idf($1) : $0 < $1 }) where eligible[word] != nil && !recentThemes.contains(word) {
                 recentThemes.append(word)
             }
         }
@@ -372,7 +386,7 @@ extension JellyRecommender {
         let bestThemes = eligible.compactMap { theme -> (String, Double)? in
             let ratings = theme.value.compactMap { index.entries[$0].item.CommunityRating }
             return ratings.count >= 3 ? (theme.key, ratings.reduce(0, +) / Double(ratings.count)) : nil
-        }.sorted { $0.1 > $1.1 }.map(\.0)
+        }.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0 < $1.0 }.map(\.0)
         let all = eligible.keys.sorted()
 
         enum Kind { case forYou, random, best }
@@ -423,6 +437,12 @@ extension JellyRecommender {
     private static var building: Task<JellyLibraryIndex?, Never>?
     /// The server and user the build in flight is for (another account doesn't wait on it or get it).
     private static var buildingKey: String?
+    /// Which index is kept, for what's made from it to know when it changes.
+    static var stamp: String { kept.map { $0.key + "|" + String($0.at.timeIntervalSince1970) } ?? "" }
+    /// Something was watched, liked or deleted here: the index is read again soon, not in a quarter of an hour.
+    static func changed() { if let old = kept { kept = (old.key, .distantPast, old.index) } }
+    /// Goes up each time a new index is in, so the rows made from it are made again.
+    @MainActor @Observable final class Signal { static let shared = Signal(); fileprivate(set) var count = 0 }
     /// A refresh of a stale index is waiting to start.
     private static var refreshQueued = false
     /// A stale index is refreshed this long after it was first asked for (as Home opens), so its
@@ -430,7 +450,7 @@ extension JellyRecommender {
     private static let refreshDelay: Duration = .seconds(8)
 
     static func index(client: JellyfinClient, user: String?) async -> JellyLibraryIndex? {
-        let key = client.base.absoluteString + "|" + (user ?? "")
+        let key = client.place + "|" + (user ?? "")
         if let kept, kept.key == key {
             // Older than a quarter of an hour: this one at once, a fresh one built behind it (later).
             if Date.now.timeIntervalSince(kept.at) >= 900 { refreshLater(client: client, user: user, key: key) }
@@ -489,6 +509,7 @@ extension JellyRecommender {
         if current { building = nil; buildingKey = nil }
         if current, let built {
             kept = (key, .now, built)
+            Signal.shared.count += 1
             JellyDiskCache.save(JellyIndexSnapshot(key: key, at: .now, index: built), name: "index")
         }
         return built

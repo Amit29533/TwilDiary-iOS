@@ -1,5 +1,5 @@
 # Unsigned iPhone IPA for owner phone testing, built on the Namespace Apple Silicon runner
-# (profile "mac"). Compile and package only: no tests, no release, no deploy. Start it by pushing a
+# (profile "mac"). All candidates require core, simulator unit and UI tests. No release or deploy. Start it by pushing a
 # tag (`git tag namespace-ipa-<short sha> && git push origin namespace-ipa-<short sha>`), which works
 # from any branch, or from the Actions tab once this file is on main. The IPA is the run's artifact.
 name: iOS IPA (Namespace)
@@ -20,8 +20,9 @@ permissions:
 
 jobs:
   ipa:
+    needs: core-tests
     runs-on: namespace-profile-mac
-    timeout-minutes: 60
+    timeout-minutes: 150
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
     defaults:
@@ -43,6 +44,23 @@ jobs:
           echo "DEVELOPER_DIR=$dev" >> "$GITHUB_ENV"
           mkdir -p ios/.artifacts/logs
           { sw_vers; DEVELOPER_DIR="$dev" xcodebuild -version; DEVELOPER_DIR="$dev" swift --version; } | tee ios/.artifacts/toolchain.txt
+          git rev-parse HEAD > ios/.artifacts/revision.txt
+      - name: Select an available simulator for verification
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > ios/.artifacts/devices.json
+          python3 - <<'PY'
+          import json, os, re
+          devices = json.load(open('ios/.artifacts/devices.json'))['devices']
+          # The runtime that matches Xcode 26's SDK: a newer one (27.x) makes the asset catalog
+          # compiler warn, and warnings fail the build.
+          options = [(runtime, d) for runtime, items in devices.items() if 'iOS-26' in runtime
+                     for d in items if d['name'].startswith('iPhone') and d.get('isAvailable', True)]
+          if not options: raise SystemExit('No iPhone simulator available')
+          runtime, device = max(options, key=lambda o: (tuple(map(int, re.findall(r'\d+', o[0]))), 'Pro' in o[1]['name']))
+          print('Simulator:', device['name'], runtime)
+          open(os.environ['GITHUB_ENV'], 'a').write('SIMULATOR_ID=' + device['udid'] + '\n')
+          PY
       - name: Cache Swift packages
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -50,6 +68,15 @@ jobs:
           key: spm-namespace-${{ runner.arch }}-${{ hashFiles('ios/**/Package.resolved', 'ios/**/Package.swift', 'ios/project.yml') }}
       - name: Generate Xcode project
         run: bash ios/scripts/xcodegen.sh
+      - name: Verify the application on the same revision before packaging
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$SIMULATOR_ID" || true
+          bash ios/scripts/ci.sh build-simulator
+          bash ios/scripts/ci.sh boot
+          bash ios/scripts/ci.sh test-unit
+          bash ios/scripts/ci.sh test
+          cp ios/TwilDiary.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ios/.artifacts/Package.resolved
       - name: Compile unsigned physical iPhone application (warnings are errors)
         env:
           # Optional repository secrets; without them the app asks for its own keys.
@@ -68,8 +95,12 @@ jobs:
           TWILDIARY_CF_ACCESS_CLIENT_ID: ${{ secrets.TWILDIARY_CF_ACCESS_CLIENT_ID }}
           TWILDIARY_CF_ACCESS_CLIENT_SECRET: ${{ secrets.TWILDIARY_CF_ACCESS_CLIENT_SECRET }}
         run: bash ios/scripts/ci.sh build-device
-      - name: Package unsigned IPA
-        run: bash ios/scripts/ci.sh package
+      - name: Record dependencies and package unsigned IPA
+        run: |
+          set -euo pipefail
+          lock=ios/TwilDiary.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          cmp ios/.artifacts/Package.resolved "$lock"
+          bash ios/scripts/ci.sh package
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -78,6 +109,11 @@ jobs:
             ios/.artifacts/TwilDiary-unsigned.ipa
             ios/.artifacts/TwilDiary-unsigned.ipa.sha256
             ios/.artifacts/toolchain.txt
+            ios/.artifacts/revision.txt
+            ios/.artifacts/Package.resolved
+            ios/.artifacts/UnitTests.xcresult
+            ios/.artifacts/Tests.xcresult
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
       - name: Upload build logs
@@ -88,9 +124,7 @@ jobs:
           path: ios/.artifacts/logs
           retention-days: 7
 
-  # Tag-triggered builds package the IPA only.
   core-tests:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: namespace-profile-mac
     timeout-minutes: 30
     defaults:

@@ -24,7 +24,7 @@ struct HomeRecommendedShelf: View {
                     }
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(items.prefix(12), id: \.key) { item in link(item) }
+                            ForEach(items.prefix(12), id: \.key) { item in link(item).shelfTransition() }
                         }.scrollTargetLayout()
                     }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden).scrollClipDisabled()
                 }
@@ -37,8 +37,8 @@ struct HomeRecommendedShelf: View {
                 }
             } else {
                 // A real (zero-height) view, so the task below runs: on an empty Group it never did,
-                // and the shelf never loaded. The negative padding cancels Home's section gap.
-                Color.clear.frame(height: 0).padding(.top, -Gap.section).accessibilityHidden(true)
+                // and the shelf never loaded.
+                Color.clear.frame(height: 0).accessibilityHidden(true)
             }
         }
         // Nothing to recommend: the room it held closes smoothly.

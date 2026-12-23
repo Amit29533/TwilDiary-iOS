@@ -75,13 +75,12 @@ private struct SearchAwardGrid<Content: View>: View {
 
 private struct AwardCeremonyLink: View {
     let ceremony: SearchAwardCeremony
-    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 100
 
     var body: some View {
         NavigationLink(value: SearchBrowseRoute.ceremony(ceremony)) {
             if let art = AwardLogoArt(ceremony: ceremony) {
                 // The ceremony's own logo on its own background colour: the Search page's small rectangle.
-                art.frame(height: height).frame(maxWidth: .infinity)
+                art.frame(height: SearchBrowseArtworkTile.height).frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 14)).contentShape(RoundedRectangle(cornerRadius: 14))
                     // A hairline edge, so dark logos (the Oscars) don't melt into a black page.
                     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
@@ -489,7 +488,7 @@ private struct AwardNomineeRow: View {
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-            Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).lineLimit(1).frame(minHeight: 20.25).padding(.top, 8)
+            Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).shelfNameLines().padding(.top, 8)
             Text(subtitle ?? nominee.note ?? (winner ? "Winner" : "Nominee"))
                 .font(.app(size: 12, weight: winner ? .semibold : .regular)).foregroundStyle(winner ? Color(themed: "#e7ca90") : .secondary)
                 .lineLimit(1).frame(height: 18).padding(.top, 4)

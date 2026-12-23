@@ -190,26 +190,29 @@ struct NativeSegmentedControl<Value: Hashable>: View {
     let segments: [NativeSegment<Value>]
     @Binding var selection: Value
     @Namespace private var thumb
+    @Environment(\.dynamicTypeSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 0) {
+        let vertical = size.isAccessibilitySize
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
             ForEach(segments) { segment in
                 let on = segment.value == selection
                 Button {
                     withAnimation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.22)) { selection = segment.value }
                 } label: {
-                    Text(segment.title).font(.app(size: 14, weight: on ? .semibold : .medium)).foregroundStyle(segment.dimmed && !on ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .label))
-                        .lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 34)
+                    Text(segment.title).font(.app(size: 14, weight: on ? .semibold : .medium)).foregroundStyle(on ? ThemeStore.current.accentInk : segment.dimmed ? HomeStyle.secondary : HomeStyle.primary)
+                        .lineLimit(vertical ? nil : 2).multilineTextAlignment(.center).minimumScaleFactor(0.9).padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 44)
                         .background {
                             if on {
-                                Capsule().fill(ThemePalette.adaptive(dark: 0.4, light: 1)).shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                                Capsule().fill(Studio.actionFill).shadow(color: .black.opacity(0.12), radius: 6, y: 2)
                                     .matchedGeometryEffect(id: "thumb", in: thumb)
                             }
                         }
                         .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier(segment.id)
             }
-        }.padding(3).frame(maxWidth: .infinity).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        }.padding(3).frame(maxWidth: .infinity).background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 25))
             .haptic(.selection, trigger: selection)
     }
 }

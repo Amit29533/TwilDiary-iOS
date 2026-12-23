@@ -9,12 +9,11 @@ import QuartzCore
 /// element ("nav-timing"), so the test asks nothing of the app while it measures.
 @MainActor enum NavigationTiming {
     static let enabled = ProcessInfo.processInfo.arguments.contains("--ui-nav-timing")
-    /// "--ui-card-animations-off": a page opened as a card appears with UIKit's animations off, as on
-    /// the owner's iPhone (where the card jumped to full size).
+    /// Compare the same full-screen cover with and without the native zoom.
     static let cardAnimationsOff = ProcessInfo.processInfo.arguments.contains("--ui-card-animations-off")
     private static var backAt: CFTimeInterval = 0
     private static var popMS: Int?
-    /// Title pages opened and closed as a card (CardTransition).
+    /// Track presentation, appearance and dismissal independently of stack pushes.
     private static var cards = (opened: 0, shown: 0, closed: 0)
     static func cardOpened() { cards.opened += 1 }
     static func cardShown() { cards.shown += 1 }

@@ -19,7 +19,7 @@ struct TextSizeView: View {
         let shown = followsSystem ? Double(TextScale.scale(dynamicTypeSize)) : draft
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: Gap.section) {
-                SettingsIntro(eyebrow: "Text size", text: "How big the app’s text is. Posters, rows and buttons keep their size.")
+                SettingsIntro(eyebrow: "Text size", text: "Only text size changes.")
                 SettingsGroup(label: "Size") {
                     Toggle(isOn: $followsSystem) {
                         SettingsRowTitle("Match iPhone", "Settings → Display & Brightness → Text Size")
@@ -45,8 +45,8 @@ struct TextSizeView: View {
                 }
                 SettingsGroup(label: "Preview") { preview(scale: shown) }
                 SettingsFootnote(text: followsSystem
-                                 ? "Now \(Self.percent(shown)), from iPhone’s Text Size."
-                                 : "Every page takes the new size a moment after you stop moving the slider.")
+                                 ? "iPhone text size · \(Self.percent(shown))"
+                                 : "Applies when you stop dragging.")
             }.padding(.horizontal, Gap.gutter).padding(.top, 8).padding(.bottom, 100)
         }
         .diaryScreenBackground().diaryPageNavigation("Text size")

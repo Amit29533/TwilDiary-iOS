@@ -17,6 +17,10 @@ struct EpisodeInfoSheet: View {
         var tmdbScore: Double?
         var traktScore: Double?
         var watched: Bool
+        /// Its details are on their way, or couldn't be read (and how to ask again).
+        var loading = false
+        var error: String? = nil
+        var retry: (() -> Void)? = nil
     }
     let title: MediaTitle
     let season: Int
@@ -146,13 +150,6 @@ struct EpisodeInfoSheet: View {
             }
             .background(HomeStyle.card)
             .clipShape(RoundedRectangle(cornerRadius: 24))
-            .overlay(alignment: .topLeading) {
-                if p.watched {
-                    Image(systemName: "checkmark").font(.app(size: 15, weight: .bold)).foregroundStyle(theme.ink)
-                        .frame(width: 34, height: 34).background(theme.accent, in: Circle()).padding(12)
-                        .accessibilityLabel("Watched")
-                }
-            }
             .overlay(alignment: .topTrailing) {
                 ShareLink(item: shareText(item, p)) {
                     Image(systemName: "square.and.arrow.up").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).frame(width: 44, height: 44)
@@ -196,6 +193,14 @@ struct EpisodeInfoSheet: View {
         let expanded = expanded.contains(item.id)
         let choice = !p.hidden && sources.count > 1
         VStack(alignment: .leading, spacing: 2) {
+            if !p.hidden, sources.isEmpty, p.loading {
+                ProgressView().frame(minHeight: 32).accessibilityLabel("Loading episode")
+            } else if !p.hidden, sources.isEmpty, let error = p.error {
+                Text(error).font(.app(size: 16)).foregroundStyle(HomeStyle.soft).fixedSize(horizontal: false, vertical: true)
+                if let retry = p.retry {
+                    Button("Retry", action: retry).buttonStyle(.glass).padding(.top, 8).accessibilityIdentifier("episode-sheet-retry")
+                }
+            } else {
             Text(text).font(.app(size: 16)).lineSpacing(3).foregroundStyle(HomeStyle.soft)
                 .lineLimit(expanded ? nil : 3).fixedSize(horizontal: false, vertical: true)
                 .id(shown).transition(.opacity)
@@ -210,6 +215,7 @@ struct EpisodeInfoSheet: View {
                         withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { summarySource[item.id] = source }
                     }
                 }.padding(.top, 6)
+            }
             }
         }
     }
@@ -234,7 +240,7 @@ struct EpisodeInfoSheet: View {
     private func historyRow(_ history: History) -> some View {
         Button {
             onClose()
-            router.paths[router.selectedTab, default: NavigationPath()].append(HistoryRoute(query: title.name))
+            router.push(HistoryRoute(query: title.name), tab: router.selectedTab)
         } label: {
             HStack(spacing: 8) {
                 DiaryIcon(name: "history", size: 17)
@@ -260,7 +266,7 @@ struct EpisodeInfoSheet: View {
                 ShareLink(item: shareText(item, p)) { Label("Share", systemImage: "square.and.arrow.up") }
                 Button("Watch history", systemImage: "clock.arrow.circlepath") {
                     onClose()
-                    router.paths[router.selectedTab, default: NavigationPath()].append(HistoryRoute(query: title.name))
+                    router.push(HistoryRoute(query: title.name), tab: router.selectedTab)
                 }
             } label: { actionLabel("More", icon: "chevron-down", on: false) }
                 .frame(maxWidth: .infinity).accessibilityLabel("More episode actions")
@@ -283,18 +289,11 @@ struct EpisodeInfoSheet: View {
 
     private var pager: some View {
         let index = episodes.firstIndex { $0.id == episode.id } ?? 0
-        // Design: 56 pt #26262e circles and pill (#2e2e38 hairline); 6 pt dots, the current one 16 wide.
         return HStack(spacing: 10) {
             Button { go(false) } label: { pagerCircle("chevron.left") }
                 .buttonStyle(.springPress).disabled(index == 0).opacity(index == 0 ? 0.4 : 1).accessibilityLabel("Previous episode")
-            VStack(spacing: 6) {
-                Text("Episode \(episode.number) of \(episodes.count)").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.soft)
-                HStack(spacing: 6) {
-                    ForEach(dotRange(index: index), id: \.self) { dot in
-                        Capsule().fill(dot == index ? theme.accent : Color(themed: "#4a4a56")).frame(width: dot == index ? 16 : 6, height: 6)
-                    }
-                }.accessibilityHidden(true)
-            }.frame(maxWidth: .infinity, minHeight: 56).glassEffect(.regular, in: Capsule())
+            Text("Episode \(episode.number) of \(episodes.count)").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.soft)
+                .frame(maxWidth: .infinity, minHeight: 56).glassEffect(.regular, in: Capsule())
             Button { go(true) } label: { pagerCircle("chevron.right") }
                 .buttonStyle(.springPress).disabled(index >= episodes.count - 1).opacity(index >= episodes.count - 1 ? 0.4 : 1).accessibilityLabel("Next episode")
         }
@@ -302,12 +301,6 @@ struct EpisodeInfoSheet: View {
     private func pagerCircle(_ symbol: String) -> some View {
         Image(systemName: symbol).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
             .frame(width: 56, height: 56).glassEffect(.regular.interactive(), in: Circle())
-    }
-    /// Five dots at most, the current one among them.
-    private func dotRange(index: Int) -> [Int] {
-        guard episodes.count > 1 else { return [0] }
-        let start = min(max(0, index - 2), max(0, episodes.count - 5))
-        return Array(start..<min(episodes.count, start + 5))
     }
     private func shareText(_ item: Episode, _ p: Page) -> String { "\(title.name) · S\(season)E\(item.number)" + (p.hidden ? "" : " · " + p.name) }
 

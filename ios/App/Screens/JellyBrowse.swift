@@ -102,6 +102,8 @@ struct JellyBrowseMenu: View {
     var content: Binding<JellyBrowse>? = nil
     /// The genres to filter by; nil where genre, decade and quality filters don't apply.
     var genres: [String]? = nil
+    /// Choose several titles; nil where there's nothing to choose.
+    var choose: (() -> Void)? = nil
 
     var body: some View {
         Menu {
@@ -118,6 +120,10 @@ struct JellyBrowseMenu: View {
             if content?.wrappedValue.listsTitles ?? true {
                 sortMenu
                 filterMenu
+            }
+            if let choose {
+                Divider()
+                Button("Select", systemImage: "checkmark.circle", action: choose).accessibilityIdentifier("jellyspace-select")
             }
         } label: {
             TitleMoreButtonLabel()
@@ -215,7 +221,7 @@ struct JellyNameTile: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                Text(name).font(.app(size: 17, weight: .bold)).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
+                Text(name).font(.app(size: 17, weight: .bold)).foregroundStyle(.white).lineLimit(1).multilineTextAlignment(.leading)
                     .shadow(color: .black.opacity(0.35), radius: 4).padding(12)
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))

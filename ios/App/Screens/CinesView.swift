@@ -17,7 +17,8 @@ struct CinesView: View {
     @Environment(DiaryStore.self) private var store
     @Environment(AppRouter.self) private var router
     @Environment(\.openURL) private var openURL
-    @Environment(\.dismiss) private var dismiss
+    /// Set to close the page (see `PageDismiss`).
+    @State private var leaving = false
     @AppStorage("confirmDeletions") private var confirmDeletions = true
     // Kept for the session (back to Cines later, you're where you were): the tab, its clips, and
     // the clip you were on in each.
@@ -69,6 +70,7 @@ struct CinesView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .environment(\.colorScheme, .dark)
+        .dismisses(when: $leaving)
         .toolbar(.hidden, for: .navigationBar)
         // The bar is hidden, so UIKit's back swipes need turning back on (as Explore does).
         .background(EdgeSwipeBack().frame(width: 0, height: 0))
@@ -108,7 +110,7 @@ struct CinesView: View {
     /// Back, then the tabs as plain text: the one you're on white and underlined.
     private var topBar: some View {
         HStack(spacing: 18) {
-            Button { dismiss() } label: {
+            Button { leaving = true } label: {
                 Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: 40, height: 40).background(.white.opacity(0.16), in: Circle())
             }.buttonStyle(.plain).accessibilityLabel("Back").accessibilityIdentifier("cines-back")
@@ -262,7 +264,7 @@ struct CinesView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(clip.kind).font(.app(size: 13, weight: .semibold)).padding(.horizontal, 8).padding(.vertical, 4)
                 .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 6)).padding(.bottom, 2)
-            Text(clip.name).font(.app(size: 21, weight: .semibold)).lineLimit(2)
+            Text(clip.name).font(.app(size: 21, weight: .semibold)).lineLimit(1)
             Text(clip.detail).font(.app(size: 15)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
             if let channel = feed.channels[clip.id] {
                 Label(channel, systemImage: "play.rectangle.fill").font(.app(size: 15)).foregroundStyle(.white.opacity(0.75)).lineLimit(1)
@@ -408,7 +410,7 @@ struct CinesView: View {
 
     private func details(_ clip: CinesClip) {
         if let id = libraryID(clip), store.title(id) != nil { router.openTitle(id, tab: router.selectedTab) }
-        else { router.paths[router.selectedTab, default: NavigationPath()].append(clip.route) }
+        else { router.push(clip.route, tab: router.selectedTab) }
     }
 
     /// Plan: the title joins the diary as Planned, as Search's + does (its full details read first).

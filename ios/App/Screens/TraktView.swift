@@ -1,9 +1,13 @@
 import SwiftUI
+import AuthenticationServices
 import TwilDiaryCore
 
 /// Trakt: your sign-in on this iPhone, the Trakt diary's options and its limits.
 @MainActor struct TraktView: View {
     let store: DiaryStore
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
+    @State private var signingIn = false
+    @State private var signInError: String?
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 16) { page }
@@ -16,10 +20,26 @@ import TwilDiaryCore
         let synced = DiaryDate.parse(saved.lastSyncedAt).map { "Last synced " + $0.diaryTime(date: .abbreviated) }
         SettingsServiceHeader(logo: .trakt, title: "Trakt", subtitle: synced ?? (connected ? "Connected" : ""),
                               badge: connected ? (saved.username.map { "@" + $0 } ?? "Connected", .good) : nil) {
-            if !connected {
-                Text("Sign in to Trakt in Profile → Connections.")
-                    .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
+            EmptyView()
+        }
+        if !connected {
+            SettingsGroup(label: "Account") {
+                SettingsRow(title: "Not signed in") {
+                Button(signingIn ? "Opening…" : "Sign in") {
+                    signingIn = true
+                    signInError = nil
+                    Task {
+                        defer { signingIn = false }
+                        do {
+                            if case .signedIn = try await ServiceSignIn.run(.trakt, store: store, using: webAuthenticationSession) {
+                                await AccountProfiles.shared.refresh(.trakt, store: store, force: true)
+                            }
+                        } catch { signInError = FriendlyError.message(error) }
+                    }
+                }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingIn).accessibilityIdentifier("trakt-page-sign-in")
+                }
             }
+            if let signInError { Text(signInError).font(.footnote).foregroundStyle(.secondary) }
         }
         if connected {
             if ThemeStore.current.native && !store.traktHoldsDiary {

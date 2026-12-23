@@ -103,9 +103,11 @@ extension JellyfinClient {
     }
     /// Playback told to Jellyfin as a session (only a signed-in user can): "start", "progress" or
     /// "stop". The server then shows it under Activity and its plugins (ListenBrainz…) see the plays.
-    func report(_ event: String, item: String, source: String?, seconds: Double, paused: Bool = false) async {
+    func report(_ event: String, item: String, source: String?, seconds: Double, paused: Bool = false, transcode: String? = nil) async {
         var body: [String: Any] = ["ItemId": item, "PositionTicks": Int64(max(0, seconds) * 10_000_000), "IsPaused": paused,
-                                   "CanSeek": true, "PlayMethod": "DirectPlay"]
+                                   "CanSeek": true, "PlayMethod": transcode == nil ? "DirectPlay" : "Transcode"]
+        // (Made smaller by the server: its name for the work, which it stops once nobody reports on it.)
+        if let transcode { body["PlaySessionId"] = transcode }
         if let source { body["MediaSourceId"] = source }
         let path = event == "start" ? "Sessions/Playing" : event == "stop" ? "Sessions/Playing/Stopped" : "Sessions/Playing/Progress"
         try? await post(path, [], body: body)

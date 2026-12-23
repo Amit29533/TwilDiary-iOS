@@ -31,8 +31,8 @@ struct UndoToast: View {
                 .lineLimit(1).layoutPriority(1)
             if store.canUndo {
                 Button { Haptics.play(.light); Task { await store.undo() } } label: {
-                    Text("Undo").font(.app(size: 12, weight: .bold)).foregroundStyle(ThemeStore.accent).frame(minWidth: 44, minHeight: 44)
-                }.disabled(store.busy || store.writesBlocked).accessibilityIdentifier("undo-action")
+                    Text("Undo").font(.app(size: 15, weight: .bold)).foregroundStyle(ThemeStore.accent).frame(minWidth: 52, minHeight: 44).contentShape(Rectangle())
+                }.disabled(!store.canUndoLocalMatch && (store.busy || store.writesBlocked)).accessibilityIdentifier("undo-action")
             }
             Button { store.dismissUndo() } label: { DiaryIcon(name: "x", size: 13).frame(width: 36, height: 44) }
                 .foregroundStyle(Color(themed: "#c5c0cf")).accessibilityLabel("Dismiss notice")

@@ -71,14 +71,14 @@ struct SearchBrowseHeading: View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 if let icon {
-                    Image(systemName: icon).font(.headline).accessibilityHidden(true)
+                    Image(systemName: icon).font(.app(size: 17, weight: .semibold)).accessibilityHidden(true)
                 }
-                Text(shelf.title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(shelf.title).shelfHeading()
             }.foregroundStyle(HomeStyle.primary)
             Spacer(minLength: 0)
             if shelf == .tags, let destination {
                 NavigationLink("Find tags", value: destination)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(ThemeStore.accent)
+                    .font(.app(size: 15, weight: .semibold)).foregroundStyle(ThemeStore.accent)
                     .frame(minHeight: 44).buttonStyle(.springPress).accessibilityIdentifier("search-browse-more-tags")
             } else {
                 SectionMoreLink(label: "See all " + shelf.title, value: destination ?? .shelf(shelf),
@@ -203,7 +203,6 @@ struct SearchCategoryLink: View {
     var destination: SearchBrowseRoute?
     var identifier: String?
     @Environment(DiaryStore.self) private var store
-    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 100
     private static var artworkCache: [SearchBrowseCategory.Filter: (url: String, date: Date)] = [:]
     @State private var studioLogo: String?
     @State private var preview: String?
@@ -217,7 +216,7 @@ struct SearchCategoryLink: View {
         NavigationLink(value: destination ?? .titles(category)) {
             if case .studio = category.filter {
                 TitleStudioPlate(name: category.title, logo: logo)
-                    .frame(height: height * 0.82)
+                    .frame(height: SearchBrowseArtworkTile.height * 0.82)
             } else {
                 SearchBrowseArtworkTile(title: category.title, symbol: category.symbol, tint: category.tint,
                                         artwork: tileArt)
@@ -266,7 +265,8 @@ struct SearchBrowseArtworkTile: View {
     let symbol: String
     let tint: String
     let artwork: String?
-    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 100
+    /// Grows as the name on it does (iPhone's largest sizes made a tile three times taller).
+    static var height: CGFloat { 100 * TextScale.current }
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
@@ -286,9 +286,9 @@ struct SearchBrowseArtworkTile: View {
                 .overlay {
                     LinearGradient(colors: [.clear, .black.opacity(0.76)], startPoint: .top, endPoint: .bottom)
                 }
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(.white)
                 .lineLimit(3).padding(12)
-        }.frame(height: height)
+        }.frame(height: Self.height)
             .frame(maxWidth: .infinity).background(.black)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .contentShape(RoundedRectangle(cornerRadius: 14))
@@ -308,7 +308,7 @@ private struct TitleStudioPlate: View {
                     .background(Color(webHex: "#79767e"), in: RoundedRectangle(cornerRadius: 6))
                     .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text(name).font(.headline.weight(.heavy)).multilineTextAlignment(.center).lineLimit(2)
+                Text(name).font(.app(size: 17, weight: .heavy)).multilineTextAlignment(.center).lineLimit(1)
                     .minimumScaleFactor(0.75).foregroundStyle(HomeStyle.primary)
                     .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -357,11 +357,11 @@ struct SearchBrowseTitlesPage: View {
             VStack(alignment: .leading, spacing: 14) {
                 if case .country(let code, _) = category.filter {
                     let country = Locale.current.localizedString(forRegionCode: code) ?? code
-                    Text("Production country · " + country).font(.subheadline).foregroundStyle(.secondary)
+                    Text("Production country · " + country).font(.app(size: 15)).foregroundStyle(.secondary)
                 }
                 if category.filter == .hiddenGems {
                     Text("TMDB score of 7.0 or higher with 50–500 votes.")
-                        .font(.footnote).foregroundStyle(HomeStyle.secondary)
+                        .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                 }
                 filters
                 if requested != query || results.loading && results.items.isEmpty {
@@ -458,7 +458,7 @@ struct SearchBrowseTitlesPage: View {
                 Button("Reset") {
                     refinements = DiscoveryFilters(section: .genres)
                     type = category.types.first ?? .movie
-                }.font(.subheadline.weight(.semibold)).tint(ThemeStore.accent).frame(minHeight: 44)
+                }.font(.app(size: 15, weight: .semibold)).tint(ThemeStore.accent).frame(minHeight: 44)
                     .accessibilityIdentifier("search-browse-reset")
             }
         }

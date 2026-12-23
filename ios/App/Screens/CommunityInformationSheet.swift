@@ -8,20 +8,20 @@ struct CommunityInformationSheet: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var controller = CommunityInformationController()
     @State private var retryRevision = 0
-    @State private var detent = PresentationDetent.medium
-    @State private var contentHeight: CGFloat = 600
+    @State private var headingHeight: CGFloat = 60
+    @State private var contentHeight: CGFloat = 460
     var body: some View {
         VStack(spacing: 0) {
-            Text("Information").font(.headline).frame(maxWidth: .infinity).padding(.top, 24).padding(.bottom, 16)
+            Text("Community").font(.app(size: 17, weight: .semibold)).frame(maxWidth: .infinity).padding(.top, 24).padding(.bottom, 16)
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("community-information-heading")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headingHeight = $0 }
             EdgeToEdgeScroll {
                 VStack(alignment: .leading, spacing: 24) {
-                    Text(name).font(.subheadline).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(name).font(.app(size: 19, weight: .bold)).foregroundStyle(HomeStyle.primary).frame(maxWidth: .infinity, alignment: .leading)
                     // A cached page paints in the first frame; the sheet no longer shows a
                     // 300 pt loading placeholder that is replaced a moment later.
                     if let value = controller.value ?? identity.flatMap({ store.cachedCommunityInformation($0) }) {
                         VStack(alignment: .leading, spacing: 18) {
-                            Text("Sentiments").font(.title2.bold())
                             if let stats = value.stats {
                                 Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 24) {
                                     GridRow { metric("Watchers", stats.watchers); metric("Plays", stats.plays); metric("Collectors", stats.collectors) }
@@ -38,8 +38,9 @@ struct CommunityInformationSheet: View {
                                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
                                     .accessibilityElement(children: .contain)
                                     .accessibilityIdentifier("community-sentiment-card")
-                                Text("Trakt’s community summary · \(sentiments.commentCount.formatted()) comments · Updated \(sentiments.analyzedAt.prefix(10))")
+                                Text("Trakt · \(sentiments.commentCount.formatted()) comments · Updated \(sentiments.analyzedAt.prefix(10))")
                                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("community-credit")
                             } else { notice(value.sentimentsState, sentiment: true) }
                         }
                         if value.statsState == .unavailable || value.sentimentsState == .unavailable {
@@ -48,14 +49,13 @@ struct CommunityInformationSheet: View {
                     }
                     if controller.loading && controller.value == nil && identity.flatMap({ store.cachedCommunityInformation($0) }) == nil { DiaryLoadingPlaceholder(height: 300, label: "Loading community information") }
                     if let error = controller.error { RetryNotice(message: error) { retryRevision += 1 } }
-                    Text("Community information from Trakt. These are overall activity and comment summaries, independent of your personal rating.")
+                    Text("Community stats and your rating are separate.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(20).padding(.bottom, 20)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }.scrollContentBackground(.hidden).background(.clear)
-        // Opens at half height; pulling up shows everything at once (as tall as the content, short of
-        // full screen), so it stays on the system glass instead of flashing to the opaque large sheet.
-        }.presentationDetents([.medium, SheetFit.detent(contentHeight, chrome: 100)], selection: $detent).presentationDragIndicator(.visible)
+        }.presentationDetents([SheetFit.detent(contentHeight, chrome: headingHeight)])
+            .presentationDragIndicator(.visible)
             .modifier(SolidSheetBackground(enabled: reduceTransparency))
             .task(id: TaskIdentity(identity: identity, session: store.sessionRevision, retry: retryRevision)) {
                 await controller.load(identity, retry: retryRevision > 0) { identity, retry in try await store.communityInformation(identity, retry: retry) }

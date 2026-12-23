@@ -55,11 +55,11 @@ struct JellyPhotoViewer: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(1 - pulled * 0.85).ignoresSafeArea()
+            Color.black.opacity(PhotoMotion.opacity(pulled)).ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(photos.indices, id: \.self) { position in
                     JellyPhotoPage(url: JellyPhotos.url(photos[position], base: client.base, width: 2400),
-                                   tapped: { withAnimation(.easeInOut(duration: 0.2)) { chrome.toggle() } },
+                                   tapped: { withAnimation(PhotoMotion.controls) { chrome.toggle() } },
                                    pulled: { pulled = $0 },
                                    close: { close() })
                     .tag(position)
@@ -87,6 +87,7 @@ struct JellyPhotoViewer: View {
         }
         .opacity(closing ? 0 : 1)
         .statusBarHidden(!chrome)
+        .jellyFaceLock()
         // Clear behind, so nothing is left to slide once the viewer has faded.
         .presentationBackground(.clear)
     }
@@ -202,40 +203,12 @@ private struct JellyZoomImage: UIViewRepresentable {
         /// sideways, it turns to the next one).
         func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard let pan = gesture as? UIPanGestureRecognizer, let scroll = pan.view as? UIScrollView else { return true }
-            guard scroll.zoomScale <= scroll.minimumZoomScale + 0.01 else { return false }
-            let velocity = pan.velocity(in: scroll)
-            return velocity.y > 0 && velocity.y > abs(velocity.x) * 1.2
+            return PhotoMotion.canBegin(zoom: scroll.zoomScale, minimum: scroll.minimumZoomScale,
+                                        velocity: pan.velocity(in: scroll))
         }
         @objc func pulledDown(_ pan: UIPanGestureRecognizer) {
             guard let scroll = pan.view as? UIScrollView, let imageView else { return }
-            let moved = pan.translation(in: scroll)
-            let down = max(0, moved.y)
-            let share = min(1, down / max(1, scroll.bounds.height * 0.6))
-            switch pan.state {
-            case .changed:
-                let shrink = 1 - share * 0.3
-                imageView.transform = CGAffineTransform(translationX: moved.x * 0.6, y: down).scaledBy(x: shrink, y: shrink)
-                pulled(share)
-            case .ended, .cancelled, .failed:
-                if pan.state == .ended && (down > 120 || pan.velocity(in: scroll).y > 900) {
-                    // On down out of the screen as the viewer fades, in the same motion.
-                    let off = scroll.bounds.height
-                    UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseIn) {
-                        imageView.transform = CGAffineTransform(translationX: moved.x * 0.6, y: off).scaledBy(x: 0.7, y: 0.7)
-                    }
-                    close()
-                } else {
-                    // The photo can be caught again as it springs back (UIKit ignores touches on an
-                    // animating view otherwise, until the spring settles).
-                    UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0,
-                                   options: [.allowUserInteraction, .beginFromCurrentState]) {
-                        imageView.transform = .identity
-                    }
-                    pulled(0)
-                }
-            default:
-                break
-            }
+            PhotoMotion.pull(pan, in: scroll, target: imageView, progress: pulled, close: close)
         }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
         func scrollViewDidZoom(_ scrollView: UIScrollView) { centre(scrollView) }

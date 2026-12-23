@@ -26,14 +26,19 @@ extension DiaryStore {
     static func runOnce(store: DiaryStore) async {
         guard !UserDefaults.standard.bool(forKey: doneKey) else { return }
         do {
-            let titles: [MediaTitle] = try await pages("titles", store: store)
-            let locations: [FileLocation] = try await pages("locations", store: store)
-            PhoneExtras.shared.restore(nil, archive: DiaryExport(workspace: Workspace(titles: titles, locations: locations)))
+            let defaults = UserDefaults.standard
+            let titlesKey = doneKey + ".titles"
+            if !defaults.bool(forKey: titlesKey) {
+                let titles: [MediaTitle] = try await pages("titles", store: store)
+                let locations: [FileLocation] = try await pages("locations", store: store)
+                try PhoneExtras.shared.restore(nil, archive: DiaryExport(workspace: Workspace(titles: titles, locations: locations)))
+                defaults.set(true, forKey: titlesKey)
+                store.applyDiarySource()
+            }
             struct Page: Decodable { let items: [Remote] }
             struct Remote: Decodable { let kind: String; let ref: Int; let name: String; let image: String?; let subtitle: String?; let savedAt: String }
             // Favourites too before it counts as done: a failure here used to be passed over and the move
-            // marked done anyway, so they were never brought over. Tried again next launch (the titles and
-            // folders merge again harmlessly: what's on the phone wins).
+            // marked done anyway, so they were never brought over. Tried again next launch.
             let data = try await PhoneServerSync.shared.send("/api/favourites", method: "GET", store: store)
             let page = try JSONDecoder().decode(Page.self, from: data)
             FavouritesStore.shared.merge(page.items.compactMap { remote in

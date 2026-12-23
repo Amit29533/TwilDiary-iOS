@@ -10,13 +10,14 @@ struct SearchLabView: View {
     @State private var filters = SearchLabView.blank
     @State private var tagQuery = ""
     @State private var foundTags: [TitleKeyword] = []
+    @State private var expandedTags = false
     @State private var tagNames: [Int: String] = [:]
     @State private var allGenres = false
     @State private var matchCount: Int?
     @State private var yourTags = SearchLabTags.shared
     /// Everything back to how the page opens.
     private var resetButton: some View {
-        Button { filters = Self.blank; tagQuery = ""; foundTags = []; allGenres = false } label: {
+        Button { filters = Self.blank; tagQuery = ""; foundTags = []; expandedTags = false; allGenres = false } label: {
             Text("Reset").font(.app(size: 15, weight: .semibold)).lineLimit(1).fixedSize()
                 .foregroundStyle(filters == Self.blank ? HomeStyle.secondary : HomeStyle.primary)
                 .padding(.horizontal, 16).frame(height: 38).glassEffect(.regular.interactive(), in: Capsule()).contentShape(Capsule())
@@ -28,13 +29,8 @@ struct SearchLabView: View {
     private static let languages: [(String, String)] = [("ja", "Japanese"), ("en", "English"), ("ko", "Korean"), ("hi", "Hindi"), ("zh", "Chinese"), ("es", "Spanish"), ("fr", "French")]
     private static let decades: [(String, Int?, Int?)] = [("Any", nil, nil), ("2020s", 2020, nil), ("2010s", 2010, 2019), ("2000s", 2000, 2009), ("1990s", 1990, 1999), ("Older", nil, 1989)]
     var body: some View {
-        // The title at the top left with Reset beside it, as the app's other pages, and no back button
-        // (the swipe from the left edge goes back): the flask picture and the bar above it are gone.
-        EdgeToEdgeScroll {
-            VStack(alignment: .leading, spacing: 0) {
-            PageHeader(name: "Search Lab", height: 54)
-                .overlay(alignment: .trailing) { resetButton.padding(.trailing, 14) }
-            VStack(alignment: .leading, spacing: 22) {
+        EdgeToEdgeScroll(opaqueHeader: true) {
+            VStack(alignment: .leading, spacing: 14) {
                 keywordField
                 section("Type") {
                     LabSegments(options: [("all", "All titles"), ("tv", "Shows"), ("movie", "Movies")], selection: filters.type) { value in
@@ -60,19 +56,19 @@ struct SearchLabView: View {
                         }
                     }
                 }
+                section("Minimum rating") {
+                    HStack(spacing: 8) {
+                        ForEach(["0", "6", "7", "8", "9"], id: \.self) { value in
+                            LabChip(label: value == "0" ? "Any" : value + "+", on: filters.minimum == value, wide: true) { filters.minimum = value }
+                        }
+                    }
+                }
                 tagsSection
                 section("Age rating") {
                     InlineFlowLayout {
                         LabChip(label: "Any", on: filters.certification == nil) { filters.certification = nil }
                         ForEach(SearchLabData.ratings(type: filters.type), id: \.self) { value in
                             LabChip(label: value, on: filters.certification == value) { filters.certification = filters.certification == value ? nil : value }
-                        }
-                    }
-                }
-                section("Minimum rating") {
-                    HStack(spacing: 8) {
-                        ForEach(["0", "6", "7", "8", "9"], id: \.self) { value in
-                            LabChip(label: value == "0" ? "Any" : value + "+", on: filters.minimum == value, wide: true) { filters.minimum = value }
                         }
                     }
                 }
@@ -112,21 +108,16 @@ struct SearchLabView: View {
                         ForEach(LabSort.all, id: \.0) { item in LabChip(label: item.1, on: filters.sort == item.0) { filters.sort = item.0 } }
                     }
                 }
-            }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 120)
-            }
+            }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 20)
         }.scrollDismissesKeyboard(.interactively)
             .diaryScreenBackground()
-            .toolbar(.hidden, for: .navigationBar)
-            .background(EdgeSwipeBack().frame(width: 0, height: 0))
+            .diaryPageNavigation("Search Lab")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { resetButton }.sharedBackgroundVisibility(.hidden) }
             .safeAreaInset(edge: .bottom) {
                 NavigationLink(value: SearchLabResultsRoute(filters: filters)) {
                     Text(showLabel).lineLimit(1).contentTransition(.numericText())
-                }.buttonStyle(LabShowButtonStyle()).padding(.horizontal, 16).padding(.top, 22).padding(.bottom, 8).accessibilityIdentifier("search-lab-show")
-                    .background {
-                        LinearGradient(stops: [.init(color: ThemeStore.current.canvas.opacity(0), location: 0), .init(color: ThemeStore.current.canvas.opacity(0.9), location: 0.4),
-                                               .init(color: ThemeStore.current.canvas, location: 1)], startPoint: .top, endPoint: .bottom)
-                            .ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
-                    }
+                }.buttonStyle(LabShowButtonStyle()).padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 8).accessibilityIdentifier("search-lab-show")
+                    .filterFooter(ThemeStore.current.canvas)
             }
             .task(id: tagQuery) {
                 let query = tagQuery.trimmingCharacters(in: .whitespaces)
@@ -156,7 +147,7 @@ struct SearchLabView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.app(size: 16, weight: .medium)).foregroundStyle(HomeStyle.secondary)
-                TextField("Keyword or title (optional)", text: Binding(get: { filters.text ?? "" }, set: { filters.text = $0.isEmpty ? nil : $0 }))
+                TextField("Keyword or title (optional)", text: Binding(get: { filters.text ?? "" }, set: { filters.text = $0.isEmpty ? nil : $0 }), prompt: Text("Keyword or title (optional)").foregroundColor(HomeStyle.secondary))
                     .font(.app(size: 16)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.search)
                     .accessibilityIdentifier("search-lab-keyword")
                 if !(filters.text ?? "").isEmpty {
@@ -176,14 +167,19 @@ struct SearchLabView: View {
         section("Tags", trailing: chosen.isEmpty ? nil : "\(chosen.count) selected") {
             HStack(spacing: 10) {
                 Text("#").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
-                TextField("Find a tag", text: $tagQuery).font(.app(size: 16)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Find a tag", text: $tagQuery, prompt: Text("Find a tag").foregroundColor(HomeStyle.secondary)).font(.app(size: 16)).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .accessibilityIdentifier("search-lab-tag-field")
             }.labField()
             if !(chosen.isEmpty && found.isEmpty && suggested.isEmpty) {
                 InlineFlowLayout {
                     ForEach(chosen) { tag in LabChip(label: "#" + tag.name, on: true) { toggleTag(tag) } }
                     ForEach(found) { tag in LabChip(label: "#" + tag.name, on: false) { toggleTag(tag) } }
-                    ForEach(suggested) { tag in LabChip(label: "#" + tag.keyword.name, count: tag.count, on: false) { toggleTag(tag.keyword) } }
+                    ForEach(suggested.prefix(expandedTags ? suggested.count : 2)) { tag in LabChip(label: "#" + tag.keyword.name, count: tag.count, on: false) { toggleTag(tag.keyword) } }
+                    if suggested.count > 2 {
+                        Button(expandedTags ? "Fewer tags" : "More tags") { expandedTags.toggle() }
+                            .font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
+                            .frame(minHeight: 40).accessibilityIdentifier("search-lab-expand-tags")
+                    }
                 }
             }
             if chosen.count > 1 {
@@ -336,11 +332,14 @@ struct YearRangeSlider: View {
 
 /// "Show 48 titles": the full-width gradient pill at the bottom of Search Lab.
 struct LabShowButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.chipText)
-            .frame(maxWidth: .infinity).frame(height: 56)
-            .background(HomeStyle.chip, in: Capsule())
-            .opacity(configuration.isPressed ? 0.85 : 1).scaleEffect(configuration.isPressed ? 0.98 : 1)
+        configuration.label.font(.app(size: 17, weight: .bold)).foregroundStyle(ThemeStore.current.accentInk)
+            .frame(maxWidth: .infinity).frame(minHeight: 56)
+            .background(Studio.actionFill, in: Capsule())
+            .opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.45)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
     }
 }
 
@@ -357,7 +356,8 @@ private extension View {
 struct SearchLabResultsView: View {
     @State private var filters: DiscoveryFilters
     @Environment(DiaryStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    /// Set to close the page (see `PageDismiss`).
+    @State private var leaving = false
     @State private var items: [CatalogItem] = []
     @State private var page = 0
     @State private var totalPages = 1
@@ -383,7 +383,7 @@ struct SearchLabResultsView: View {
     private var countText: String {
         if requested != filters || (loading && items.isEmpty) { return "Loading…" }
         if filters.library == nil, let total { return total.counted("title", "titles") }
-        return shown.count.counted("title", "titles") + (hasMore ? "+" : "")
+        return hasMore ? "\(shown.count)+ titles" : shown.count.counted("title", "titles")
     }
     var body: some View {
         let shown = shown
@@ -441,11 +441,13 @@ struct SearchLabResultsView: View {
         }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { dismiss() } label: {
+                    Button { leaving = true } label: {
                         Image(systemName: "slider.horizontal.3").font(.app(size: 16, weight: .semibold))
-                    }.accessibilityLabel("Edit filters").accessibilityIdentifier("search-lab-edit")
+                    }.tint(.white).glassEffect(.regular.tint(.black.opacity(0.58)).interactive(), in: Circle())
+                    .accessibilityLabel("Edit filters").accessibilityIdentifier("search-lab-edit")
                 }
             }
+            .dismisses(when: $leaving)
             .task(id: filters) {
                 if requested != filters || (page == 0 && failure == nil) { await load() }
             }

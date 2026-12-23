@@ -66,7 +66,7 @@ struct ConnectionsView: View {
                         SettingsTile(symbol: "server.rack")
                         Text("Your server").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                         Spacer(minLength: 4)
-                        Toggle("", isOn: $server).labelsHidden().tint(theme.accent)
+                        Toggle("", isOn: $server).labelsHidden().tint(theme.switchTint)
                     }.padding(.horizontal, 15).frame(minHeight: 64).accessibilityIdentifier("connections-server")
                     }
                     // The browsing preview shows them too (its UI tests open them).
@@ -188,8 +188,9 @@ struct ConnectionsView: View {
                             Text(tracker.name).font(.app(size: native ? 17 : 16, weight: native ? .semibold : .bold)).foregroundStyle(HomeStyle.primary)
                             if let plan = profile?.plan { Text("· " + plan).font(.app(size: native ? 17 : 15)).foregroundStyle(HomeStyle.secondary) }
                             if isMain {
-                                Image(systemName: "checkmark.seal.fill").font(.app(size: 15)).symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, theme.accent).accessibilityHidden(true)
+                                Text("Main").font(.app(size: 11, weight: .semibold))
+                                    .foregroundStyle(HomeStyle.chipText).padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(HomeStyle.chip, in: Capsule()).fixedSize().accessibilityHidden(true)
                             }
                         }.lineLimit(1)
                         HStack(spacing: 6) {
@@ -214,35 +215,37 @@ struct ConnectionsView: View {
                     // Native: the same small button as every other row's ("Run", "Check").
                     Button(signingIn == tracker ? "Opening…" : problem ? "Reconnect" : "Sign in") { Task { await signIn(tracker) } }
                         .buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingIn != nil)
-                        .accessibilityIdentifier(tracker.rawValue + "-quick-sign-in")
+                        .accessibilityIdentifier(tracker.rawValue + "-quick-sign-in").padding(.trailing, on ? 0 : 14)
                 } else {
                 Button { Task { await signIn(tracker) } } label: {
                     Group {
                         if signingIn == tracker { ProgressView().controlSize(.small) }
                         else { Text(problem ? "Reconnect" : "Sign in").font(.app(size: 13, weight: .semibold)).lineLimit(1) }
                     }.padding(.horizontal, 14).frame(height: 32).foregroundStyle(HomeStyle.chipText).background(HomeStyle.chip, in: Capsule())
-                }.buttonStyle(.plain).disabled(signingIn != nil).accessibilityIdentifier(tracker.rawValue + "-quick-sign-in")
+                }.buttonStyle(.plain).disabled(signingIn != nil).accessibilityIdentifier(tracker.rawValue + "-quick-sign-in").padding(.trailing, on ? 0 : 14)
                 }
             }
-            Menu {
-                if !isMain, MainTracker.offered.contains(tracker) { Button("Make main tracker", systemImage: "checkmark.circle") { makeMain(tracker) }.disabled(!on) }
-                Button("Check now", systemImage: "arrow.clockwise") { Task { await check(tracker) } }.disabled(!on)
-                // Connected through your server: move the Trakt sign-in onto this iPhone in one tap.
-                if tracker == .trakt, on, !store.traktSignedInOnPhone {
-                    Button("Sign in on this iPhone", systemImage: "iphone") { Task { await signIn(.trakt) } }
-                }
-                if tracker == .trakt, store.traktSignedInOnPhone {
-                    Button("Sign out of Trakt", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        Task { await store.signOutTraktOnPhone(); note = "Signed out of Trakt on this iPhone." }
+            if on {
+                Menu {
+                    if !isMain, MainTracker.offered.contains(tracker) { Button("Make main tracker", systemImage: "checkmark.circle") { makeMain(tracker) }.disabled(!on) }
+                    Button("Check now", systemImage: "arrow.clockwise") { Task { await check(tracker) } }.disabled(!on)
+                    // Connected through your server: move the Trakt sign-in onto this iPhone in one tap.
+                    if tracker == .trakt, on, !store.traktSignedInOnPhone {
+                        Button("Sign in on this iPhone", systemImage: "iphone") { Task { await signIn(.trakt) } }
                     }
-                }
-                if let plan = writePlan(tracker), !plan.isEmpty {
-                    Button("Make \(tracker.name) match the diary", systemImage: "arrow.triangle.2.circlepath") { matching = tracker }
-                }
-            } label: {
-                Image(systemName: "ellipsis").font(.app(size: 17, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel("\(tracker.name) actions").accessibilityIdentifier(tracker.rawValue + "-actions").padding(.trailing, 6)
+                    if tracker == .trakt, store.traktSignedInOnPhone {
+                        Button("Sign out of Trakt", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            Task { if await store.signOutTraktOnPhone() { note = "Signed out of Trakt on this iPhone." } else { note = store.error } }
+                        }
+                    }
+                    if let plan = writePlan(tracker), !plan.isEmpty {
+                        Button("Make \(tracker.name) match the diary", systemImage: "arrow.triangle.2.circlepath") { matching = tracker }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.app(size: 17, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("\(tracker.name) actions").accessibilityIdentifier(tracker.rawValue + "-actions").padding(.trailing, 6)
+            }
         }.background(isMain && !native ? Color(themed: "#1d1934") : .clear)
     }
 
@@ -284,17 +287,18 @@ struct ConnectionsView: View {
                         do { if try await aniList.signIn(using: webAuthenticationSession) { note = "Signed in to AniList" + (aniList.username.map { " as @" + $0 } ?? "") + "." } }
                         catch { note = FriendlyError.message(error) }
                     }
-                }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingInAniList).accessibilityIdentifier("anilist-quick-sign-in")
+                }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingInAniList).accessibilityIdentifier("anilist-quick-sign-in").padding(.trailing, on ? 0 : 14)
+            } else {
+                Menu {
+                    Button("Check now", systemImage: "arrow.clockwise") { Task { await aniListSync.check(store: store) } }.disabled(!on)
+                    if let comparison = aniListSync.comparison, !comparison.keysToSend.isEmpty {
+                        Button("Make AniList match the diary", systemImage: "arrow.triangle.2.circlepath") { aniListSync.makeMatch(store: store) }.disabled(!aniList.canSend)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").font(.app(size: 17, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("AniList actions").accessibilityIdentifier("anilist-actions").padding(.trailing, 6)
             }
-            Menu {
-                Button("Check now", systemImage: "arrow.clockwise") { Task { await aniListSync.check(store: store) } }.disabled(!on)
-                if let comparison = aniListSync.comparison, !comparison.keysToSend.isEmpty {
-                    Button("Make AniList match the diary", systemImage: "arrow.triangle.2.circlepath") { aniListSync.makeMatch(store: store) }.disabled(!aniList.canSend)
-                }
-            } label: {
-                Image(systemName: "ellipsis").font(.app(size: 17, weight: .semibold)).foregroundStyle(.secondary)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel("AniList actions").accessibilityIdentifier("anilist-actions").padding(.trailing, 6)
         }
     }
 

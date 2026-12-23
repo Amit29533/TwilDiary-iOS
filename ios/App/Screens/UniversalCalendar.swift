@@ -31,22 +31,33 @@ struct UniversalRelease: Identifiable, Hashable, Sendable {
     private static var cache: [String: (at: Date, items: [UniversalRelease])] = [:]
 
     /// Releases from `offset` days after today, for `days` days.
-    static func load(store: DiaryStore, offset: Int = 0, days: Int, filter: Filter, genres: Set<String>, now: Date = .now) async throws -> [UniversalRelease] {
+    static func load(store: DiaryStore, offset: Int = 0, days: Int, filter: Filter, genres: Set<String>, now: Date = .now) async throws -> (items: [UniversalRelease], animeUnavailable: Bool) {
         let today = Calendar.current.startOfDay(for: now)
         let start = Calendar.current.date(byAdding: .day, value: offset, to: today) ?? today.addingTimeInterval(TimeInterval(offset) * 86_400)
         let end = Calendar.current.date(byAdding: .day, value: days, to: start) ?? start.addingTimeInterval(TimeInterval(days) * 86_400)
         let key = [DiaryDate.day(start), String(days), filter.rawValue, genres.sorted().joined(separator: ",")].joined(separator: "|")
-        if let saved = cache[key], Date().timeIntervalSince(saved.at) < 1800 { return saved.items }
-        guard let token = TMDBDirect.token(store) else { throw APIError.message(DiaryStore.needsTMDB) }
+        if let saved = cache[key], Date().timeIntervalSince(saved.at) < 1800 { return (saved.items, false) }
         var items: [UniversalRelease] = []
-        if filter == .all || filter == .shows { items += try await shows(token: token, from: start, to: end, genres: genres, skipAnime: filter == .all) }
-        if filter == .all || filter == .movies { items += try await movies(token: token, from: start, to: end, genres: genres) }
-        if filter == .all || filter == .anime { items += (try? await anime(from: start, to: end, genres: genres)) ?? [] }
+        var animeUnavailable = false
+        if filter != .anime {
+            guard let token = TMDBDirect.token(store) else { throw APIError.message(DiaryStore.needsTMDB) }
+            if filter == .all || filter == .shows { items += try await shows(token: token, from: start, to: end, genres: genres, skipAnime: filter == .all) }
+            if filter == .all || filter == .movies { items += try await movies(token: token, from: start, to: end, genres: genres) }
+        }
+        if filter == .all || filter == .anime {
+            do { items += try await anime(from: start, to: end, genres: genres) }
+            catch {
+                try Task.checkCancellation()
+                if filter == .anime { throw error }
+                animeUnavailable = true
+            }
+        }
+        try Task.checkCancellation()
         items = unique(items)
         items.sort { ($0.day, -$0.popularity) < ($1.day, -$1.popularity) }
         if cache.count > 12 { cache.removeAll() }
-        cache[key] = (Date(), items)
-        return items
+        if !animeUnavailable { cache[key] = (Date(), items) }
+        return (items, animeUnavailable)
     }
 
     /// Each release once: TMDB's two pages of a list can repeat a title, and the lazy list showing
@@ -210,6 +221,7 @@ struct UniversalCalendarSection: View {
     /// Later days still coming in, and why they stopped if they did.
     @State private var loadingMore = false
     @State private var moreFailure: String?
+    @State private var animeUnavailable = false
     /// Each load's number: an older load that's still finishing leaves the screen alone.
     @State private var generation = 0
     private var loadKey: String { [filter.rawValue, String(days), genres.sorted().joined(separator: ",")].joined(separator: "|") }
@@ -220,7 +232,10 @@ struct UniversalCalendarSection: View {
             if let failure {
                 RetryNotice(message: failure) { Task { await load() } }
             } else if let items {
-                if items.isEmpty && !loadingMore {
+                if animeUnavailable {
+                    RetryNotice(message: "AniList couldn’t load some releases. Anime results are incomplete.") { Task { await load() } }
+                }
+                if items.isEmpty && !loadingMore && !animeUnavailable && moreFailure == nil {
                     Text("Nothing releasing with these filters.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).padding(.top, 8)
                 } else { list(items) }
                 if loadingMore {
@@ -241,14 +256,15 @@ struct UniversalCalendarSection: View {
     private func load() async {
         generation += 1
         let mine = generation, steps = Self.steps(days)
-        failure = nil; moreFailure = nil
+        failure = nil; moreFailure = nil; animeUnavailable = false
         loadingMore = steps.count > 1 && items != nil
         var collected: [UniversalRelease] = []
         for (index, step) in steps.enumerated() {
             do {
                 let part = try await UniversalReleases.load(store: store, offset: step.offset, days: step.days, filter: filter, genres: genres)
                 guard mine == generation, !Task.isCancelled else { return }
-                collected = UniversalReleases.unique(collected + part)
+                if part.animeUnavailable { animeUnavailable = true }
+                collected = UniversalReleases.unique(collected + part.items)
                 items = collected
                 loadingMore = index < steps.count - 1
             } catch {

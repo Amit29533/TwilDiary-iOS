@@ -21,6 +21,12 @@ struct JellyASSSheet: Equatable, Sendable {
         var border: CGFloat = 2
         var shadow: CGFloat = 2
     }
+    nonisolated static func needsAdvancedRenderer(_ event: String) -> Bool {
+        // Motion, animated transforms, vector clipping, karaoke and positioned drawings.
+        let tags = ["\\move(", "\\t(", "\\clip(", "\\iclip(", "\\kf", "\\p1", "\\alpha", "\\fad("]
+        return tags.contains { event.contains($0) } || event.localizedCaseInsensitiveContains("mpv")
+    }
+
     var canvas = CGSize(width: 384, height: 288)
     var styles: [String: Style] = [:]
 
@@ -136,7 +142,7 @@ struct JellyASSSheet: Equatable, Sendable {
                     .replacingOccurrences(of: "\\h", with: "\u{00A0}")
                 if !drawing, !chunk.isEmpty {
                     var run = AttributedString(chunk)
-                    run.font = JellyASSFonts.shared.font(font, size: size * scale, bold: bold, italic: italic)
+                    run.font = JellyASSFonts.shared.font(font, size: min(max(1, size * scale), 128), bold: bold, italic: italic)
                     run.foregroundColor = colour
                     result += run
                 }
@@ -255,17 +261,18 @@ struct JellyASSLayer: View {
                         ForEach(group.indices, id: \.self) { index in styled(group[index]) }
                     }
                     .multilineTextAlignment(Self.textAlignment(alignment))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: min(width, safe.width), alignment: Self.frameAlignment(alignment))
-                    .anchored(at: anchor, alignment: Self.anchor(alignment))
+                    .minimumScaleFactor(0.3)
+                    .frame(width: max(1, min(width, safe.width)), alignment: Self.frameAlignment(alignment))
+                    .anchored(at: anchor, alignment: Self.anchor(alignment), safe: safe)
                 }
             }
             ForEach(placed.indices, id: \.self) { index in
                 let line = placed[index]
                 let point = CGPoint(x: frame.minX + (line.position?.x ?? 0) * across, y: frame.minY + (line.position?.y ?? 0) * scale)
-                styled(line).multilineTextAlignment(Self.textAlignment(line.alignment)).fixedSize()
+                styled(line).multilineTextAlignment(Self.textAlignment(line.alignment))
+                    .minimumScaleFactor(0.3)
                     .anchored(at: CGPoint(x: min(max(point.x, safe.minX), safe.maxX), y: min(max(point.y, safe.minY), safe.maxY)),
-                              alignment: Self.anchor(line.alignment))
+                              alignment: Self.anchor(line.alignment), safe: safe)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -346,11 +353,30 @@ struct JellyASSLayer: View {
 }
 
 private extension View {
-    /// Puts the view so that its `alignment` point lands on `point` (a 1-point anchor carries it as
-    /// an overlay, which keeps the view's own size).
-    func anchored(at point: CGPoint, alignment: Alignment) -> some View {
-        Color.clear.frame(width: 1, height: 1)
-            .overlay(alignment: alignment) { self }
-            .position(x: point.x, y: point.y)
+    func anchored(at point: CGPoint, alignment: Alignment, safe: CGRect) -> some View {
+        JellyCaptionLayout(point: point, alignment: alignment, safe: safe) { self }
+    }
+}
+
+/// Clamp the whole text block, including off-centre ASS signs, inside the playback controls.
+private struct JellyCaptionLayout: Layout {
+    let point: CGPoint
+    let alignment: Alignment
+    let safe: CGRect
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let limit = ProposedViewSize(width: max(1, safe.width), height: max(1, safe.height * 0.45))
+        for view in subviews {
+            let size = view.sizeThatFits(limit)
+            let dx: CGFloat = alignment.horizontal == .leading ? 0 : alignment.horizontal == .trailing ? 1 : 0.5
+            let dy: CGFloat = alignment.vertical == .top ? 0 : alignment.vertical == .bottom ? 1 : 0.5
+            let x = max(safe.minX, min(point.x - dx * size.width, safe.maxX - size.width))
+            let y = max(safe.minY, min(point.y - dy * size.height, safe.maxY - size.height))
+            view.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), anchor: .topLeading, proposal: limit)
+        }
     }
 }

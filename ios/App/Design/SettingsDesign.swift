@@ -24,6 +24,7 @@ struct SettingsIntro: View {
 
 /// A group: its label, then its rows in one card.
 struct SettingsGroup<Content: View>: View {
+    @Environment(\.settingsFocus) private var focus
     var label: String? = nil
     /// A longer explanation, behind an ⓘ beside the title (settings pages keep their text short).
     var info: String? = nil
@@ -39,6 +40,7 @@ struct SettingsGroup<Content: View>: View {
                 }.frame(height: 24).padding(.leading, native ? 16 : 0)
             }
             VStack(spacing: 0) { content }.modifier(SettingsCard()).toggleStyle(SettingsToggleStyle())
+                .modifier(SettingsSectionFocus(label: label, focus: focus))
         }
     }
 }
@@ -217,6 +219,7 @@ struct SettingsDestructiveButtonStyle: ButtonStyle {
 
 /// The design's switch: a 46 × 28 track, the accent with a dark knob when on, #3a3a46 with a light knob when off.
 struct SettingsToggleStyle: ToggleStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @ViewBuilder func makeBody(configuration: Configuration) -> some View {
         if ThemeStore.current.native {
@@ -233,7 +236,7 @@ struct SettingsToggleStyle: ToggleStyle {
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                     Capsule().fill(configuration.isOn ? theme.accent : Color(themed: "#3a3a46")).frame(width: 46, height: 28)
                     Circle().fill(configuration.isOn ? ThemeStore.current.accentInk : HomeStyle.primary).frame(width: 22, height: 22).padding(3)
-                }.animation(.snappy(duration: 0.2), value: configuration.isOn)
+                }.animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isOn)
             }.buttonStyle(.plain).haptic(.selection, trigger: configuration.isOn)
         }.accessibilityElement(children: .combine).accessibilityAddTraits(.isToggle)
             .accessibilityValue(configuration.isOn ? "On" : "Off")
@@ -414,5 +417,27 @@ struct SettingsLinkLabel: View {
     var body: some View {
         HStack(spacing: 6) { Image(systemName: "arrow.up.right.square").font(.app(size: 13, weight: .semibold)); Text(text) }
             .font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.chipText).frame(minHeight: 36)
+    }
+}
+
+struct MatchedSettingRow: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+private struct SettingsSectionFocus: ViewModifier {
+    let label: String?
+    let focus: String?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let label, label == focus {
+            content.id(label).overlayPreferenceValue(MatchedSettingRow.self) { rowHighlighted in
+                if !rowHighlighted {
+                    RoundedRectangle(cornerRadius: 20).stroke(Color.accentColor.opacity(0.65), lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+        } else { content }
     }
 }

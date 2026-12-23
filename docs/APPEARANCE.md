@@ -28,7 +28,7 @@ Liquid Glass uses a pure black AMOLED canvas, dark content surfaces, a floating 
 - Unit tests cover all theme IDs, corrupted/denied storage, dedicated-key writes, the actual pre-paint script and normal-text contrast for accents and filled buttons.
 - Production PWA tests check that the startup script is cached and served offline.
 - Browser checks at 393 px and 320 px verify the picker fits without horizontal overflow. All six themes were selected, their applied accent and selected state checked, and Liquid Glass was retained after a reload.
-- Mobile Glass settings and Home screenshots are in `docs/screenshots/themes-glass-phone.png` and `docs/screenshots/themes-glass-home-phone.png`.
+- Mobile Glass settings and Home screenshots are in `docs/screenshots/themes-glass-phone.jpg` and `docs/screenshots/themes-glass-home-phone.jpg`.
 
 Native iPhone rendering still needs device verification; desktop browser checks cannot establish native WebKit blur behavior.
 

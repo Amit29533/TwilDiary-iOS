@@ -47,7 +47,23 @@ import SwiftUI
         XCTAssertEqual(RootTabSwipe.edgeOffset(.nan, width: 390), 0)
         XCTAssertEqual(RootTabSwipe.edgeOffset(200, width: 0), 0)
     }
+    func testBrowseTitleReachesFullContrastWhenHeadingLeavesTheVisibleArea() {
+        for bar: CGFloat in [54, 105, 118] {
+            XCTAssertEqual(ScrollLinkedBarTitle.browseProgress(titleBottom: bar + 28, barBottom: bar), 0)
+            XCTAssertEqual(ScrollLinkedBarTitle.browseProgress(titleBottom: bar + 14, barBottom: bar), 0.5)
+            XCTAssertEqual(ScrollLinkedBarTitle.browseProgress(titleBottom: bar, barBottom: bar), 1)
+            XCTAssertEqual(ScrollLinkedBarTitle.browseProgress(titleBottom: bar - 70, barBottom: bar), 1)
+        }
+        XCTAssertEqual(ScrollLinkedBarTitle.browseProgress(titleBottom: .nan, barBottom: 80), 0)
+    }
+
     func testCompactHeaderCrossfadesMonotonicallyAndReversesWithoutAThresholdJump() {
+        for step in 0...32 {
+            let progress = CGFloat(step) / 32
+            XCTAssertEqual(CompactHeaderTransition.heroOpacity(progress) * CompactHeaderTransition.toolbarOpacity(progress), 0)
+        }
+        XCTAssertEqual(CompactHeaderTransition.heroOpacity(0), 1)
+        XCTAssertEqual(CompactHeaderTransition.toolbarOpacity(1), 1)
         XCTAssertEqual(CompactHeaderTransition.progress(nameBottom: 100), 0)
         XCTAssertEqual(CompactHeaderTransition.progress(nameBottom: -100), 1)
         XCTAssertEqual(CompactHeaderTransition.progress(nameBottom: 8), 0.5)

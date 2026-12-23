@@ -138,8 +138,8 @@ final class ThemePaletteTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "theme"), "native")
         let on = Set(defaults.stringArray(forKey: DesignLabKeys.on) ?? [])
         // A switch that was turned off stays off (the name's colour was part of "personFacts").
-        XCTAssertFalse(on.contains("heroTrack")); XCTAssertFalse(on.contains("personName")); XCTAssertTrue(on.contains("homeHeader"))
-        XCTAssertEqual(on.count, StudioChange.allCases.count - 2)
+        XCTAssertFalse(on.contains("heroTrack")); XCTAssertFalse(on.contains("personName")); XCTAssertFalse(on.contains("homeHeaderLeft"))
+        XCTAssertEqual(on.count, StudioChange.allCases.count - 3)
         XCTAssertEqual(defaults.string(forKey: DesignLabKeys.badge), DesignBadge.topLeft.rawValue)
         XCTAssertNil(defaults.stringArray(forKey: "studio.lab.off"))
         // Any other theme is left alone.

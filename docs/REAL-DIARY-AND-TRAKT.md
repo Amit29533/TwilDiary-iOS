@@ -57,7 +57,7 @@ Official guidance: [OAuth](https://developer.trakt.tv/docs/authentication-oauth)
 - Phone layouts were inspected at 320px and 393px, plus desktop. This is Chromium viewport evidence, not physical iPhone/Safari certification.
 - The built production Worker with fixture Access configuration and `LOCAL_DIARY=1` returned **401 + no-store** for real pages, APIs, Trakt routes, the development setup path and preview. Spoofing the owner-email header did not grant access.
 - A local Wrangler **dry run**, without uploading/deploying, produced the final Worker bundle. It and built client assets were scanned privately: **zero configured credential matches**, no development-owner identity and no Node TMDB transport/local setup middleware in the final Worker. Result: `verification-worker-private.json`. No credentials are contained in these reports.
-- Screenshots: `screenshots/real-home-fixture-phone.png`, `screenshots/real-glance-fixture-phone.png`, `screenshots/real-stats-fixture-phone.png`, and `screenshots/trakt-setup-phone.png`. Populated dashboard screenshots use disposable fixture data.
+- Screenshots: `screenshots/real-home-fixture-phone.jpg`, `screenshots/real-glance-fixture-phone.jpg`, `screenshots/real-stats-fixture-phone.jpg`, and `screenshots/trakt-setup-phone.jpg`. Populated dashboard screenshots use disposable fixture data.
 
 ## Still outstanding
 

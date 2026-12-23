@@ -350,8 +350,8 @@ import XCTest
         }
         capture(tab: "home", name: "lab", pages: 4) { app in
             app.tabBars.buttons["Search"].tap()
-            app.buttons["Advanced filters"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2)
-            for label in ["Animation", "TV-14", "7+", "2020s", "Returning", "Japanese", "Not yet"] {
+            app.buttons["search-browse-lab"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2)
+            for label in ["Animation", "7+", "TV-14", "2020s", "Returning", "Japanese", "Not yet"] {
                 let chip = app.buttons[label].firstMatch
                 for _ in 0..<4 where !(chip.exists && chip.isHittable) { app.swipeUp() }
                 if chip.exists && chip.isHittable { chip.tap() }
@@ -361,7 +361,7 @@ import XCTest
         }
         capture(tab: "home", name: "labresults", pages: 2) { app in
             app.tabBars.buttons["Search"].tap()
-            app.buttons["Advanced filters"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2)
+            app.buttons["search-browse-lab"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2)
             for label in ["Animation", "7+"] {
                 let chip = app.buttons[label].firstMatch
                 for _ in 0..<4 where !(chip.exists && chip.isHittable) { app.swipeUp() }

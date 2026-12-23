@@ -63,13 +63,26 @@ export async function saveBackup(
     !Array.isArray(diary.events)
   )
     throw new ApiError(400, 'invalid_backup', 'A backup needs the diary’s titles and watches.');
+  const phone = value.phone as Record<string, unknown> | undefined;
+  if (
+    phone != null &&
+    (typeof phone !== 'object' ||
+      Array.isArray(phone) ||
+      !phone.entries ||
+      typeof phone.entries !== 'object' ||
+      Array.isArray(phone.entries) ||
+      !Array.isArray(phone.locations) ||
+      (phone.favourites != null && !Array.isArray(phone.favourites)) ||
+      (phone.trash != null && !Array.isArray(phone.trash)))
+  )
+    throw new ApiError(400, 'invalid_backup', 'The phone section is incomplete.');
   const label =
     typeof value.label === 'string' && value.label.trim()
       ? value.label.trim().slice(0, 80)
       : 'Manual backup';
   const body = await gzip(
     JSON.stringify({
-      version: 1,
+      version: phone ? 2 : 1,
       label,
       diary: value.diary,
       trakt: value.trakt ?? null,

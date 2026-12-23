@@ -23,8 +23,8 @@ struct SyncLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) { SyncRing(state: context.state, size: 40).padding(.trailing, 4) }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(SyncActivityText.headline(context.state)).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                        Text(SyncActivityText.detail(context.state)).font(.system(size: 14)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(SyncActivityText.headline(context.state)).font(.headline).lineLimit(2)
+                        Text(SyncActivityText.detail(context.state)).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {

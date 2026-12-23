@@ -50,11 +50,10 @@ struct SeasonCardsSection: View {
 
     // MARK: Heading (as Episodes')
 
-    private func header(count: Int, remaining: Int) -> some View {
+    @ViewBuilder private func header(count: Int, remaining: Int) -> some View {
         HStack(spacing: 10) {
             Text("Seasons").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
             chip(count.formatted())
-            if remaining > 0 { chip("~" + Self.duration(remaining) + " left").accessibilityIdentifier("title-seasons-remaining") }
             Spacer(minLength: 0)
             if count > 1 {
                 Button { withAnimation(.snappy(duration: 0.25)) { newestFirst.toggle() } } label: {
@@ -73,6 +72,11 @@ struct SeasonCardsSection: View {
                         .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityLabel(newestFirst ? "Newest season first" : "Oldest season first").accessibilityIdentifier("title-seasons-order")
             }
+        }
+        if remaining > 0 {
+            Text(DiaryDate.duration(remaining) + " left in aired episodes")
+                .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
+                .accessibilityIdentifier("title-seasons-remaining")
         }
     }
     /// The Episodes heading's count chip.
@@ -120,8 +124,8 @@ struct SeasonCardsSection: View {
                     if row.complete { status("checkmark", Self.done).padding(7) }
                     else if watched > 0 { status("play.fill", Color(themed: "#2f7de1")).padding(7) }
                 }
-            Text(row.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).multilineTextAlignment(.leading).padding(.top, 10)
-            Text(line(row)).font(.app(size: 12)).monospacedDigit()
+            Text(row.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, 10)
+            Text(line(row)).font(.app(size: 13, weight: .medium)).monospacedDigit()
                 .foregroundStyle(row.complete ? Self.done : watched > 0 ? theme.accent : HomeStyle.secondary).padding(.top, 3)
         }.frame(width: posterSize.shelf, alignment: .leading)
             .accessibilityElement(children: .ignore)
@@ -215,9 +219,5 @@ struct SeasonCardsSection: View {
             $0.season > 0 && $0.skipped != true && !watched.contains($0.id) && ($0.airedOn.map { String($0.prefix(10)) <= today } ?? false)
         }.count
         return left * max(1, title.runtimeMinutes ?? (title.category.hasPrefix("anime") ? 24 : 45))
-    }
-    /// "45m", "5h" (rounded to the hour from an hour on: it's an estimate).
-    static func duration(_ minutes: Int) -> String {
-        minutes < 60 ? "\(minutes)m" : "\(Int((Double(minutes) / 60).rounded()))h"
     }
 }

@@ -27,7 +27,7 @@ struct JellyHomeSettingsPage: View {
                     shownRow(row).moveDisabled(row.fixedAtTop)
                 }
                 .onMove { from, to in model.move(from, to) }
-            } header: { sectionHeader("Rows on the home · drag to reorder") }.listRowBackground(rowBackground)
+            } header: { sectionHeader("Home rows · drag unpinned rows to reorder") }.listRowBackground(rowBackground)
 
             if !model.hidden.isEmpty {
                 Section {
@@ -40,7 +40,7 @@ struct JellyHomeSettingsPage: View {
                     ForEach(1...5, id: \.self) { Text($0 == 1 ? "1 row" : "\($0) rows").tag($0) }
                 }.pickerStyle(.menu).tint(HomeStyle.secondary)
             } header: { sectionHeader("Dynamic recommendations") } footer: {
-                footer("Rows from words and tags your titles share: Recommendations for, Random picks for, Must watch. They change every day.")
+                footer("Daily picks based on shared tags and keywords.")
             }.listRowBackground(rowBackground)
 
             if !model.libraries.isEmpty {
@@ -48,20 +48,21 @@ struct JellyHomeSettingsPage: View {
                     ForEach(model.libraries) { library in mediaRow(library) }
                         .onMove { from, to in model.moveLibrary(from, to) }
                 } header: { sectionHeader("My Media · drag to reorder") } footer: {
-                    footer("The switch beside each: off keeps a library out of recommendations (More like this, Dynamic recommendations, the top poster, For you, Top 10, Hidden gems, the random rows). It stays in My Media and you can still browse it.")
+                    footer("Turn off a library to exclude it from recommendations. You can still browse it in My Media.")
                 }.listRowBackground(rowBackground)
             }
 
             Section {
-                Toggle("Unwatched counts", isOn: $counts).tint(theme.accent)
-                Toggle("Watched ticks", isOn: $ticks).tint(theme.accent)
-                Toggle("Titles", isOn: $captions).tint(theme.accent)
+                Toggle("Unwatched counts", isOn: $counts).tint(theme.switchTint)
+                Toggle("Watched ticks", isOn: $ticks).tint(theme.switchTint)
+                Toggle("Titles", isOn: $captions).tint(theme.switchTint)
             } header: { sectionHeader("Posters") } footer: {
-                footer("Titles off: no names under posters, and the rows close up as Netflix's do: bigger posters, close together, with small corners; Continue Watching shows just the picture.")
+                footer("Hide titles for larger posters, tighter spacing and artwork only in Continue Watching.")
             }.listRowBackground(rowBackground)
         }
         .environment(\.editMode, .constant(.active))
         .scrollContentBackground(.hidden)
+        .overlay { FloatingTabShade() }
         .scrollEdgeEffectHidden(true, for: .top)
         .onScrollGeometryChange(for: CGFloat.self, of: { value in
             (min(1, max(0, (value.contentOffset.y + value.contentInsets.top) / 48)) * 32).rounded() / 32
@@ -108,6 +109,9 @@ struct JellyHomeSettingsPage: View {
                 Text(row.title).foregroundStyle(HomeStyle.primary).accessibilityIdentifier("jellyspace-home-row-" + row.id)
                 Spacer(minLength: 0)
             }
+            if row.fixedAtTop {
+                Label("Pinned", systemImage: "pin.fill").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -135,7 +139,7 @@ struct JellyHomeSettingsPage: View {
             }
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(get: { on }, set: { model.setRecommends(library.id, $0) }))
-                .labelsHidden().tint(theme.accent)
+                .labelsHidden().tint(theme.switchTint)
                 .accessibilityLabel("Recommend from \(library.name)")
                 .accessibilityIdentifier("jellyspace-recommend-" + library.id)
         }
@@ -180,12 +184,13 @@ private struct JellyHomeLibraryPicker: View {
                 Text("ONE ROW FOR EACH LIBRARY TICKED").font(.app(size: 13, weight: ThemeStore.current.native ? .regular : .bold))
                     .foregroundStyle(HomeStyle.secondary).textCase(nil)
             } footer: {
-                Text("The ticked rows sit together where \(group.title) is on the home, in My Media's order. None ticked takes it off the home.")
+                Text("Selected libraries appear under \(group.title) in My Media order. Deselect all to hide the row.")
                     .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
             }
             .listRowBackground(ThemeStore.current.native ? Color(uiColor: .secondarySystemBackground) : HomeStyle.card)
         }
         .scrollContentBackground(.hidden)
+        .overlay { FloatingTabShade() }
         .scrollEdgeEffectHidden(true, for: .top)
         .onScrollGeometryChange(for: CGFloat.self, of: { value in
             (min(1, max(0, (value.contentOffset.y + value.contentInsets.top) / 48)) * 32).rounded() / 32

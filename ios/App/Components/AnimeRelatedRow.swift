@@ -37,7 +37,7 @@ struct AnimeRelatedRow: View {
     private func card(_ item: AniRelated) -> some View {
         let saved = diaryTitle(item.appearance)
         return Artwork(path: item.appearance.cover, title: item.appearance.title, initialsOnly: false)
-            .frame(width: posterSize.shelf, height: posterSize.shelfHeight).clipShape(RoundedRectangle(cornerRadius: 18))
+            .frame(width: posterSize.shelf, height: posterSize.shelfHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
             .overlay(alignment: .bottomLeading) {
                 ZStack(alignment: .bottomLeading) {
                     LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)

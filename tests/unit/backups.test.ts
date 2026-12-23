@@ -26,7 +26,11 @@ test('backups are gzip round-trips and keep only the newest twenty', async () =>
   const { db, writes } = fakeDb();
   const summary = await saveBackup(
     db,
-    { label: '  Before switch-over  ', diary: { titles: [{}, {}], events: [{}, {}, {}] }, trakt: { plays: [] } },
+    {
+      label: '  Before switch-over  ',
+      diary: { titles: [{}, {}], events: [{}, {}, {}] },
+      trakt: { plays: [] }
+    },
     new Date('2026-11-05T10:00:00Z')
   );
   assert.equal(summary.label, 'Before switch-over');
@@ -54,4 +58,20 @@ test('a backup keeps what the phone holds itself', async () => {
   await saveBackup(db, { diary: { titles: [], events: [] } });
   const without = JSON.parse(await gunzip(writes[2]!.values[6] as Uint8Array));
   assert.equal('phone' in without, false);
+});
+
+test('phone recovery data survives compression and incomplete sections are rejected', async () => {
+  const { db, writes } = fakeDb();
+  const diary = { titles: [], events: [] };
+  const phone = {
+    entries: { 'tv:1': { archivedHistory: { events: [{ watchedAt: '2025-01-01' }] } } },
+    locations: [{ id: 'folder' }],
+    favourites: [{ ref: 32 }],
+    trash: [{ id: 'tv:1' }]
+  };
+  await saveBackup(db, { diary, phone });
+  const stored = JSON.parse(await gunzip(writes[0]!.values[6] as Uint8Array));
+  assert.equal(stored.version, 2);
+  assert.deepEqual(stored.phone, phone);
+  await assert.rejects(saveBackup(db, { diary, phone: { entries: {} } }), /phone section/);
 });

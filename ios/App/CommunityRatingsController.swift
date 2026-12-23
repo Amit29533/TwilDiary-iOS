@@ -6,8 +6,10 @@ import TwilDiaryCore
 @MainActor @Observable final class CommunityRatingsController {
     /// Every visible poster reads this dictionary, so it is replaced once per batch
     /// (one observation change) rather than once per title.
+    private(set) var revision = 0
     private(set) var entries: [String: PublicRating] = [:] {
         didSet {
+            revision &+= 1
             let missing = entries.values.contains { $0.state == "unavailable" }
             if unavailable != missing { unavailable = missing }
         }

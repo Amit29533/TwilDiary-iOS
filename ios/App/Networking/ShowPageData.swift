@@ -4,8 +4,8 @@ import TwilDiaryCore
 /// The "view all" pages a show page opens.
 enum ShowPageRoute: Hashable {
     case episodes(titleID: String, season: Int)
-    case cast(CatalogRoute, title: String, anime: Bool, year: Int?, originalLanguage: String? = nil)
-    case titleAwards(CatalogRoute, title: String, imdbID: String?)
+    case cast(CatalogRoute, title: String, anime: Bool, year: Int?, originalLanguage: String? = nil, voices: Bool = false)
+    case titleAwards(CatalogRoute, title: String, imdbID: String?, ceremony: String? = nil)
     case lists(CatalogRoute, title: String)
     /// Related collections: the movie's TMDb collection, then TMDb's catalogue for each genre.
     case collections(CatalogRoute, title: String, anime: Bool)
@@ -15,7 +15,7 @@ enum ShowPageRoute: Hashable {
     case related(CatalogRoute, title: String)
     /// "Show all N episodes" on a preview page (a title not in the diary).
     case catalogEpisodes(CatalogRoute, season: Int)
-    case companies(CatalogRoute, title: String)
+    case companies(CatalogRoute, title: String, animated: Bool)
 }
 
 /// Companies, networks, tags, status, age rating and crew for a title page, from
@@ -114,22 +114,58 @@ enum ShowPageRoute: Hashable {
         Dictionary((seasonRatings["\(show):\(season)"]?.value ?? []).map { ($0.episode, $0.score) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Your own Trakt lists that contain the title (at most 12 lists are checked).
-    static func yourLists(store: DiaryStore, route: CatalogRoute) async throws -> [CanvasList] {
+    struct Membership {
+        var lists: [CanvasList] = []
+        var incomplete = false
+    }
+
+    /// Never report an empty library when only some lists could be checked.
+    static func yourLists(store: DiaryStore, route: CatalogRoute) async throws -> Membership {
         let client = try await TraktDirectStore.shared.client(store: store)
-        let data = try await client.get("/users/me/lists").data
-        let lists = ((try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []).prefix(12)
+        return try await membership(route: route, username: client.token.username) { path, page in
+            let reply = try await client.get(path, query: ["page": String(page), "limit": "100"])
+            return (reply.data, reply.pageCount)
+        }
+    }
+
+    static func membership(route: CatalogRoute, username: String,
+                           fetch: (String, Int) async throws -> (Data, Int)) async throws -> Membership {
+        func page(_ path: String, _ index: Int) async throws -> ([[String: Any]], Int) {
+            try Task.checkCancellation()
+            let (data, last) = try await fetch(path, index)
+            guard let values = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                throw APIError.message("Couldn’t read Trakt lists.")
+            }
+            return (values, last)
+        }
         let kind = route.kind == .tv ? "show" : "movie"
-        var result: [CanvasList] = []
-        for list in lists {
-            guard let ids = list["ids"] as? [String: Any], let id = ids["trakt"] as? Int, let name = list["name"] as? String else { continue }
-            guard let items = try? await client.get("/users/me/lists/\(id)/items/\(kind)").data,
-                  let entries = try? JSONSerialization.jsonObject(with: items) as? [[String: Any]] else { continue }
-            let contains = entries.contains { (($0[kind] as? [String: Any])?["ids"] as? [String: Any])?["tmdb"] as? Int == route.id }
-            guard contains else { continue }
-            let user = (list["user"] as? [String: Any])?["username"] as? String ?? client.token.username
-            result.append(CanvasList(id: id, name: name, user: user, itemCount: list["item_count"] as? Int ?? entries.count,
-                                     likes: list["likes"] as? Int ?? 0, posters: []))
+        var result = Membership()
+        var index = 1
+        while true {
+            let (lists, last) = try await page("/users/me/lists", index)
+            for list in lists {
+                guard let ids = list["ids"] as? [String: Any], let id = ids["trakt"] as? Int,
+                      let name = list["name"] as? String else { result.incomplete = true; continue }
+                do {
+                    var number = 1
+                    while true {
+                        let (entries, end) = try await page("/users/me/lists/\(id)/items/\(kind)", number)
+                        if entries.contains(where: { (($0[kind] as? [String: Any])?["ids"] as? [String: Any])?["tmdb"] as? Int == route.id }) {
+                            let user = (list["user"] as? [String: Any])?["username"] as? String ?? username
+                            result.lists.append(CanvasList(id: id, name: name, user: user, itemCount: list["item_count"] as? Int ?? entries.count,
+                                                           likes: list["likes"] as? Int ?? 0, posters: []))
+                            break
+                        }
+                        guard number < end else { break }
+                        number += 1
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    result.incomplete = true
+                }
+            }
+            guard index < last else { break }
+            index += 1
         }
         return result
     }

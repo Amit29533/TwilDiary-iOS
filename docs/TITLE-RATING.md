@@ -6,4 +6,4 @@ The slider runs from 1 to 10 in 0.5-point steps and saves on release. Clear remo
 
 Verification: 188 unit/database/runtime tests and 3 compiled service-worker tests passed before the final presentation adjustment. The final presentation passed type checking and a production build. Isolated browser checks confirmed hidden-by-default behavior, open/close, half-point saving, persistence, and no horizontal overflow at 320px and 393px. Owner data was not changed by these UI tests. The deployed control was also checked read-only for min=1, max=10 and step=0.5.
 
-Screenshot: `screenshots/rate-half-point-phone.png` (disposable fixture). Private Cloudflare deployment: `15eb6ee0-3b7e-46ad-83ca-97d0a78bcc63`. No commits or pushes.
+Screenshot: `screenshots/rate-half-point-phone.jpg` (disposable fixture). Private Cloudflare deployment: `15eb6ee0-3b7e-46ad-83ca-97d0a78bcc63`. No commits or pushes.

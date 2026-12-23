@@ -5,7 +5,8 @@ struct SearchTagsShelf: View {
     let shows: [CatalogItem]
     let animeFirst: Bool
     @Environment(DiaryStore.self) private var store
-    @ScaledMetric(relativeTo: .subheadline) private var tagRowHeight: CGFloat = 44
+    /// Grows as the tags' own text does (iPhone's largest sizes left wide gaps between the rows).
+    static var tagRowHeight: CGFloat { 44 * max(1, TextScale.current) }
     @State private var popular: [SearchBrowseTag] = []
     @State private var loadedKeys: [String] = []
     private static var kept: [[String]: [SearchBrowseTag]] = [:]
@@ -46,7 +47,7 @@ struct SearchTagsShelf: View {
         VStack(alignment: .leading, spacing: 8) {
             SearchBrowseHeading(shelf: .tags, destination: .tags(tags, artwork: ExploreBrowseHeader.artwork(in: shows)))
             ScrollView(.horizontal) {
-                let rows = Array(repeating: GridItem(.fixed(tagRowHeight), spacing: 4, alignment: .leading), count: 2)
+                let rows = Array(repeating: GridItem(.fixed(Self.tagRowHeight), spacing: 4, alignment: .leading), count: 2)
                 LazyHGrid(rows: rows, alignment: .top, spacing: 8) {
                     ForEach(strip) { SearchTagLink(tag: $0) }
                 }.padding(.horizontal, 14)
@@ -101,10 +102,10 @@ struct SearchTagsPage: View {
                     if let animeFailure {
                         RetryNotice(message: animeFailure) { Task { await loadAnimeTags() } }
                     } else if loadedAnime, animeMatches.isEmpty {
-                        Text("No anime tags match “\(query)”.").font(.subheadline).foregroundStyle(.secondary)
+                        Text("No anime tags match “\(query)”.").font(.app(size: 15)).foregroundStyle(.secondary)
                     } else if animeMatches.count > animeTagLimit {
                         Button("Show more tags") { animeTagLimit += 60 }
-                            .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                            .font(.app(size: 17, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 44)
                             .cardSurface(14).foregroundStyle(ThemeStore.accent).buttonStyle(.springPress)
                     }
                 } else if query.count < 2 {
@@ -114,7 +115,7 @@ struct SearchTagsPage: View {
                 } else if let failure {
                     RetryNotice(message: failure) { Task { await find(query) } }
                 } else if matches.isEmpty {
-                    Text("No tags match “\(query)”.").font(.subheadline).foregroundStyle(.secondary)
+                    Text("No tags match “\(query)”.").font(.app(size: 15)).foregroundStyle(.secondary)
                 } else {
                     InlineFlowLayout { ForEach(matches) { SearchTagLink(tag: $0) } }
                 }
@@ -166,10 +167,10 @@ private struct SearchTagLink: View {
                 Text(tag.emoji).accessibilityHidden(true)
                 Text(tag.name.prefix(1).uppercased() + tag.name.dropFirst()).lineLimit(1)
                 if tag.anilist {
-                    Image(systemName: "sparkles").font(.caption2).foregroundStyle(ThemeStore.accent)
+                    Image(systemName: "sparkles").font(.app(size: 11)).foregroundStyle(ThemeStore.accent)
                         .accessibilityLabel("Anime")
                 }
-            }.font(.subheadline.weight(.medium)).foregroundStyle(HomeStyle.primary)
+            }.font(.app(size: 15, weight: .medium)).foregroundStyle(HomeStyle.primary)
                 .padding(.horizontal, 12).padding(.vertical, 8)
                 .background(HomeStyle.round, in: Capsule())
                 .frame(minHeight: 44).contentShape(Rectangle())
@@ -251,12 +252,12 @@ struct SearchAnimeTagTitlesPage: View {
                                     Color.clear.aspectRatio(2 / 3, contentMode: .fit)
                                         .overlay { Artwork(path: item.cover, title: item.title) }
                                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .overlay(alignment: Studio.badgeCorner(.bottomLeading)) {
+                                        .overlay(alignment: Studio.badgeCorner(.topLeading)) {
                                             if let rating = item.rating, rating > 0 { PosterScoreBadge(score: rating) }
                                         }
                                     ProfileCardCaption(title: item.title)
                                     if let year = item.year {
-                                        Text(String(year)).font(.caption).foregroundStyle(.secondary)
+                                        Text(String(year)).font(.app(size: 12)).foregroundStyle(.secondary)
                                     }
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.springPress)
@@ -307,7 +308,7 @@ struct SearchAnimeTagTitlesPage: View {
             }
             if filters != Filters() {
                 Button("Reset") { filters = Filters() }
-                    .font(.subheadline.weight(.semibold)).tint(ThemeStore.accent).frame(minHeight: 44)
+                    .font(.app(size: 15, weight: .semibold)).tint(ThemeStore.accent).frame(minHeight: 44)
             }
         }
     }
@@ -478,7 +479,7 @@ struct SearchPeopleGrid: View {
                     RetryNotice(message: failure) { Task { await loadMore() } }
                 } else if nextPage != nil {
                     Button("Load more") { Task { await loadMore() } }
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
+                        .font(.app(size: 17, weight: .semibold)).frame(maxWidth: .infinity, minHeight: 44)
                         .cardSurface(14).foregroundStyle(ThemeStore.accent).buttonStyle(.springPress)
                         .accessibilityIdentifier("search-browse-more-people")
                 }
@@ -533,10 +534,10 @@ private struct SearchBrowsePersonLink: View {
                 if typeSize.isAccessibilitySize {
                     ProfileCardCaption(title: person.name).multilineTextAlignment(.center)
                 } else {
-                    Text(person.name).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
-                        .lineLimit(2, reservesSpace: true).multilineTextAlignment(.center)
-                    Text(person.knownFor ?? " ").font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(2, reservesSpace: true).multilineTextAlignment(.center)
+                    Text(person.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(Color.primary)
+                        .lineLimit(1).multilineTextAlignment(.center)
+                    Text(person.knownFor ?? " ").font(.app(size: 12)).foregroundStyle(.secondary)
+                        .lineLimit(1).multilineTextAlignment(.center)
                         .accessibilityLabel(person.knownFor.map { "Known for " + $0 } ?? "")
                         .accessibilityHidden(person.knownFor == nil)
                 }

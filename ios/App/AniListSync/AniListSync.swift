@@ -277,6 +277,9 @@ struct AniListSyncAPI: Sendable {
     private(set) var waiting: [String] = AniListSyncStorage.load([String].self, "waiting.json") ?? []
     private(set) var notKept: [NotKept] = AniListSyncStorage.load([NotKept].self, "not-kept.json") ?? []
     private(set) var sending = false
+    /// AniList asked for a pause: `sending`, but nothing is on its way.
+    private(set) var pausing = false
+    private(set) var problemKey: String?
     private(set) var lastProblem: String?
     /// While sending: how many titles are done of how many.
     private(set) var progress: (done: Int, total: Int)?
@@ -296,10 +299,7 @@ struct AniListSyncAPI: Sendable {
     private(set) var adoptions: [String: (name: String, adoption: AniListPlan.Adoption)] = [:]
     /// The last Make match, Force Match or bring-in, said under the comparison.
     private(set) var lastResult: String?
-    /// What Make AniList match sent that AniList still doesn't match (RetryStop): three sends, and
-    /// it's ignored from then on, quietly: not sent, not shown, counted as in sync. The key is the
-    /// title with the state it should have ("key|mediaId:status:progress:score,…"), so a later
-    /// watch or rating is a new state, sent and checked as usual.
+    /// Repeated mismatches stay visible. Only an explicit Make Match resends them.
     @ObservationIgnored private var retry = AniListSyncStorage.load(RetryStop.self, "retry.json") ?? RetryStop()
     /// Each title's expected-state key, from the last check.
     @ObservationIgnored private var stateKeys: [String: String] = [:]
@@ -310,7 +310,16 @@ struct AniListSyncAPI: Sendable {
     @ObservationIgnored private var days: [String: [Int: String]] = AniListSyncStorage.load([String: [Int: String]].self, "days.json") ?? [:]
     @ObservationIgnored private weak var store: DiaryStore?
     @ObservationIgnored private var lastCall = Date.distantPast
-    @ObservationIgnored private var notReadyTries: [String: Int] = [:]
+    @ObservationIgnored private var sendingSession: UUID?
+    @ObservationIgnored private var sendingRevision: UUID?
+    @ObservationIgnored private var resumeAfterSend = false
+
+    private func requireSession(_ api: AniListSyncAPI) throws {
+        try Task.checkCancellation()
+        guard let store, !store.needsSignIn, store.hasLoadedWorkspace,
+              store.sessionRevision == sendingSession, AniListSyncAccount.shared.canSend,
+              api.token == AniListSyncAccount.shared.token() else { throw CancellationError() }
+    }
 
     nonisolated static func key(_ title: MediaTitle) -> String? {
         title.tmdbId.map { (title.isSeries ? "tv:" : "movie:") + String($0) }
@@ -322,7 +331,7 @@ struct AniListSyncAPI: Sendable {
 
     /// A diary edit (from `DiaryStore.mirror`): its title waits to be sent.
     func capture(_ mutations: [OptimisticMutation], store: DiaryStore) {
-        guard !store.isPreview, AniListSyncAccount.shared.canSend else { return }
+        guard !store.isPreview, !store.needsSignIn, AniListSyncAccount.shared.canSend else { return }
         self.store = store
         let keys = Set(mutations.map(\.titleId)).compactMap { id -> String? in
             guard let title = store.title(id) ?? PhoneCatalog.shared.title(forKey: id), Self.counts(title) else { return nil }
@@ -333,8 +342,12 @@ struct AniListSyncAPI: Sendable {
         // A moment's wait: adding a title rebuilds the diary in the background.
         Task { try? await Task.sleep(for: .seconds(2)); await resume() }
     }
+    @ObservationIgnored private var revisions: [String: UUID] = [:]
     private func mark(_ keys: [String]) {
-        for key in keys where !waiting.contains(key) { waiting.append(key) }
+        for key in keys {
+            revisions[key] = UUID()
+            if !waiting.contains(key) { waiting.append(key) }
+        }
         AniListSyncStorage.save(waiting, "waiting.json")
     }
     func clearNotKept() { notKept = []; AniListSyncStorage.save(notKept, "not-kept.json") }
@@ -355,31 +368,79 @@ struct AniListSyncAPI: Sendable {
     // MARK: Sending
 
     /// Sends what's waiting, a title at a time, paced to AniList's limit (30 a minute for now).
-    func resume(store: DiaryStore? = nil) async {
+    func retryOne(_ key: String, store: DiaryStore) async {
+        guard !sending, !store.isPreview, AniListSyncAccount.shared.canSend,
+              waiting.contains(key) || notKept.contains(where: { $0.key == key }) else { return }
+        mark([key])
+        await resume(store: store, only: key)
+    }
+
+    func resume(store: DiaryStore? = nil, only: String? = nil) async {
         if let store, !store.isPreview { self.store = store }
+        guard let source = self.store, !source.needsSignIn, source.hasLoadedWorkspace else { return }
+        if sending {
+            if only == nil { resumeAfterSend = true }
+            return
+        }
         // Every anime not sent yet goes on its own: the first full sync, and titles added since.
-        if !sending, AniListSyncAccount.shared.canSend, let diary = self.store?.workspace {
+        if only == nil, !sending, AniListSyncAccount.shared.canSend, let diary = self.store?.workspace {
             mark(diary.activeTitles.filter(Self.counts).compactMap(Self.key).filter { chains[$0] == nil })
         }
         guard !sending, AniListSyncAccount.shared.canSend, self.store != nil, !waiting.isEmpty else { return }
         sending = true
-        defer { sending = false; progress = nil }
+        sendingSession = source.sessionRevision
+        defer {
+            sending = false; sendingSession = nil; sendingRevision = nil; progress = nil
+            if resumeAfterSend {
+                resumeAfterSend = false
+                if !waiting.isEmpty { Task { await resume() } }
+            }
+        }
+        var deferred = Set<String>()
         var done = 0
-        while let key = waiting.first, AniListSyncAccount.shared.canSend {
+        while let key = only ?? waiting.first(where: { !deferred.contains($0) }),
+              !deferred.contains(key), waiting.contains(key), AniListSyncAccount.shared.canSend,
+              source.sessionRevision == sendingSession, !source.needsSignIn, !Task.isCancelled {
             guard let token = AniListSyncAccount.shared.token() else { break }
-            progress = (done, done + waiting.count)
+            let revision = revisions[key]
+            sendingRevision = revision
+            progress = only == nil ? (done, done + waiting.count) : (0, 1)
             do {
-                try await send(key, api: AniListSyncAPI(token: token))
-                waiting.removeAll { $0 == key }; done += 1; lastProblem = nil
+                let previous = notKept.first { $0.key == key }?.id
+                let api = AniListSyncAPI(token: token)
+                try await send(key, api: api)
+                try requireSession(api)
+                // A later edit owns the same queue slot. Recompute it before acknowledging.
+                guard revisions[key] == revision else {
+                    deferred.insert(key)
+                    continue
+                }
+                revisions[key] = nil
+                if notKept.first(where: { $0.key == key })?.id == previous, previous != nil {
+                    notKept.removeAll { $0.key == key }
+                    AniListSyncStorage.save(notKept, "not-kept.json")
+                }
+                if !notKept.contains(where: { $0.key == key }) {
+                    let label = self.store?.workspace.titles.first { Self.key($0) == key }?.name ?? key
+                    SyncActivity.shared.completed("AniList", label, "Update anime")
+                }
+                waiting.removeAll { $0 == key }; done += 1
+                if problemKey == key { lastProblem = nil; problemKey = nil }
             } catch is NotReady {
-                // Tried again in a few seconds (it stays waiting).
-                Task { try? await Task.sleep(for: .seconds(5)); await resume() }
+                // A missing title is not a deletion. Continue with other keys until the next refresh.
+                deferred.insert(key)
+                continue
+            } catch is CancellationError {
                 break
             } catch let failure as AniListSyncAPI.Failure {
+                guard source.sessionRevision == sendingSession, token == AniListSyncAccount.shared.token() else { break }
+                problemKey = key
                 switch failure {
                 case .busy(let seconds):
                     lastProblem = "AniList asked to slow down; carrying on in \(seconds) s."
+                    pausing = true
                     try? await Task.sleep(for: .seconds(min(max(seconds, 5), 90)))
+                    pausing = false
                     continue
                 case .signIn:
                     AniListSyncAccount.shared.signOut()
@@ -387,12 +448,19 @@ struct AniListSyncAPI: Sendable {
                 case .unavailable(let message):
                     lastProblem = message + " What’s waiting goes when AniList answers."
                 case .refused(let message):
+                    guard revisions[key] == revision else {
+                        deferred.insert(key)
+                        continue
+                    }
+                    revisions[key] = nil
+                    lastProblem = nil; problemKey = nil
                     record(key, "AniList refused it: " + message)
                     waiting.removeAll { $0 == key }; done += 1
                     continue
                 }
                 break
             } catch {
+                problemKey = key
                 lastProblem = FriendlyError.message(error)
                 break
             }
@@ -402,7 +470,7 @@ struct AniListSyncAPI: Sendable {
         AniListSyncStorage.save(sent, "sent.json")
     }
 
-    /// A title added a moment ago that the diary doesn't have yet: tried again shortly.
+    /// Wait for a loaded title or an explicit deletion.
     private struct NotReady: Error {}
     /// One title: its entries worked out from the diary, then saved (only what changed), and any
     /// it no longer has taken off AniList.
@@ -410,24 +478,21 @@ struct AniListSyncAPI: Sendable {
         guard let store else { return }
         let found = store.workspace.titles.first { Self.key($0) == key && $0.deletedAt == nil } ?? store.workspace.titles.first { Self.key($0) == key }
         guard let title = found, title.deletedAt == nil else {
-            // Just added on this phone, the diary not rebuilt yet: not "gone".
-            // At most three tries (a trashed title may linger in the phone's catalog).
-            if found == nil, PhoneCatalog.shared.titles.values.contains(where: { Self.key($0) == key }), notReadyTries[key, default: 0] < 3 {
-                notReadyTries[key, default: 0] += 1
-                throw NotReady()
-            }
-            notReadyTries[key] = nil
-            // Trashed (or gone): its entries come off AniList.
+            // Only an explicit tombstone or a persisted Trash item authorizes remote removal.
+            guard found?.deletedAt != nil || (store.phoneOnly && PhoneTrash.shared.titles.contains { Self.key($0) == key })
+            else { throw NotReady() }
             for (mediaId, record) in sent where record.key == key { try await delete(mediaId, record, api: api) }
             return
         }
         let chain = try await chain(for: title, key: key, api: api)
+        try requireSession(api)
         guard !chain.isEmpty else { record(key, title.name, "AniList has no entry for it (searched by its name and year)."); return }
         let (entries, unplaced) = await plan(for: title, chain: chain)
+        try requireSession(api)
         for entry in entries where sent[entry.mediaId]?.entry != entry { try await save(entry, key: key, api: api) }
         let kept = Set(entries.map(\.mediaId))
         for media in chain where !kept.contains(media.id) {
-            if let record = sent[media.id] { try await delete(media.id, record, api: api) }
+            if let record = sent[media.id], record.key == key { try await delete(media.id, record, api: api) }
         }
         // Entries saved for this title before that aren't its entries now (a wrong match, such as
         // the commercial "Your Name." was first matched to): taken off AniList.
@@ -535,18 +600,18 @@ struct AniListSyncAPI: Sendable {
                 else { sent[mediaId] = nil }
             }
             AniListSyncStorage.save(sent, "sent.json")
-            var compared = AniListPlan.compare(expected: expected, listed: listed, notLookedUp: notLookedUp)
+            let compared = AniListPlan.compare(expected: expected, listed: listed, notLookedUp: notLookedUp)
             stateKeys = Dictionary(grouping: expected, by: \.key).mapValues { group in
                 (group.first?.key ?? "") + "|" + group.map { "\($0.entry.mediaId):\($0.entry.status):\($0.entry.progress):\($0.entry.score ?? 0)" }.sorted().joined(separator: ",")
             }
-            // Sent three times and still different (nothing waiting to go): ignored from now on.
+            // Track repeated refusals without hiding unresolved differences.
             if waiting.isEmpty, !sending {
                 retry.observe(missing: Set(compared.keysToSend.compactMap { stateKeys[$0] }))
                 AniListSyncStorage.save(retry, "retry.json")
             }
-            let ignored = { (difference: AniListPlan.Difference) in difference.key.flatMap { self.stateKeys[$0] }.map { self.retry.isParked($0) } ?? false }
-            compared.missing.removeAll(where: ignored)
-            compared.different.removeAll(where: ignored)
+            if compared.keysToSend.contains(where: { key in stateKeys[key].map { retry.isParked($0) } ?? false }) {
+                lastResult = "Some changes still differ after three sends. Review the matches before sending again."
+            }
             comparison = compared
             adoptions = found
             readStats = ReadStats(seconds: Date.now.timeIntervalSince(started), requests: requests, entries: listed.count,
@@ -641,7 +706,8 @@ struct AniListSyncAPI: Sendable {
     /// trusted as sent), then AniList is read again. `force`: entries only on AniList come off too,
     /// so AniList is exactly your diary.
     func makeMatch(store: DiaryStore, force: Bool = false) {
-        guard let comparison else { return }
+        guard let comparison, !sending, !checking, !store.needsSignIn, store.hasLoadedWorkspace else { return }
+        let session = store.sessionRevision
         self.store = store
         for difference in comparison.missing + comparison.different { sent[difference.mediaId] = nil }
         AniListSyncStorage.save(sent, "sent.json")
@@ -653,7 +719,10 @@ struct AniListSyncAPI: Sendable {
             if !extra.isEmpty, let token = AniListSyncAccount.shared.token() {
                 let api = AniListSyncAPI(token: token)
                 for listId in extra {
-                    do { try await pace(); _ = try await api.call("mutation($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }", ["id": listId]) }
+                    do {
+                        try await pace()
+                        guard store.sessionRevision == session, !store.needsSignIn, token == AniListSyncAccount.shared.token() else { return }
+                        _ = try await api.call("mutation($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }", ["id": listId]) }
                     catch { lastProblem = "Force Match stopped taking entries off AniList: " + FriendlyError.message(error); break }
                 }
             }
@@ -675,14 +744,28 @@ struct AniListSyncAPI: Sendable {
         let empty: [String: any Sendable] = ["year": AniListSyncAPI.Null(), "month": AniListSyncAPI.Null(), "day": AniListSyncAPI.Null()]
         variables["startedAt"] = AniListSyncAPI.fuzzy(entry.startedAt).map { $0 as [String: any Sendable] } ?? empty
         variables["completedAt"] = AniListSyncAPI.fuzzy(entry.completedAt).map { $0 as [String: any Sendable] } ?? empty
-        variables["notes"] = entry.notes ?? ""
-        variables["private"] = AniListSyncAccount.shared.keepPrivate
         try await pace()
+        try requireSession(api)
+        guard revisions[key] == sendingRevision else { throw NotReady() }
+        // Omission leaves an existing remote field alone. Empty strings and false would overwrite it.
+        var fields = ""
+        var arguments = ""
+        if AniListSyncAccount.shared.sendNotes, let notes = entry.notes, !notes.isEmpty {
+            variables["notes"] = notes
+            fields += ", $notes: String"
+            arguments += ", notes: $notes"
+        }
+        if AniListSyncAccount.shared.keepPrivate {
+            variables["private"] = true
+            fields += ", $private: Boolean"
+            arguments += ", private: $private"
+        }
         let reply = try await api.call("""
-            mutation($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $repeat: Int, $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput, $notes: String, $private: Boolean) {
-              SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, repeat: $repeat, startedAt: $startedAt, completedAt: $completedAt, notes: $notes, private: $private) { id }
+            mutation($mediaId: Int, $status: MediaListStatus, $progress: Int, $scoreRaw: Int, $repeat: Int, $startedAt: FuzzyDateInput, $completedAt: FuzzyDateInput\(fields)) {
+              SaveMediaListEntry(mediaId: $mediaId, status: $status, progress: $progress, scoreRaw: $scoreRaw, repeat: $repeat, startedAt: $startedAt, completedAt: $completedAt\(arguments)) { id }
             }
             """, variables)
+        try requireSession(api)
         let listId = (AniListSyncAPI.data(reply)["SaveMediaListEntry"] as? [String: Any])?["id"] as? Int
         sent[entry.mediaId] = Sent(listId: listId, entry: entry, key: key)
         lastSentAt = .now; UserDefaults.standard.set(lastSentAt, forKey: AniListSyncStorage.prefix + "lastSent")
@@ -690,11 +773,14 @@ struct AniListSyncAPI: Sendable {
     private func delete(_ mediaId: Int, _ record: Sent, api: AniListSyncAPI) async throws {
         if let listId = record.listId {
             try await pace()
+            try requireSession(api)
+            guard revisions[record.key] == sendingRevision else { throw NotReady() }
             do { _ = try await api.call("mutation($id: Int) { DeleteMediaListEntry(id: $id) { deleted } }", ["id": listId]) }
             catch AniListSyncAPI.Failure.refused(let message) where message.localizedCaseInsensitiveContains("not found") {
                 // Taken off on AniList already (it was refused again at every later edit of the title).
             }
         }
+        try requireSession(api)
         sent[mediaId] = nil
     }
 
@@ -708,7 +794,6 @@ struct AniListSyncAPI: Sendable {
     private func record(_ key: String, _ label: String, _ reason: String) {
         notKept.removeAll { $0.key == key }
         notKept.insert(NotKept(key: key, label: label, reason: reason, at: .now), at: 0)
-        if notKept.count > 100 { notKept = Array(notKept.prefix(100)) }
         AniListSyncStorage.save(notKept, "not-kept.json")
     }
     private func record(_ key: String, _ reason: String) {

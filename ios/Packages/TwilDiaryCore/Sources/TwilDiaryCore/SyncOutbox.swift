@@ -48,13 +48,16 @@ public struct SyncOutboxEntry: Codable, Identifiable, Equatable, Sendable {
     public let createdAt: String
     public var mutation: OptimisticMutation
     public var pendingProviders: Set<SyncProviderKind>
+    public var destinations: [String: String]?
+    public var providerErrors: [String: String]?
+    public var providerAttempts: [String: Int]?
     public var attempts: Int
     public var lastError: String?
     public var confirmedActions: Set<String>?
     public var uncertainActions: Set<String>?
 
     private enum CodingKeys: String, CodingKey {
-        case id, operationId, createdAt, mutation, pendingProviders, attempts, lastError, confirmedActions, uncertainActions
+        case id, operationId, createdAt, mutation, pendingProviders, providerErrors, providerAttempts, attempts, lastError, confirmedActions, uncertainActions, destinations
     }
     /// A provider the app doesn't know (one removed in a later version) is dropped from a saved entry instead
     /// of failing the whole outbox, which would lose every other pending edit.
@@ -67,6 +70,9 @@ public struct SyncOutboxEntry: Codable, Identifiable, Equatable, Sendable {
         // Simkl never waits here (its own sync sends its edits); a "simkl" saved by its first
         // integration (removed 2026-11-13) is dropped like any service the app doesn't know.
         pendingProviders = Set(try c.decode([String].self, forKey: .pendingProviders).compactMap(SyncProviderKind.init(rawValue:))).subtracting([.simkl])
+        destinations = try c.decodeIfPresent([String: String].self, forKey: .destinations)
+        providerErrors = try c.decodeIfPresent([String: String].self, forKey: .providerErrors)
+        providerAttempts = try c.decodeIfPresent([String: Int].self, forKey: .providerAttempts)
         attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         confirmedActions = try c.decodeIfPresent(Set<String>.self, forKey: .confirmedActions)
@@ -87,6 +93,7 @@ public struct SyncOutboxEntry: Codable, Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.mutation = mutation
         self.pendingProviders = pendingProviders
+        self.destinations = nil
         self.attempts = attempts
         self.lastError = lastError
         self.confirmedActions = nil
@@ -119,16 +126,17 @@ public struct SyncOutboxQueue: Codable, Equatable, Sendable {
     /// Enqueues a mutation, deduplicating by `operationId` and coalescing consecutive
     /// `patchTitle` edits for the same title and provider set.
     @discardableResult
-    public mutating func enqueue(_ entry: SyncOutboxEntry) -> SyncOutboxEntry {
+    public mutating func enqueue(_ entry: SyncOutboxEntry, coalesce: Bool = true) -> SyncOutboxEntry {
         if let existing = entries.first(where: { $0.operationId == entry.operationId }) {
             return existing
         }
-        if case .patchTitle(let titleId, let expVer, let status, let score, let clearScore, let favorite, let queued, let notes, let tags) = entry.mutation,
+        if coalesce, case .patchTitle(let titleId, let expVer, let status, let score, let clearScore, let favorite, let queued, let notes, let tags) = entry.mutation,
            let lastIndex = entries.indices.last(where: { entries[$0].mutation.titleId == titleId }),
            entries[lastIndex].attempts == 0,
            (entries[lastIndex].confirmedActions ?? []).isEmpty,
            (entries[lastIndex].uncertainActions ?? []).isEmpty,
            entries[lastIndex].pendingProviders == entry.pendingProviders,
+           entries[lastIndex].destinations == entry.destinations,
            case .patchTitle(_, let prevExpVer, let prevStatus, let prevScore, let prevClearScore, let prevFav, let prevQueued, let prevNotes, let prevTags) = entries[lastIndex].mutation {
             let mergedScore: Double? = clearScore ? nil : (score ?? prevScore)
             let mergedClearScore: Bool = clearScore || (score == nil && prevClearScore)
@@ -149,10 +157,22 @@ public struct SyncOutboxQueue: Codable, Equatable, Sendable {
         return entry
     }
 
+    /// Only the explicit account review can associate older, unbound edits with a destination.
+    public mutating func bindLegacy(_ provider: SyncProviderKind, to identity: String, ids: Set<String>) {
+        for i in entries.indices where ids.contains(entries[i].id) && entries[i].pendingProviders.contains(provider) {
+            var targets = entries[i].destinations ?? [:]
+            guard targets[provider.rawValue] == nil else { continue }
+            targets[provider.rawValue] = identity
+            entries[i].destinations = targets
+        }
+    }
+
     /// Marks one provider as confirmed for `entryID`, removing the entry once all target providers confirm.
     public mutating func acknowledge(entryID: String, provider: SyncProviderKind) {
         guard let index = entries.firstIndex(where: { $0.id == entryID }) else { return }
         entries[index].pendingProviders.remove(provider)
+        entries[index].providerErrors?[provider.rawValue] = nil
+        entries[index].providerAttempts?[provider.rawValue] = nil
         entries[index].lastError = nil
         if entries[index].pendingProviders.isEmpty {
             entries.remove(at: index)
@@ -169,8 +189,16 @@ public struct SyncOutboxQueue: Codable, Equatable, Sendable {
         if entries[index].pendingProviders.isEmpty { entries.remove(at: index) }
     }
 
-    public mutating func recordFailure(entryID: String, error: String) {
+    public mutating func recordFailure(entryID: String, error: String, provider: SyncProviderKind? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == entryID }) else { return }
+        if let provider {
+            var errors = entries[index].providerErrors ?? [:]
+            var counts = entries[index].providerAttempts ?? [:]
+            errors[provider.rawValue] = error
+            counts[provider.rawValue, default: 0] += 1
+            entries[index].providerErrors = errors
+            entries[index].providerAttempts = counts
+        }
         entries[index].attempts += 1
         entries[index].lastError = error
     }

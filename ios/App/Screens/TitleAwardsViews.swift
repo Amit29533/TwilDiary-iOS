@@ -49,11 +49,10 @@ struct TitleAwardsSection: View {
                     Label("View award history", systemImage: "trophy").font(.subheadline).foregroundStyle(.secondary)
                 }.buttonStyle(.plain)
             } else {
-                // One card: a row per ceremony, its wins and other nominations as small counters.
-                NavigationLink(value: destination) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(rows.prefix(5).enumerated()), id: \.element.ceremony) { index, row in
-                            if index > 0 { Divider().padding(.leading, 44) }
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.prefix(5).enumerated()), id: \.element.ceremony) { index, row in
+                        if index > 0 { Divider().padding(.leading, 44) }
+                        NavigationLink(value: ShowPageRoute.titleAwards(route, title: title, imdbID: imdbID, ceremony: row.ceremony)) {
                             HStack(spacing: 8) {
                                 // The row's place, as the ranked lists elsewhere.
                                 Text("\(index + 1).").font(.app(size: 15, weight: .bold)).monospacedDigit()
@@ -66,14 +65,14 @@ struct TitleAwardsSection: View {
                                 if row.nominations > 0 { counter("medal", row.nominations, tint: .secondary) }
                             }
                             .padding(.horizontal, 14).frame(minHeight: 44)
+                            .contentShape(Rectangle())
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel("\(row.ceremony): \(row.wins) won, \(row.nominations) more nominations")
-                        }
+                        }.buttonStyle(.plain).accessibilityIdentifier("awards-ceremony-" + String(index))
                     }
-                    .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }
+                .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
             }
         }
         .task(id: [String(describing: route), imdbID ?? ""]) {
@@ -116,24 +115,23 @@ extension TitleAwardsPage {
         let wins: Int
         let nominations: Int
     }
-    /// Each ceremony's awards, counted once per year and category however many people shared it:
-    /// the ones it won, and the ones it was only nominated for. Most wins first, then most in all.
+    /// The shelf and history both count an award once, even when shared.
+    static func results(_ records: [TitleAwardRecord]) -> [TitleAwardRecord] {
+        struct Key: Hashable { let edition: AwardEdition; let category: String }
+        return Dictionary(grouping: records) { Key(edition: AwardEdition($0), category: $0.category) }
+            .compactMap { key, credits in
+                guard let first = credits.first else { return nil }
+                let won = credits.contains(where: \.won)
+                let people = Set(credits.filter { $0.won == won }.compactMap(\.recipient))
+                    .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                return TitleAwardRecord(year: first.year, ceremony: key.edition.ceremony, category: key.category,
+                                        won: won, recipient: people.isEmpty ? nil : people.joined(separator: ", "))
+            }
+    }
+
     static func ceremonyCounts(_ records: [TitleAwardRecord]) -> [CeremonyCount] {
-        let shortNames = ["Actor Awards": "SAG Awards", "Academy Awards": "Oscars"]
-        var won: [String: Set<String>] = [:], nominated: [String: Set<String>] = [:]
-        for record in records {
-            let ceremony = AwardEdition(record).ceremony
-            let key = "\(record.year ?? 0)|\(record.category)"
-            if record.won { won[ceremony, default: []].insert(key) } else { nominated[ceremony, default: []].insert(key) }
-        }
-        let ceremonies = Set(won.keys).union(nominated.keys)
-        return ceremonies.map { ceremony in
-            let wins = won[ceremony] ?? []
-            return CeremonyCount(ceremony: shortNames[ceremony] ?? ceremony, wins: wins.count, nominations: (nominated[ceremony] ?? []).subtracting(wins).count)
-        }.sorted {
-            if $0.wins != $1.wins { return $0.wins > $1.wins }
-            if $0.wins + $0.nominations != $1.wins + $1.nominations { return $0.wins + $0.nominations > $1.wins + $1.nominations }
-            return $0.ceremony < $1.ceremony
+        ceremonies(results(records)).map {
+            CeremonyCount(ceremony: $0.name, wins: $0.wins, nominations: $0.rows.count - $0.wins)
         }
     }
 }
@@ -164,7 +162,10 @@ struct TitleAwardsPage: View {
     @State private var loading = true
     @State private var issue: String?
     @State private var attempt = 0
-    @State private var winsOnly = false
+    @Environment(\.dynamicTypeSize) private var textSize
+    var initialCeremony: String? = nil
+    private enum Outcome { case all, wins, nominations }
+    @State private var outcome = Outcome.all
     @State private var cover: String?
 
     /// One ceremony's awards on the page, most decorated ceremony first.
@@ -174,7 +175,7 @@ struct TitleAwardsPage: View {
         var id: String { name }
         var wins: Int { rows.filter(\.won).count }
     }
-    private func ceremonies(_ rows: [TitleAwardRecord]) -> [Ceremony] {
+    private static func ceremonies(_ rows: [TitleAwardRecord]) -> [Ceremony] {
         let short = ["Actor Awards": "SAG Awards", "Academy Awards": "Oscars"]
         return Dictionary(grouping: rows) { AwardEdition($0).ceremony }.map { name, rows in
             Ceremony(name: short[name] ?? name, rows: rows.sorted {
@@ -188,6 +189,16 @@ struct TitleAwardsPage: View {
             return $0.name < $1.name
         }
     }
+    private var filteredGroups: [Ceremony] {
+        let results = Self.results(records).filter { outcome == .all || $0.won == (outcome == .wins) }
+        var groups = Self.ceremonies(results)
+        // Keep the selected ceremony first even when person credits arrive later.
+        if let initialCeremony, let index = groups.firstIndex(where: { $0.name == initialCeremony }) {
+            let selected = groups.remove(at: index)
+            groups.insert(selected, at: 0)
+        }
+        return groups
+    }
     private var savedArtwork: String? {
         store.libraryIdentity(CatalogItem(id: route.id, mediaType: route.kind, name: title)).flatMap { store.title($0) }.flatMap { $0.backdrop ?? $0.poster }
     }
@@ -195,25 +206,27 @@ struct TitleAwardsPage: View {
     private var artwork: String? { savedArtwork ?? cover ?? TitlePageCover.cached(route) }
 
     var body: some View {
-        // Explore's layout: the show's picture at the top, its name, then the awards by ceremony.
-        ExploreBrowsePage(title: title, symbol: "trophy.fill", subtitle: "Awards & Nominations", artwork: artwork) {
+        ExploreBrowsePage(title: "Awards and nominations", symbol: "trophy.fill", subtitle: title, artwork: artwork) {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if !records.isEmpty {
                     let counts = Self.ceremonyCounts(records)
                     HStack(spacing: 10) {
-                        summaryChip("trophy.fill", counts.map(\.wins).reduce(0, +), "wins", tint: Color(themed: "#e7ca90"))
-                        summaryChip("medal", counts.map(\.nominations).reduce(0, +), "nominations", tint: .secondary)
+                        summaryChip("trophy.fill", counts.map(\.wins).reduce(0, +), "win", "wins", tint: Color(themed: "#e7ca90"))
+                        summaryChip("medal", counts.map(\.nominations).reduce(0, +), "nomination", "nominations", tint: .secondary)
                         Spacer(minLength: 0)
                     }
-                    Picker("Award results", selection: $winsOnly) {
-                        Text("All").tag(false)
-                        Text("Wins").tag(true)
-                    }.pickerStyle(.segmented)
-                    let groups = ceremonies(records.filter { !winsOnly || $0.won })
+                    NativeSegmentedControl(segments: [
+                        NativeSegment(value: Outcome.all, title: "All", id: "awards-filter-all"),
+                        NativeSegment(value: Outcome.wins, title: "Wins", id: "awards-filter-wins"),
+                        NativeSegment(value: Outcome.nominations, title: "Nominations", id: "awards-filter-nominations")
+                    ], selection: $outcome)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Award results")
+                    let groups = filteredGroups
                     ForEach(groups) { ceremony in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
-                                Text(ceremony.name).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                                Text(ceremony.name).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary).fixedSize(horizontal: false, vertical: true)
                                     .accessibilityAddTraits(.isHeader)
                                 Spacer(minLength: 8)
                                 // Wins and the other nominations, each with its own icon (as the title page's card).
@@ -222,7 +235,7 @@ struct TitleAwardsPage: View {
                             }
                             VStack(alignment: .leading, spacing: 0) {
                                 ForEach(Array(ceremony.rows.enumerated()), id: \.element) { index, row in
-                                    if index > 0 { Divider().padding(.leading, 60) }
+                                    if index > 0 { Divider().padding(.horizontal, 12) }
                                     result(row)
                                 }
                             }
@@ -231,7 +244,7 @@ struct TitleAwardsPage: View {
                         }
                     }
                     if groups.isEmpty && !loading {
-                        Text("No wins recorded in this history.").font(.subheadline).foregroundStyle(.secondary)
+                        Text(outcome == .wins ? "No wins" : "No nominations").font(.subheadline).foregroundStyle(.secondary)
                     }
                 }
                 if loading {
@@ -255,8 +268,8 @@ struct TitleAwardsPage: View {
                     ContentUnavailableView("No award records", systemImage: "trophy")
                 }
                 if !records.isEmpty {
-                    Text("From the TMDB Awards Database and Wikidata; coverage varies by ceremony and year.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text("TMDB Awards · Wikidata")
+                        .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
                 }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
         }
@@ -264,11 +277,11 @@ struct TitleAwardsPage: View {
         .task(id: route) { if savedArtwork == nil { cover = await TitlePageCover.load(route, store: store) } }
     }
 
-    private func summaryChip(_ symbol: String, _ count: Int, _ label: String, tint: Color) -> some View {
+    private func summaryChip(_ symbol: String, _ count: Int, _ singular: String, _ plural: String, tint: Color) -> some View {
         HStack(spacing: 6) {
             Image(systemName: symbol).font(.app(size: 13, weight: .semibold)).foregroundStyle(tint)
             Text(count.formatted()).font(.app(size: 15, weight: .bold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
-            Text(label).font(.app(size: 13)).foregroundStyle(.secondary)
+            Text(count == 1 ? singular : plural).font(.app(size: 13)).foregroundStyle(.secondary)
         }.padding(.horizontal, 12).frame(height: 34).background(HomeStyle.card, in: Capsule())
             .overlay(Capsule().strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
             .accessibilityElement(children: .combine)
@@ -276,17 +289,28 @@ struct TitleAwardsPage: View {
 
     /// One award: its year, the category and who it went to, and a trophy (won) or medal.
     private func result(_ row: TitleAwardRecord) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(row.year.map(String.init) ?? "—").font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.category).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let recipient = row.recipient { Text(recipient).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+        let year = Text(row.year.map(String.init) ?? "—").font(.app(size: 13, weight: .semibold))
+            .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+        let outcome = Image(systemName: row.won ? "trophy.fill" : "medal").font(.app(size: 14, weight: .semibold))
+            .foregroundStyle(row.won ? Color(themed: "#e7ca90") : Color.secondary)
+        let details = VStack(alignment: .leading, spacing: 3) {
+            Text(row.category).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+            if let recipient = row.recipient { Text(recipient).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary) }
+        }.fixedSize(horizontal: false, vertical: true)
+        return Group {
+            if textSize >= .xxxLarge {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack { year; Spacer(); outcome }
+                    details
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    year
+                    details
+                    Spacer(minLength: 4)
+                    outcome
+                }
             }
-            Spacer(minLength: 8)
-            Image(systemName: row.won ? "trophy.fill" : "medal").font(.app(size: 14, weight: .semibold))
-                .foregroundStyle(row.won ? Color(themed: "#e7ca90") : Color.secondary)
         }
         .padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
