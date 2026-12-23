@@ -381,6 +381,9 @@ import XCTest
     func testServersKeepTheirOwnDetails() throws {
         let defaults = UserDefaults.standard
         try XCTSkipIf(JellyfinSettings.configured, "A server is connected on this simulator")
+        // The servers' keys are kept in the Keychain, which an unsigned build (GitHub's) doesn't have.
+        try XCTSkipUnless(JellySecrets.write("test-keychain", "1"), "No Keychain in an unsigned build")
+        JellySecrets.write("test-keychain", nil)
         let servers = JellyServers.shared
         defer { JellyfinSettings.forget(); for server in servers.list { servers.remove(server) } }
         try servers.add(try XCTUnwrap(URL(string: "http://127.0.0.1:9")), key: "one", name: "First", serverID: "id-1")
