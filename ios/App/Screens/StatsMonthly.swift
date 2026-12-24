@@ -1,5 +1,4 @@
 import SwiftUI
-import Charts
 import TwilDiaryCore
 
 // MARK: Monthly statistics (owner's design, Profile and Statistics board 3)
@@ -154,22 +153,22 @@ struct StatsMonthCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) { DiaryIcon(name: "sparkles", size: 14); Text((month.isCurrent ? "THIS " : "YOUR ") + (month.wholeYear ? "YEAR" : "MONTH")).font(.app(size: 13, weight: .semibold)).tracking(2) }.foregroundStyle(ThemeStore.current.native ? StatsHero.ink.opacity(0.85) : theme.accent.opacity(0.9))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(longDuration(month.totalMinutes)).font(.app(size: 52, weight: .heavy)).tracking(-1.5).foregroundStyle(StatsHero.ink).lineLimit(1).minimumScaleFactor(0.6)
-                    .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth(duration: 0.3), value: month.totalMinutes)
-                Text("of watch time in " + (month.wholeYear ? String(DiaryDate.calendar().component(.year, from: month.start)) : month.start.formatted(.dateTime.month(.wide)))).font(.app(size: 16)).foregroundStyle(StatsHero.ink.opacity(0.75))
-            }
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) { DiaryIcon(name: "sparkles", size: 13); Text((month.isCurrent ? "THIS " : "YOUR ") + (month.wholeYear ? "YEAR" : "MONTH")).font(.app(size: 12, weight: .semibold)).tracking(2) }.foregroundStyle(StatsHero.ink.opacity(0.75))
+            Text(longDuration(month.totalMinutes)).font(.app(size: 48, weight: .heavy)).tracking(-1.8).monospacedDigit().foregroundStyle(StatsHero.ink).lineLimit(1).minimumScaleFactor(0.5).padding(.top, 2)
+                .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth(duration: 0.3), value: month.totalMinutes)
+            Text("of watch time in " + (month.wholeYear ? String(DiaryDate.calendar().component(.year, from: month.start)) : month.start.formatted(.dateTime.month(.wide)))).font(.app(size: 15)).foregroundStyle(StatsHero.ink.opacity(0.75))
+            if month.totalMinutes > 0 { StatsSplitBar(shows: month.tvMinutes, movies: month.movieMinutes, ink: StatsHero.ink, named: false).padding(.top, 18) }
+            HStack(alignment: .top, spacing: 0) {
                 Button { router.library("all") } label: {
-                    tile("TV time", longDuration(month.tvMinutes), month.episodes == 0 ? (month.isCurrent ? "no episodes yet" : "no episodes") : month.episodes.counted("episode", "episodes") + " · " + month.shows.counted("show", "shows"))
+                    part("TV time", longDuration(month.tvMinutes), month.episodes == 0 ? (month.isCurrent ? "no episodes yet" : "no episodes") : month.episodes.counted("episode", "episodes") + " · " + month.shows.counted("show", "shows"))
                 }.buttonStyle(.springPress)
+                Rectangle().fill(StatsHero.ink.opacity(0.16)).frame(width: 0.7).padding(.trailing, 14)
                 Button { router.library("all") } label: {
-                    tile("Movie time", longDuration(month.movieMinutes), month.movies == 0 ? (month.isCurrent ? "no movies yet" : "no movies") : month.movies.counted("movie", "movies"))
+                    part("Movie time", longDuration(month.movieMinutes), month.movies == 0 ? (month.isCurrent ? "no movies yet" : "no movies") : month.movies.counted("movie", "movies"))
                 }.buttonStyle(.springPress)
-            }
-        }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }.fixedSize(horizontal: false, vertical: true).padding(.top, 18)
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             .background {
                 ZStack {
                     // Native: a plain card, as the Battery page's (owner's reference for Statistics).
@@ -179,18 +178,15 @@ struct StatsMonthCard: View {
                         LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
                     }
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: 26)).overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(StatsHero.ink.opacity(0.14)))
+            }.clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             .accessibilityElement(children: .contain).accessibilityIdentifier("stats-month")
     }
-    private func tile(_ label: String, _ value: String, _ detail: String) -> some View {
+    private func part(_ label: String, _ value: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.app(size: 13)).foregroundStyle(StatsHero.ink.opacity(0.75))
-            Text(value).font(.app(size: 20, weight: .bold)).foregroundStyle(StatsHero.ink).lineLimit(1).minimumScaleFactor(0.7)
-            Text(detail).font(.app(size: 12)).foregroundStyle(StatsHero.ink.opacity(0.7)).lineLimit(1).minimumScaleFactor(0.8)
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(HomeStyle.outline(0.14))).contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
+            Text(label).font(.app(size: 13)).foregroundStyle(StatsHero.ink.opacity(0.65))
+            Text(value).font(.app(size: 20, weight: .bold)).monospacedDigit().foregroundStyle(StatsHero.ink).lineLimit(1).minimumScaleFactor(0.7)
+            Text(detail).font(.app(size: 13)).foregroundStyle(StatsHero.ink.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.75)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 }
 
@@ -198,44 +194,20 @@ struct StatsMonthCard: View {
 struct StatsMonthOverTimeCard: View {
     let month: StatsMonth
     @Binding var selected: Date
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
         let hasTime = month.months.contains { $0.minutes > 0 }
-        StatsCard(title: "Over time", subtitle: hasTime && month.wholeYear ? "Watch time per month · tap one to open it" : "Watch time per month") {
+        StatsCard(title: "Over time", note: hasTime ? "Per month · tap one to open it" : "Watch time per month") {
             if !hasTime {
                 Text("No watch time in this period.").font(.subheadline).foregroundStyle(.secondary)
             } else {
-                let points = Array(month.months.enumerated())
-                let peak = month.months.max { $0.minutes < $1.minutes }
-                Chart(points, id: \.offset) { index, item in
-                    AreaMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).interpolationMethod(.monotone)
-                        .foregroundStyle(LinearGradient(colors: [theme.accent.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom))
-                    LineMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 2.5)).foregroundStyle(theme.accent)
-                    if item.minutes > 0, item.start == peak?.start || index == points.count - 1 {
-                        PointMark(x: .value("Month", index), y: .value("Minutes", item.minutes)).symbolSize(60).foregroundStyle(theme.accent)
-                            .annotation(position: .top) { Text(longDuration(item.minutes).components(separatedBy: " ").first ?? "").font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.ink) }
-                    }
-                }.chartYAxis(.hidden).chartXAxis(.hidden).frame(height: 150)
-                    .chartOverlay { _ in
-                        HStack(spacing: 0) {
-                            ForEach(points, id: \.offset) { _, item in
-                                Button { selected = item.start } label: { Color.clear.contentShape(Rectangle()) }.buttonStyle(.plain)
-                                    .accessibilityLabel(item.start.formatted(.dateTime.month(.wide).year()) + ", " + longDuration(item.minutes))
-                            }
-                        }
-                    }
-                // "Oct", "Dec", "Feb"… on every other month (single letters like O N D J read as code), always
-                // the last month, which is highlighted.
-                HStack(spacing: 0) {
-                    ForEach(points, id: \.offset) { index, item in
-                        let last = index == points.count - 1
-                        let labelled = last || (points.count - 1 - index).isMultiple(of: 2)
-                        Text(labelled ? item.start.formatted(.dateTime.month(.abbreviated)) : "")
-                            .font(.app(size: 11, weight: last ? .bold : .regular)).lineLimit(1).fixedSize()
-                            .foregroundStyle(last ? theme.accent : .secondary).frame(maxWidth: .infinity)
-                    }
-                }.accessibilityHidden(true)
+                // The month on the page in the accent; for a year, its biggest.
+                let points = month.months, last = points.count - 1
+                let best = month.wholeYear ? points.indices.max { points[$0].minutes < points[$1].minutes } : last
+                StatsBars(values: points.map(\.minutes), best: best,
+                          counts: points.indices.map { points[$0].minutes > 0 && ($0 == best || $0 == last) ? (longDuration(points[$0].minutes).components(separatedBy: " ").first ?? "") : "" },
+                          // "Oct", "Dec", "Feb"… on every other month (single letters like O N D J read as code), always the last.
+                          labels: points.indices.map { (last - $0).isMultiple(of: 2) ? points[$0].start.formatted(.dateTime.month(.abbreviated)) : "" },
+                          height: 90, spacing: 7, tap: { selected = points[$0].start }) { points[$0].start.formatted(.dateTime.month(.wide).year()) + ", " + longDuration(points[$0].minutes) }
             }
         }
     }
@@ -247,7 +219,7 @@ struct StatsYourDaysCard: View {
     let month: StatsMonth
     let now: Date
     @AppStorage("theme") private var theme = DiaryTheme.twilight
-    private let movie = Color(themed: "#f2b45a")
+    private var movie: Color { StatsLook.movie }
     var body: some View {
         let calendar = DiaryDate.calendar()
         let lead = (calendar.component(.weekday, from: month.start) + 5) % 7
@@ -265,11 +237,11 @@ struct StatsYourDaysCard: View {
                 legend(Circle().fill(HomeStyle.ink), "Both"); legend(Circle().fill(Color.primary.opacity(0.1)), "None")
                 legend(Circle().strokeBorder(HomeStyle.ink, lineWidth: 1.5), "Binge day")
             }.lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(month.watchedDays) of \(month.elapsed)").font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.ink)
-                Text("Days you watched").font(.app(size: 13)).foregroundStyle(.secondary)
-            }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
-                .accessibilityElement(children: .combine)
+            StatsLine()
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Text("\(month.watchedDays) of \(month.elapsed)").font(.app(size: 20, weight: .bold)).monospacedDigit().foregroundStyle(HomeStyle.ink)
+                Text("days you watched").font(.app(size: 14)).foregroundStyle(.secondary)
+            }.accessibilityElement(children: .combine)
         }
     }
     private func cell(_ day: StatsMonth.Day, calendar: Calendar) -> some View {
@@ -292,56 +264,27 @@ struct StatsYourDaysCard: View {
 
 /// The month's Hall of fame: biggest day, best streak (as dots), first and latest watch.
 struct StatsMonthHallOfFame: View {
-    @PosterSizing private var posterSize
     let month: StatsMonth
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
+    /// What you watched most of on the biggest day.
+    let bingeTitle: MediaTitle?
     var body: some View {
         if month.biggest != nil || month.first != nil {
-            StatsCard(title: "Hall of fame") {
-                // One card, its rows divided by thin lines (a card each read as separate buttons).
-                StatsGroupedCard {
-                    if let day = month.biggest {
-                        NavigationLink(value: HistoryRoute(day: day.date)) {
-                            row("calendar-days", "Binge day", day.date.formatted(.dateTime.day().month(.abbreviated).year()), longDuration(day.minutes))
-                        }.buttonStyle(.plain)
-                    }
-                    if month.bestStreak > 0 {
-                        if month.biggest != nil { StatsGroupDivider(inset: 66) }
-                        StatsStreakRow(days: month.bestStreak)
-                    }
-                    if let first = month.first, let latest = month.latest {
-                        if month.biggest != nil || month.bestStreak > 0 { StatsGroupDivider() }
-                        HStack(spacing: 10) {
-                            moment(first)
-                            VStack(spacing: 6) {
-                                Text(StatsHallOfFameCard.span(first.date, latest.date)).font(.app(size: 14, weight: .semibold)).foregroundStyle(.secondary)
-                                HStack(spacing: 0) { Circle().fill(theme.accent).frame(width: 8, height: 8); Rectangle().fill(theme.accent.opacity(0.5)).frame(height: 2); Circle().fill(theme.accent).frame(width: 8, height: 8) }
-                            }.frame(maxWidth: .infinity)
-                            moment(latest)
-                        }.padding(14)
-                    }
+            StatsCard(title: "Hall of fame", spacing: 6) {
+                if let day = month.biggest {
+                    NavigationLink(value: HistoryRoute(day: day.date)) {
+                        StatsTitleRow(poster: bingeTitle?.poster, name: bingeTitle?.name ?? "", heading: day.date.formatted(.dateTime.day().month(.abbreviated).year()), line: "Binge day", lineFirst: true) { StatsFigure(text: longDuration(day.minutes)) }
+                    }.buttonStyle(.plain).accessibilityElement(children: .combine)
+                }
+                if month.bestStreak > 0 {
+                    if month.biggest != nil { StatsLine() }
+                    StatsStreakRow(days: month.bestStreak)
+                }
+                if let first = month.first, let latest = month.latest {
+                    if month.biggest != nil || month.bestStreak > 0 { StatsLine() }
+                    StatsJourneyLine(first: first.title, firstDate: first.date, latest: latest.title, latestDate: latest.date, years: false)
                 }
             }
         }
-    }
-    private func row(_ icon: String, _ label: String, _ detail: String, _ value: String) -> some View {
-        HStack(spacing: 12) {
-            DiaryIcon(name: icon, size: 17).foregroundStyle(theme.accent).frame(width: 40, height: 40).background(theme.accent.opacity(0.14), in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.app(size: 14)).foregroundStyle(.secondary)
-                Text(detail).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.ink)
-            }
-            Spacer()
-            Text(value).font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.ink)
-        }.padding(14).contentShape(Rectangle()).accessibilityElement(children: .combine)
-    }
-    private func moment(_ value: StatsMonth.Moment) -> some View {
-        CardLink(value: value.title.id) {
-            VStack(spacing: 6) {
-                Artwork(path: value.title.poster, title: value.title.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 9))
-                Text(value.date.formatted(.dateTime.day().month(.abbreviated))).font(.app(size: 12)).foregroundStyle(.secondary)
-            }
-        }.buttonStyle(.plain)
     }
 }
 
@@ -351,14 +294,13 @@ struct StatsStreakRow: View {
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
         HStack(spacing: 12) {
-            DiaryIcon(name: "activity", size: 17).foregroundStyle(theme.accent).frame(width: 40, height: 40).background(theme.accent.opacity(0.14), in: Circle())
             VStack(alignment: .leading, spacing: 6) {
                 Text("Best streak").font(.app(size: 14)).foregroundStyle(.secondary)
                 HStack(spacing: 3) { ForEach(0..<min(days, 14), id: \.self) { _ in Circle().fill(theme.accent).frame(width: 6, height: 6) } }
             }
             Spacer()
-            Text(days.counted("day", "days")).font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.ink)
-        }.padding(14).accessibilityElement(children: .combine)
+            StatsFigure(text: days.counted("day", "days"))
+        }.padding(.vertical, 10).accessibilityElement(children: .combine)
     }
 }
 
@@ -371,7 +313,7 @@ struct StatsFacesCard: View {
     var body: some View {
         StatsCard {
             HStack {
-                Text("Faces of all time").font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.ink)
+                Text("Faces of all time").font(.app(size: 20, weight: .bold)).foregroundStyle(HomeStyle.ink)
                 Spacer()
                 StatsSmallSwitch(selection: $voice, first: "Cast", second: "Voice", label: "Faces")
             }
@@ -392,7 +334,14 @@ struct StatsStudiosCard: View {
     @State private var all = false
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
-        StatsCard(title: "Studios") {
+        // (Counted, and none found: nothing to say. The card goes, with the gap over it.)
+        VStack(spacing: 0) { if !loaded || failed || !rows.isEmpty { card.padding(.top, 14) } }
+            .task(id: Request(session: store.sessionRevision, routes: routes, retry: retry)) {
+                await load(routes, session: store.sessionRevision)
+            }
+    }
+    private var card: some View {
+        StatsCard(title: "Studios", spacing: 8) {
             if !loaded && rows.isEmpty {
                 DiaryLoadingPlaceholder(label: "Counting studios", layout: .bars(rows: 5))
             } else if !loaded {
@@ -404,21 +353,11 @@ struct StatsStudiosCard: View {
                     Spacer()
                     Button("Retry") { retry += 1 }.frame(minHeight: 44)
                 }
-            } else if rows.isEmpty {
-                Text("No studios yet.").font(.subheadline).foregroundStyle(.secondary)
             }
             let most = max(1, rows.first?.count ?? 1)
             ForEach(all ? rows : Array(rows.prefix(5)), id: \.company.key) { row in
                 NavigationLink(value: CompanyRoutes.explore(row.company, kind: row.movie ? .movie : .tv)) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(row.company.name).font(.app(size: 15, weight: .bold)).foregroundStyle(HomeStyle.ink).lineLimit(1)
-                            Spacer()
-                            Text("\(row.count)").font(.app(size: 13)).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        Capsule().fill(Color.primary.opacity(0.08)).frame(height: 8)
-                            .overlay(alignment: .leading) { GeometryReader { proxy in Capsule().fill(theme.accent).frame(width: proxy.size.width * CGFloat(row.count) / CGFloat(most)) } }
-                    }.contentShape(Rectangle())
+                    StatsShareRow(name: row.company.name, share: Double(row.count) / Double(most), detail: row.count.counted("title", "titles"))
                 }.buttonStyle(.plain).accessibilityElement(children: .combine)
             }
             if rows.count > 5 {
@@ -427,8 +366,6 @@ struct StatsStudiosCard: View {
                         .font(.app(size: 14, weight: .semibold)).foregroundStyle(theme.accent).frame(minHeight: 36)
                 }.buttonStyle(.plain)
             }
-        }.task(id: Request(session: store.sessionRevision, routes: routes, retry: retry)) {
-            await load(routes, session: store.sessionRevision)
         }
     }
     private struct Request: Equatable {

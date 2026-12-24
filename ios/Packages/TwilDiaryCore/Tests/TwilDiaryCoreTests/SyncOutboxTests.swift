@@ -192,6 +192,19 @@ import TwilDiaryTestSupport
     try Data("not json".utf8).write(to: file)
     #expect(try store.load(scope: "phone").isEmpty)
     #expect(try Data(contentsOf: file.appendingPathExtension("damaged")) == Data("not json".utf8), "a damaged file is set aside")
+    #expect(store.takeSetAside(), "and said once"); #expect(!store.takeSetAside())
+}
+
+/// Deleted for one service: the others still get it, and what they said of it stays.
+@Test func anEditWithdrawnFromOneProviderStaysForTheOthers() {
+    var queue = SyncOutboxQueue()
+    queue.enqueue(SyncOutboxEntry(id: "a", operationId: "a", createdAt: "2026-12-24T09:00:00Z", mutation: .restoreTitle(titleId: "one", expectedVersion: 1), pendingProviders: [.trakt, .mdblist]))
+    queue.recordFailure(entryID: "a", error: "Busy", provider: .mdblist)
+    queue.withdraw(entryID: "a", provider: .trakt)
+    #expect(queue.pending(for: .trakt).isEmpty)
+    #expect(queue.pending(for: .mdblist).first?.providerErrors == ["mdblist": "Busy"]); #expect(queue.pending(for: .mdblist).first?.lastError == "Busy")
+    queue.withdraw(entryID: "a", provider: .mdblist)
+    #expect(queue.isEmpty)
 }
 
 @Test func dynamicIslandLiveActivityStates() throws {

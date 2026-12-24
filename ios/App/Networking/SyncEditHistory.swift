@@ -46,6 +46,20 @@ enum SyncPayload: Codable, Equatable {
     }
 }
 
+/// What came of deleting an entry in Sync Centre. `changed`: it isn't the edit you were asked about any
+/// more. `unsaved`: the iPhone couldn't save its list without it, so it's still there.
+enum SyncDeletion: Equatable {
+    case deleted, sending, changed, gone, unsaved
+    func notice(_ title: String) -> String? {
+        switch self {
+        case .deleted, .gone: nil
+        case .sending: "\(title) is being sent right now. Try again in a moment."
+        case .changed: "\(title) changed in the meantime. Check it and try again."
+        case .unsaved: "Couldn’t save this on your iPhone, so nothing was deleted. Check its free space."
+        }
+    }
+}
+
 struct FailedSyncEdit: Codable, Identifiable, Equatable {
     let id: UUID
     let provider: SyncProviderKind
@@ -115,8 +129,9 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
         next.insert(item, at: 0)
         return save(next)
     }
-    @discardableResult func remove(_ id: UUID) -> Bool {
-        failed.contains { $0.id == id } && save(failed.filter { $0.id != id })
+    @discardableResult func remove(_ id: UUID) -> SyncDeletion {
+        guard failed.contains(where: { $0.id == id }) else { return .gone }
+        return save(failed.filter { $0.id != id }) ? .deleted : .unsaved
     }
     /// A successful edit's line, deleted in Sync Centre.
     func removeReceipt(_ id: UUID) -> Bool {

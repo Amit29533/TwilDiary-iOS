@@ -690,12 +690,15 @@ enum PendingMerge {
     }
 
     /// Deleted in Sync Centre: never sent. Not the one on its way (it may be on Trakt already).
-    func drop(_ write: PendingWrite) -> Bool {
-        guard let index = pending.firstIndex(of: write), !(index == 0 && (flushing || sending)), write.id == nil || write.id != inFlight else { return false }
+    /// By its own name: the tries it has had since you were asked make it no other edit.
+    func drop(_ write: PendingWrite) -> SyncDeletion {
+        guard let index = pending.firstIndex(where: { write.id == nil ? $0 == write : $0.id == write.id }) else { return .gone }
+        guard !(index == 0 && (flushing || sending)), write.id == nil || write.id != inFlight else { return .sending }
+        guard pending[index].body == write.body, pending[index].path == write.path else { return .changed }
         pending.remove(at: index)
         // Your diary shows it already: read whole next time, so that goes too where Trakt holds the diary.
-        library?.activities = nil
-        return true
+        if var library { library.activities = nil; self.library = library; save(library) }
+        return .deleted
     }
     func flush(store: DiaryStore) {
         guard !flushing, !localOnly, !store.isPreview, !pending.isEmpty else { return }

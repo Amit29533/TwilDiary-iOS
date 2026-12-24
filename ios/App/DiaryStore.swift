@@ -336,13 +336,26 @@ import TwilDiaryCore
     /// With no server: the phone's queue, loaded when the phone-only diary starts.
     func loadPhoneOutbox() {
         guard let scope = outboxScope else { return }
-        do { outbox = try outboxStore.load(scope: scope); outboxUnread = false }
+        do { outbox = try outboxStore.load(scope: scope); outboxUnread = false; noteDamagedOutbox() }
         catch { outbox = SyncOutboxQueue(); outboxUnread = true }
         Task { await self.flushDirectProviders() }
+    }
+    /// A damaged list of waiting edits was set aside: Sync Centre says so (it was emptied without a word).
+    private(set) var outboxDamaged = UserDefaults.standard.bool(forKey: "syncOutbox.damaged")
+    private func noteDamagedOutbox() {
+        guard (outboxStore as? FileSyncOutboxStore)?.takeSetAside() == true else { return }
+        outboxDamaged = true
+        UserDefaults.standard.set(true, forKey: "syncOutbox.damaged")
+    }
+    func clearDamagedOutbox() {
+        guard outboxDamaged else { return }
+        outboxDamaged = false
+        UserDefaults.standard.removeObject(forKey: "syncOutbox.damaged")
     }
     /// The edits that couldn't be read, tried again: they come first, then those made meanwhile.
     func joinOutbox() {
         guard outboxUnread, let scope = outboxScope, let saved = try? outboxStore.load(scope: scope) else { return }
+        noteDamagedOutbox()
         let known = Set(saved.entries.map(\.operationId))
         let joined = SyncOutboxQueue(entries: saved.entries + outbox.entries.filter { !known.contains($0.operationId) })
         outbox = joined; outboxUnread = false
@@ -961,11 +974,16 @@ import TwilDiaryCore
     }
     /// Deleted in Sync Centre: the edit no longer goes to this service (the others it's for still get it).
     /// Not while it's on its way.
-    func dropMirror(_ entryID: String, provider: SyncProviderKind) -> Bool {
+    func dropMirror(_ entry: SyncOutboxEntry, provider: SyncProviderKind) -> SyncDeletion {
         joinOutbox()
-        guard !directFlushes.contains(provider), outbox.pending(for: provider).contains(where: { $0.id == entryID }) else { return false }
-        do { try acknowledgeOutbox(entryID, provider: provider); return true }
-        catch { self.error = FriendlyError.message(error); return false }
+        guard let now = outbox.pending(for: provider).first(where: { $0.id == entry.id }) else { return .gone }
+        guard !directFlushes.contains(provider) else { return .sending }
+        // Another change to the title joined it while you were asked: that one is still to go.
+        guard now.mutation == entry.mutation else { return .changed }
+        var next = outbox
+        next.withdraw(entryID: entry.id, provider: provider)
+        do { try keepOutbox(next); return .deleted }
+        catch { return .unsaved }
     }
     func confirmLegacyEdits(_ ids: Set<String>, for provider: SyncProviderKind, destination: String) throws {
         guard outboxScope != nil, Self.destination(providerSettings.config(for: provider)) == destination else {

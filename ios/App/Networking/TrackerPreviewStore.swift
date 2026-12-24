@@ -385,12 +385,16 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
     }
 
     /// Deleted in Sync Centre: never sent. Not the one on its way.
-    func drop(_ tracker: MainTracker, _ write: PendingWrite) -> Bool {
-        guard let index = pending[tracker]?.firstIndex(of: write), !(index == 0 && (flushing.contains(tracker) || sending.contains(tracker))) else { return false }
+    /// By its own name: the tries it has had since you were asked make it no other edit.
+    func drop(_ tracker: MainTracker, _ write: PendingWrite) -> SyncDeletion {
+        guard let index = pending[tracker]?.firstIndex(where: { write.id == nil ? $0 == write : $0.id == write.id }), let now = pending[tracker]?[index] else { return .gone }
+        guard !(index == 0 && (flushing.contains(tracker) || sending.contains(tracker))) else { return .sending }
+        guard now.body == write.body, now.path == write.path else { return .changed }
+        // Your diary shows it already: read whole next time, so that goes too where it's kept there. (Kept with
+        // the copy: closed before that read, the app never read again what this service had no news of.)
+        if var library = libraries[tracker] { library.activities = nil; libraries[tracker] = library; save(library, tracker) }
         pending[tracker]?.remove(at: index)
-        // Your diary shows it already: read whole next time, so that goes too where it's kept there.
-        libraries[tracker]?.activities = nil
-        return true
+        return .deleted
     }
     func flush(_ tracker: MainTracker, store: DiaryStore) {
         guard !flushing.contains(tracker), !store.isPreview, !(pending[tracker] ?? []).isEmpty else { return }

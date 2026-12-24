@@ -138,10 +138,15 @@ extension View {
 /// A section heading's "see all": the same round chevron everywhere (Home, Explore, profiles,
 /// rankings), instead of a mix of "Stats →" text links and buttons. The label is for VoiceOver.
 /// The round › that opens a section's full page: the same button everywhere in the app.
+/// Native: a thin light ring, no fill (owner's choice, 24 Dec 2026; the bare grey arrow had no style of its own).
 struct RoundChevron: View {
+    @Environment(\.sectionMorePressed) private var pressed
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         if ThemeStore.current.native {
-            Image(systemName: "chevron.right").font(.app(size: 19, weight: .bold)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.right").font(.app(size: 13, weight: .bold)).foregroundStyle(Color.primary.opacity(0.9))
+                .offset(x: pressed && !reduceMotion ? 2.5 : 0.5).animation(.snappy(duration: 0.2), value: pressed)
+                .frame(width: 30, height: 30).overlay(Circle().strokeBorder(Color.primary.opacity(pressed ? 0.6 : 0.34), lineWidth: 1.4))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         } else { classic }
     }
@@ -152,13 +157,20 @@ struct RoundChevron: View {
             .contentShape(Circle())
     }
 }
+/// The arrow moves on a little under the finger.
+struct SectionMoreStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.environment(\.sectionMorePressed, configuration.isPressed) }
+}
+extension EnvironmentValues {
+    @Entry var sectionMorePressed = false
+}
 struct SectionMoreLink<Value: Hashable>: View {
     let label: String
     let value: Value
     let identifier: String
     var body: some View {
         NavigationLink(value: value) { RoundChevron() }
-            .buttonStyle(.springPress).accessibilityLabel(label).accessibilityIdentifier(identifier)
+            .buttonStyle(SectionMoreStyle()).accessibilityLabel(label).accessibilityIdentifier(identifier)
     }
 }
 struct SectionMoreButton: View {
@@ -167,7 +179,7 @@ struct SectionMoreButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) { RoundChevron() }
-            .buttonStyle(.springPress).accessibilityLabel(label).accessibilityIdentifier(identifier)
+            .buttonStyle(SectionMoreStyle()).accessibilityLabel(label).accessibilityIdentifier(identifier)
     }
 }
 

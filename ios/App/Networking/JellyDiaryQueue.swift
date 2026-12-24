@@ -91,6 +91,18 @@ struct JellyFinish: Codable, Equatable, Identifiable, Sendable {
         }
     }
     @discardableResult func remove(_ entry: JellyFinish) -> Bool { change { $0.removeAll { $0.sameViewing(as: entry) } } }
+    /// Those being put in the diary this moment (by itself, or by Retry).
+    @ObservationIgnored private var going: [JellyFinish] = []
+    func begin(_ entry: JellyFinish) { going.append(entry) }
+    func end(_ entry: JellyFinish) { if let index = going.firstIndex(where: { $0.sameViewing(as: entry) }) { going.remove(at: index) } }
+    /// Deleted in Sync Centre. Not one on its way: it was added to the diary all the same, or came back.
+    func delete(_ entry: JellyFinish) -> SyncDeletion {
+        guard entries.contains(where: { $0.id == entry.id }) else { return .gone }
+        guard !going.contains(where: { $0.sameViewing(as: entry) }) else { return .sending }
+        let before = entries
+        guard change({ $0.removeAll { $0.id == entry.id } }) else { entries = before; return .unsaved }
+        return .deleted
+    }
     /// Un-marked by hand: nothing is owed for it any more.
     func remove(item: String, owners: [String]) { change { $0.removeAll { $0.item == item && owners.contains($0.owner) } } }
     func clear() {

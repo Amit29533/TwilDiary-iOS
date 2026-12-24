@@ -81,7 +81,7 @@ import TwilDiaryCore
         }
         let entry = SyncOutboxEntry(createdAt: "2026-12-24T09:00:00Z", mutation: .restoreTitle(titleId: "one", expectedVersion: 1), pendingProviders: [.mdblist])
         XCTAssertTrue(row(.write(.mdblist, .mirror(entry), failure: nil)).unsent); XCTAssertTrue(row(.write(.mdblist, .mirror(entry), failure: UUID()), .failed).unsent)
-        XCTAssertTrue(row(.simkl("a")).unsent); XCTAssertTrue(row(.waitingAnime("a")).unsent)
+        XCTAssertTrue(row(.simkl("a")).unsent); XCTAssertTrue(row(.waitingAnime("a", nil)).unsent)
         for item in [row(.receipt(UUID()), .successful), row(.difference("a"), .conflict), row(.summary(.trakt, "a"), .failed), row(.notKeptAnime("a"), .failed), row(.simkl("a"), .conflict, action: "Check match")] { XCTAssertFalse(item.unsent, item.action) }
     }
     func testAReceiptAndADifferenceStayDeleted() {

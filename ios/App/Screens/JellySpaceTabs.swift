@@ -167,7 +167,6 @@ struct JellyLibraryHome: View {
     @AppStorage(JellyPrefs.hiddenKey) private var hiddenRaw = "{}"
     @State private var newest: [JellyfinClient.Item] = []
     @State private var total: Int?
-    @State private var unwatched: Int?
     @State private var themes: [JellyTheme] = []
     @State private var loaded = false
     @State private var failure: String?
@@ -179,21 +178,21 @@ struct JellyLibraryHome: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                if pushed {
-                    Text(unwatched.map { "\($0.formatted()) unwatched" } ?? " ").font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).contentTransition(.numericText())
-                } else {
+            // (Its own page has the name in the bar, and starts with its rows: "17 unwatched · All 17" on a line
+            // of its own looked odd there, owner's screenshots. Recently added's › opens everything.)
+            if !pushed {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(library.name).font(.app(size: 28, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary).lineLimit(1).minimumScaleFactor(0.7)
                         .accessibilityAddTraits(.isHeader)
-                }
-                Spacer(minLength: 8)
-                NavigationLink(value: grid) {
-                    HStack(spacing: 4) {
-                        Text("All" + (total.map { " " + $0.formatted() } ?? "")).contentTransition(.numericText())
-                        Image(systemName: "chevron.right").font(.app(size: 12, weight: .bold))
-                    }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText).frame(minHeight: 36).contentShape(Rectangle())
-                }.buttonStyle(.springPress).accessibilityLabel("Everything in " + library.name).accessibilityIdentifier("jellyspace-all-" + library.id)
-            }.padding(.bottom, -8)
+                    Spacer(minLength: 8)
+                    NavigationLink(value: grid) {
+                        HStack(spacing: 4) {
+                            Text("All" + (total.map { " " + $0.formatted() } ?? "")).contentTransition(.numericText())
+                            Image(systemName: "chevron.right").font(.app(size: 12, weight: .bold))
+                        }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText).frame(minHeight: 36).contentShape(Rectangle())
+                    }.buttonStyle(.springPress).accessibilityLabel("Everything in " + library.name).accessibilityIdentifier("jellyspace-all-" + library.id)
+                }.padding(.bottom, -8)
+            }
             if let failure { RetryNotice(message: failure) { Task { await load() } } }
             if known, let picks {
                 if let top = picks.top { JellyPickRowView(row: top, title: "Top picks in " + library.name, client: client, playing: $playing) }
@@ -213,10 +212,11 @@ struct JellyLibraryHome: View {
                 if library.type == "tvshows", let almost = picks.almost {
                     JellyPickRowView(row: almost, client: client, playing: $playing, lines: JellyRowLines.seasons(almost.items))
                 }
-            } else {
+            }
+            if !themes.isEmpty {
                 ForEach(themes) { theme in
                     let items = visible(theme.items)
-                    if items.count >= 3 {
+                    if items.count >= 3 || theme.id == "folder-keep" && !items.isEmpty {
                         JellyPosterRow(title: theme.title, items: items, client: client, playing: $playing,
                                        more: JellyShelfRoute(title: theme.title, ids: (theme.all.isEmpty ? theme.items : theme.all).map(\.Id)))
                     }
@@ -241,9 +241,8 @@ struct JellyLibraryHome: View {
         if total == nil { total = JellyHomeCache.counts[library.id] }
         defer { if !Task.isCancelled { loaded = true } }
         guard let user = await JellyfinUser.id(client) else { return }
-        let id = library.id, type = library.type
-        async let all = client.libraryCount(id, type: type, user: user)
-        async let left = client.libraryCount(id, type: type, user: user, filters: [URLQueryItem(name: "Filters", value: "IsUnplayed")])
+        let id = library.id
+        async let all = pushed ? nil : client.libraryCount(id, type: library.type, user: user)
         do {
             let items = try await client.latest(in: id, user: user)
             guard !Task.isCancelled else { return }
@@ -252,16 +251,15 @@ struct JellyLibraryHome: View {
         } catch {
             if !Task.isCancelled, newest.isEmpty { failure = FriendlyError.message(error) }
         }
-        let nowAll = try? await all, nowLeft = try? await left
+        let nowAll = try? await all
         guard !Task.isCancelled else { return }
-        withAnimation(.smooth(duration: 0.25)) {
-            if let nowAll { total = nowAll; JellyHomeCache.counts[id] = nowAll }
-            if let nowLeft { unwatched = nowLeft }
-        }
-        guard !known, let index = await JellyIndexStore.index(client: client, user: user) else { return }
+        if let nowAll { withAnimation(.smooth(duration: 0.25)) { total = nowAll }; JellyHomeCache.counts[id] = nowAll }
+        guard let index = await JellyIndexStore.index(client: client, user: user) else { return }
+        // (Your own videos in a library set up as films too: Jellyfin knows none of them, so the diary has no
+        // rows for it, and only Recently added was left.)
+        let known = known, name = library.name
         let found = await Task.detached(priority: .utility) {
-            let others = Set(index.entries.map(\.library)).subtracting([id])
-            return JellyRecommender.themes(in: index, count: 4, excluded: others)
+            known && !JellyRecommender.isOwn(id, in: index) ? [] : JellyRecommender.folder(id, name: name, in: index)
         }.value
         guard !Task.isCancelled else { return }
         withAnimation(.smooth(duration: 0.25)) { themes = found }

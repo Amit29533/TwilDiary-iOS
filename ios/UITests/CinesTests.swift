@@ -16,7 +16,7 @@ import XCTest
         app.launch()
         let shortcut = app.buttons["cines-shortcut"]
         XCTAssertTrue(shortcut.waitForExistence(timeout: 20))
-        if !shortcut.isHittable { app.buttons["canvas-shortcut"].swipeLeft() }
+        XCTAssertTrue(shortcut.isHittable, "All three fit"); XCTAssertEqual(shortcut.frame.width, app.buttons["explore-shortcut"].frame.width, accuracy: 1)
         shortcut.tap()
         return app
     }

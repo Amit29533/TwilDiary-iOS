@@ -40,7 +40,9 @@ struct JellyPlayback: Identifiable {
         let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         return URL.cachesDirectory.appending(path: "jelly-position-" + key)
     }
-    static func clearBookmark(_ client: JellyfinClient, _ id: String, _ user: String) {
+    /// `from`: only the one kept then (a newer place stays).
+    static func clearBookmark(_ client: JellyfinClient, _ id: String, _ user: String, from date: Date? = nil) {
+        if let date, let now = kept(client, id, user), now.at != date { return }
         try? FileManager.default.removeItem(at: bookmark(client, id, user))
     }
     static func preferredPosition(remote: JellyfinClient.UserData?, local: Bookmark?) -> Double? {
@@ -63,25 +65,32 @@ struct JellyPlayback: Identifiable {
         if let within {
             remote = await JellyDownloads.within(within) { try? await client.userData(id, user: user) }
         } else { remote = try? await client.userData(id, user: user) }
-        let local = (try? Data(contentsOf: bookmark(client, id, user))).flatMap { try? JSONDecoder().decode(Bookmark.self, from: $0) }
+        let local = kept(client, id, user)
         return preferredPosition(remote: remote, local: local)
     }
     func save(_ client: JellyfinClient, id: String, user: String, position: Double, duration: Double) {
         guard position.isFinite, position >= 0, position < Double(Int64.max) / 10_000_000 else { return }
         let token = UUID(), captured = Date.now
         lastSave = token
+        // On the phone first, until the server has it: with the server out of reach that took up to 40 seconds
+        // to find out, and a video opened again before then (or an app closed) had lost your place.
+        Self.keep(Bookmark(seconds: resumePosition(position, duration: duration), at: captured), client, id, user)
         enqueue(id) {
             guard self.lastSave == token else { return }
             let seconds = self.resumePosition(position, duration: duration)
             do {
                 try await client.savePosition(id, user: user, seconds: seconds)
-                Self.clearBookmark(client, id, user)
+                Self.clearBookmark(client, id, user, from: captured)
             } catch {
-                let local = Bookmark(seconds: seconds, at: captured)
-                try? JSONEncoder().encode(local).write(to: Self.bookmark(client, id, user),
-                                                      options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                if Self.kept(client, id, user)?.at == captured { Self.keep(Bookmark(seconds: seconds, at: captured), client, id, user) }
             }
         }
+    }
+    static func keep(_ bookmark: Bookmark, _ client: JellyfinClient, _ id: String, _ user: String) {
+        try? JSONEncoder().encode(bookmark).write(to: self.bookmark(client, id, user), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+    static func kept(_ client: JellyfinClient, _ id: String, _ user: String) -> Bookmark? {
+        (try? Data(contentsOf: bookmark(client, id, user))).flatMap { try? JSONDecoder().decode(Bookmark.self, from: $0) }
     }
 
     func resumePosition(_ seconds: Double, duration: Double) -> Double {
@@ -195,6 +204,8 @@ struct JellyPlayerView: View {
     @State private var videoSize = CGSize.zero
     @State private var scrub: Double?
     @State private var showsControls = true
+    /// On its way out, turning upright first: only the picture shows.
+    @State private var leaving = false
     /// The controls are fading out by themselves: still seen, so still pressed.
     @State private var controlsFading = false
     @State private var failure: String?
@@ -524,94 +535,98 @@ struct JellyPlayerView: View {
                 AnyView(mpvPicture)
             } else if let engine {
                 AnyView(picture(engine))
-                AnyView(enhanceLayer)
+                AnyView(enhanceLayer).opacity(leaving && stillShown ? 0 : 1)
             }
-            AnyView(subtitleLayer)
-            // One finger: tap for the controls, double tap 15 seconds back (left) or on (right), hold
-            // for 2x, swipe sideways to move through the video, up or down for brightness (left) or
-            // volume (right). Two fingers: tap to pause or play, pinch for Fill or Fit.
-            JellyGestureLayer(
-                tap: {
-                    touched()
-                    closeMenus()
-                    withAnimation(.easeInOut(duration: 0.2)) { showsControls.toggle() }
-                    if showsControls { scheduleHide() }
-                },
-                fingers: { fingers($0, at: $1) },
-                doubleTap: { left in skip(Double(left ? -skipSeconds : skipSeconds)) },
-                twoFingerTap: { togglePlay() },
-                hold: { began in if began { startHold() } else { endHold() } },
-                pan: { phase in panned(phase) },
-                pinch: { scale in
-                    if scale > 1.15, fill != .fill { setFill(.fill) }
-                    else if scale < 0.87, fill != .fit { setFill(.fit) }
-                }
-            )
-            .ignoresSafeArea().allowsHitTesting(!screenLocked)
-            if swipeKind == .seek, let scrub {
-                seekCard(scrub)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, showsControls ? (verticalSizeClass == .compact ? 150 : 190) : 34)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsControls)
-                    .transition(.opacity).allowsHitTesting(false)
+            Group { overPicture }.opacity(leaving ? 0 : 1).allowsHitTesting(!leaving)
+        }
+    }
+    /// Everything over the picture, each in the screen's own place.
+    @ViewBuilder private var overPicture: some View {
+        AnyView(subtitleLayer)
+        // One finger: tap for the controls, double tap 15 seconds back (left) or on (right), hold
+        // for 2x, swipe sideways to move through the video, up or down for brightness (left) or
+        // volume (right). Two fingers: tap to pause or play, pinch for Fill or Fit.
+        JellyGestureLayer(
+            tap: {
+                touched()
+                closeMenus()
+                withAnimation(.easeInOut(duration: 0.2)) { showsControls.toggle() }
+                if showsControls { scheduleHide() }
+            },
+            fingers: { fingers($0, at: $1) },
+            doubleTap: { left in skip(Double(left ? -skipSeconds : skipSeconds)) },
+            twoFingerTap: { togglePlay() },
+            hold: { began in if began { startHold() } else { endHold() } },
+            pan: { phase in panned(phase) },
+            pinch: { scale in
+                if scale > 1.15, fill != .fill { setFill(.fill) }
+                else if scale < 0.87, fill != .fit { setFill(.fit) }
             }
-            // A two-finger tap pauses or plays without a sign over the picture (the controls' own play
-            // button shows which, when they're up).
-            if buffering, !showsControls, failure == nil {
-                ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false)
-            }
-            JellyVolumeView(volume: volume).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false)
-            // With the controls up, the bars at the edges already show a swipe, and the volume buttons.
-            if let level, !(showsControls && failure == nil && panel == nil) {
-                levelHUD(level).transition(.opacity).allowsHitTesting(false)
-            }
-            if showsInfo, !usesMPV, let engine, failure == nil, !screenLocked {
-                JellyPlaybackInfo(engine: engine, serverFrameRate: frameRate, enhancer: heavy.enhancer)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(.top, verticalSizeClass == .compact ? 64 : 110).padding(.trailing, 16)
-                    .allowsHitTesting(false)
-            }
-            // Holding plays at 2x either way; the badge shows only with the controls up.
-            if holding, showsControls {
-                Label("2x", systemImage: "forward.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                    .padding(.horizontal, 16).frame(height: 38).glassEffect(.regular, in: Capsule())
-                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 18).transition(.opacity).allowsHitTesting(false)
-            }
-            AnyView(ratingLayer)
-            if let skipFlash {
-                JellySeekArrows(forward: skipFlash > 0, tap: skipTaps)
-                    .frame(maxWidth: .infinity, alignment: skipFlash < 0 ? .leading : .trailing)
-                    .padding(.horizontal, verticalSizeClass == .compact ? 130 : 44)
-                    .allowsHitTesting(false)
-            }
-            if screenLocked {
-                AnyView(lockedLayer)
-            } else {
-                // The controls stay built and only fade: building them again on every tap (their glass
-                // included) held up the picture for a moment as they came back.
-                let controlsUp = (showsControls || failure != nil) && panel != .advanced
-                Group { AnyView(controls); AnyView(centerControls) }
-                    .opacity(controlsUp ? 1 : 0).allowsHitTesting(controlsUp || controlsFading).accessibilityHidden(!controlsUp)
-                AnyView(levelBars)
-            }
-            if let segment = activeSegment, panel == nil, countdown == nil, failure == nil, !screenLocked {
-                if skipMode(segment.kind) == .button { AnyView(skipButton(segment)).transition(.opacity) }
-                else if let pendingSkip, pendingSkip.start == segment.StartTicks { AnyView(autoSkipButton(segment, at: pendingSkip.at)).transition(.opacity) }
-            }
-            // Locked, they show but take no touches (the lock's own button is under them).
-            if let countdown, let next = nextEpisode { AnyView(upNext(next, in: countdown)).allowsHitTesting(!screenLocked) }
-            if let card = heavy.endCard, stillWatching == nil, panel == nil, failure == nil, !screenLocked { AnyView(endCard(card)).transition(.opacity) }
-            if let next = stillWatching { AnyView(stillWatchingCard(next)).allowsHitTesting(!screenLocked).transition(.opacity) }
-            if let panel {
-                if panel == .advanced { AnyView(advancedCard).transition(.opacity) }
-                else if panel == .episodes { AnyView(episodesPanel).transition(.opacity) }
-                else { AnyView(panelView(panel)).transition(.opacity) }
-            }
-            if let notice {
-                Text(notice).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 14).frame(height: 34).background(.black.opacity(0.7), in: Capsule())
-                    .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14).transition(.opacity).allowsHitTesting(false)
-            }
+        )
+        .ignoresSafeArea().allowsHitTesting(!screenLocked)
+        if swipeKind == .seek, let scrub {
+            seekCard(scrub)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, showsControls ? (verticalSizeClass == .compact ? 150 : 190) : 34)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: showsControls)
+                .transition(.opacity).allowsHitTesting(false)
+        }
+        // A two-finger tap pauses or plays without a sign over the picture (the controls' own play
+        // button shows which, when they're up).
+        if buffering, !showsControls, failure == nil {
+            ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false)
+        }
+        JellyVolumeView(volume: volume).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false)
+        // With the controls up, the bars at the edges already show a swipe, and the volume buttons.
+        if let level, !(level.symbol.hasPrefix("sun") ? levelsUp : volumeUp) {
+            levelHUD(level).transition(.opacity).allowsHitTesting(false)
+        }
+        if showsInfo, !usesMPV, let engine, failure == nil, !screenLocked {
+            JellyPlaybackInfo(engine: engine, serverFrameRate: frameRate, enhancer: heavy.enhancer)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, verticalSizeClass == .compact ? 64 : 110).padding(.trailing, 16)
+                .allowsHitTesting(false)
+        }
+        // Holding plays at 2x either way; the badge shows only with the controls up.
+        if holding, showsControls {
+            Label("2x", systemImage: "forward.fill").font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                .padding(.horizontal, 16).frame(height: 38).glassEffect(.regular, in: Capsule())
+                .frame(maxHeight: .infinity, alignment: .top).padding(.top, 18).transition(.opacity).allowsHitTesting(false)
+        }
+        AnyView(ratingLayer)
+        if let skipFlash {
+            JellySeekArrows(forward: skipFlash > 0, tap: skipTaps)
+                .frame(maxWidth: .infinity, alignment: skipFlash < 0 ? .leading : .trailing)
+                .padding(.horizontal, verticalSizeClass == .compact ? 130 : 44)
+                .allowsHitTesting(false)
+        }
+        if screenLocked {
+            AnyView(lockedLayer)
+        } else {
+            // The controls stay built and only fade: building them again on every tap (their glass
+            // included) held up the picture for a moment as they came back.
+            let controlsUp = (showsControls || failure != nil) && panel != .advanced
+            Group { AnyView(controls); AnyView(centerControls) }
+                .opacity(controlsUp ? 1 : 0).allowsHitTesting(controlsUp || controlsFading).accessibilityHidden(!controlsUp)
+            AnyView(levelBars)
+        }
+        if let segment = activeSegment, panel == nil, countdown == nil, failure == nil, !screenLocked {
+            if skipMode(segment.kind) == .button { AnyView(skipButton(segment)).transition(.opacity) }
+            else if let pendingSkip, pendingSkip.start == segment.StartTicks { AnyView(autoSkipButton(segment, at: pendingSkip.at)).transition(.opacity) }
+        }
+        // Locked, they show but take no touches (the lock's own button is under them).
+        if let countdown, let next = nextEpisode { AnyView(upNext(next, in: countdown)).allowsHitTesting(!screenLocked) }
+        if let card = heavy.endCard, stillWatching == nil, panel == nil, failure == nil, !screenLocked { AnyView(endCard(card)).transition(.opacity) }
+        if let next = stillWatching { AnyView(stillWatchingCard(next)).allowsHitTesting(!screenLocked).transition(.opacity) }
+        if let panel {
+            if panel == .advanced { AnyView(advancedCard).transition(.opacity) }
+            else if panel == .episodes { AnyView(episodesPanel).transition(.opacity) }
+            else { AnyView(panelView(panel)).transition(.opacity) }
+        }
+        if let notice {
+            Text(notice).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 14).frame(height: 34).background(.black.opacity(0.7), in: Capsule())
+                .frame(maxHeight: .infinity, alignment: .top).padding(.top, 14).transition(.opacity).allowsHitTesting(false)
         }
     }
     /// The layers with how the player opens and closes, and what follows the decoder's settings.
@@ -644,7 +659,7 @@ struct JellyPlayerView: View {
             mpv.stop()
             endTranscode()
             translator.close()
-            if writes.completed, current.url.isFileURL { JellyDownloads.shared.watched(current.id) }
+            tidyDownload()
             heavy.system.end()
             // The sound let go, so music that was playing before carries on (not while JellySpace's
             // own music plays).
@@ -793,6 +808,7 @@ struct JellyPlayerView: View {
 
     @ViewBuilder private func picture(_ engine: AetherEngine) -> some View {
         let surface = AetherPlayerSurface(engine: engine)
+            .opacity(leaving && stillShown ? 0 : 1)
             .overlay {
                 JellyStillSurface(view: heavy.outgoingStill).opacity(stillShown ? 1 : 0).allowsHitTesting(false)
             }
@@ -1069,12 +1085,20 @@ struct JellyPlayerView: View {
     private func volumeChanged(_ value: Float) {
         let before = heavy.volumeSeen
         heavy.volumeSeen = value
-        // (Not the phone's echo of a drag, a step behind the finger.)
-        if heavy.volumeSetAt.map({ $0.duration(to: .now) > .milliseconds(300) }) ?? true { heavy.volumeLevel = Double(value) }
+        // (Not the phone's echo of a drag, a step behind the finger; once it has rested, the bar is what the
+        // phone says, a volume button pressed just after included.)
+        if heavy.volumeDragged { settleVolume() } else { heavy.volumeLevel = Double(value) }
         // Not as the video opens (the phone says its volume again as the sound starts), nor a swipe's own.
         guard let before, abs(before - value) > 0.001, swipeKind != .volume, openedID == current.id, state == .playing || state == .paused else { return }
         level = (Self.speaker(Double(value)), Double(value))
         hideLevel()
+    }
+    private func settleVolume() {
+        heavy.volumeSettling?.cancel()
+        heavy.volumeSettling = Task {
+            while heavy.volumeDragged { try? await Task.sleep(for: .milliseconds(60)); if Task.isCancelled { return } }
+            if let seen = heavy.volumeSeen { heavy.volumeLevel = Double(seen) }
+        }
     }
     /// The level as a standing bar at the middle of its side: brightness on the left, volume on the
     /// right (the side the swipe is on), the icon above it.
@@ -1093,10 +1117,31 @@ struct JellyPlayerView: View {
 
     // MARK: Orientation and locks
 
-    /// Closes the player, the screen turning back as part of it.
+    /// Closes the player. Sideways, the screen turns upright first and the player goes then, as an upright one
+    /// does: closed while it turned, iOS sent it tumbling into a corner over the page (owner's recording).
     private func leave() {
-        OrientationLock.leaving()
-        dismiss()
+        guard OrientationLock.current != .portrait else { OrientationLock.leaving(); dismiss(); return }
+        guard !leaving else { return }
+        withAnimation(.easeOut(duration: 0.12)) { leaving = true }
+        Task {
+            await holdPicture()
+            OrientationLock.set(.portrait, turnTo: .portrait)
+            for _ in 0..<20 where OrientationLock.current != .portrait { try? await Task.sleep(for: .milliseconds(40)) }
+            try? await Task.sleep(for: .milliseconds(320))
+            dismiss()
+        }
+    }
+
+    /// The picture as it is, in the view that turns along with the screen (the video's own layer took its new,
+    /// small size at once and turned after). Not waited for long: without it, it turns as it did.
+    private func holdPicture() async {
+        guard !usesMPV, let engine else { return }
+        let still = heavy.outgoingStill
+        still.videoGravity = fill == .fill ? .resizeAspectFill : .resizeAspect
+        heavy.stillAwaitsNext = false; heavy.leavingHeld = nil
+        Task { heavy.leavingHeld = await engine.holdOutgoingPicture(on: still) }
+        for _ in 0..<12 where heavy.leavingHeld == nil { try? await Task.sleep(for: .milliseconds(20)) }
+        if heavy.leavingHeld == true { stillShown = true }
     }
 
     /// The picture's size before the video has loaded. Jellyfin's lists leave it out: films, episodes and
@@ -1107,13 +1152,15 @@ struct JellyPlayerView: View {
     }
     /// With rotation locked, the picture's own way up: upright for a tall video, sideways otherwise.
     private func turnToPicture(_ size: CGSize) {
-        guard rotationLocked, size.width > 0, size.height > 0 else { return }
+        guard rotationLocked, !heavy.rotationHeld, !leaving, size.width > 0, size.height > 0 else { return }
         let upright = size.height > size.width * 1.05
         OrientationLock.set(upright ? .portrait : .landscape, turnTo: upright ? .portrait : .landscape)
     }
     /// Lock: stays as it is now. Unlock: turns with the phone.
     private func toggleRotation() {
         rotationLocked.toggle()
+        // Locked by you, it stays that way for whatever plays next (another quality's size turned it again).
+        heavy.rotationHeld = rotationLocked
         if rotationLocked {
             let now = OrientationLock.current
             OrientationLock.set(now, turnTo: now)
@@ -1144,9 +1191,7 @@ struct JellyPlayerView: View {
     /// 24 December 2026): drag either, or swipe up and down on its half as before. Upright they stand on the
     /// picture, between the edge and the skip buttons; sideways a little above the middle, clear of Skip Intro.
     private var levelBars: some View {
-        let compact = verticalSizeClass == .compact, barUp = showsControls && failure == nil && panel == nil
-        // Not under what else comes up at the right.
-        let volumeUp = barUp && !showsInfo && countdown == nil && heavy.endCard == nil && stillWatching == nil
+        let compact = verticalSizeClass == .compact, barUp = levelsUp, volumeUp = self.volumeUp
         let loud = heavy.volumeLevel
         return ZStack {
             levelBar(loud: false, symbol: "sun.max", value: brightnessLevel) { setBrightness($0) }
@@ -1161,6 +1206,9 @@ struct JellyPlayerView: View {
         .ignoresSafeArea(edges: .vertical)
         .opacity(barUp ? 1 : 0).allowsHitTesting(barUp).accessibilityHidden(!barUp)
     }
+    private var levelsUp: Bool { showsControls && failure == nil && panel == nil }
+    /// Not under what else comes up at the right (a change of volume shows on the bar in the middle then).
+    private var volumeUp: Bool { levelsUp && !showsInfo && countdown == nil && heavy.endCard == nil && stillWatching == nil }
     private func levelBar(loud: Bool, symbol: String, value: Double, set: @escaping (Double) -> Void) -> some View {
         let length: CGFloat = verticalSizeClass == .compact ? 110 : 130
         return VStack(spacing: 10) {
@@ -1304,6 +1352,8 @@ struct JellyPlayerView: View {
         if !handingOver {
             // Only a video's own start: a switch of engine in its last tenth logged it as watched again.
             resetCompletion()
+            // The episode before, a download watched to its end: the player is done with it.
+            if heavy.finishedDownload.map({ $0.id != current.id }) == true { tidyDownload() }
             heavy.detailsFor = nil
             duration = 0
             showFill = Self.savedFill(current.item)
@@ -1323,7 +1373,7 @@ struct JellyPlayerView: View {
         prefetch = nil
         let keptInfo = handingOver ? loadedInfo : nil
         // A download has its details with it, and doesn't wait long for a server that may be out of reach.
-        let saved = onPhone ? JellyDownloads.shared.entry(id)?.info : nil
+        let saved = onPhone ? JellyDownloads.shared.entry(id, at: client.place)?.info : nil
         let askInfo = keptInfo == nil && ready == nil && saved == nil, askPlace = switchAt == nil && resumeOn
         async let infoAsked = Self.fileInfo(client, id: id, user: user, wanted: askInfo)
         async let placeAsked = JellyPlaybackWrites.savedSeconds(client, id: id, user: user, wanted: askPlace, within: onPhone ? 2.5 : nil)
@@ -1371,7 +1421,7 @@ struct JellyPlayerView: View {
         let smaller = Self.transcode(extras, quality: sent, playback: current, audio: heavy.transcodeAudio ?? wantedAudioStream(extras), client: client)
         endTranscode()
         heavy.transcode = smaller
-        options.externalSubtitles = onPhone ? JellyDownloads.shared.subtitles(id)
+        options.externalSubtitles = onPhone ? JellyDownloads.shared.subtitles(id, at: client.place)
             : Self.subtitleStreams(extras, source: current.source, item: id, client: client, all: smaller != nil).map { $0.track }
         knownSubtitles = Set(Self.subtitleStreams(extras, source: current.source, item: id, client: client).map { $0.index })
         expectedSubtitleFiles = options.externalSubtitles.count
@@ -1665,6 +1715,13 @@ struct JellyPlayerView: View {
     private func setQuality(_ quality: JellyQuality) {
         menuUsed()
         guard quality != heavy.transcode?.quality ?? .original else { return }
+        // The file is no bigger than that: it plays on (it was opened again, the same as before).
+        if heavy.transcode == nil, let info = loadedInfo, info.id == current.id, info.info != nil,
+           Self.transcode(info.info, quality: quality, playback: current, audio: nil, client: current.client) == nil {
+            heavy.quality = quality
+            show("This video is already smaller than " + quality.title)
+            return
+        }
         heavy.quality = quality
         show("Quality: " + quality.title)
         reopen(at: nil)
@@ -2126,6 +2183,8 @@ struct JellyPlayerView: View {
         savePlace()
         countdown = nil; panel = nil
         guard var next = JellySpace.playback(item, client: current.client) else { return }
+        // The server needn't go on making this one smaller while the next one's details load.
+        endTranscode()
         // A shuffled show carries on in its order; an episode picked from elsewhere leaves it.
         if current.queue.contains(where: { $0.Id == item.Id }) { next.queue = current.queue }
         heavy.transcodeAudio = nil
@@ -2264,6 +2323,12 @@ struct JellyPlayerView: View {
         writes.save(current.client, id: current.id, user: user, position: at, duration: duration)
     }
 
+    /// A download watched to its end goes once the player is done with it, when Settings says so.
+    private func tidyDownload() {
+        guard let done = heavy.finishedDownload else { return }
+        heavy.finishedDownload = nil
+        JellyDownloads.shared.tidyUp(done.id, at: done.place)
+    }
     /// At 90%: played in Jellyfin, watched in the diary, once.
     private func reachedEnd(_ seconds: Double, skippingCredits: Bool = false, ended: Bool = false) {
         guard openedID == current.id, failure == nil else { return }
@@ -2273,6 +2338,12 @@ struct JellyPlayerView: View {
         completing = true
         let client = current.client, id = current.id, user = userID, item = current.item
         let run = completionID
+        // A download is watched from now on, whether or not the server has heard (only the last of a run of
+        // episodes was marked, and only once it had).
+        if current.url.isFileURL {
+            JellyDownloads.shared.finished(id, at: client.place)
+            heavy.finishedDownload = (id, client.place)
+        }
         if diaryOn && !diaryAttempted {
             diaryAttempted = true
             let diary = store
@@ -4033,6 +4104,10 @@ private struct JellyAirPlayButton: UIViewRepresentable {
         lockTurned = moment
         return true
     }
+    /// You locked the way up yourself: a picture's shape no longer turns it.
+    @ObservationIgnored var rotationHeld = false
+    /// A download that reached its end while it plays here.
+    @ObservationIgnored var finishedDownload: (id: String, place: String)?
     @ObservationIgnored var recovering = false
     @ObservationIgnored var reopenedAfterLoss = false
     var subtitleLook = JellySubtitleLook.current
@@ -4053,6 +4128,8 @@ private struct JellyAirPlayButton: UIViewRepresentable {
     let outgoingStill = AetherStillView(frame: .zero)
     /// A held picture waits for the next episode's first frame (seen reset by its load first).
     @ObservationIgnored var stillAwaitsNext = false
+    /// As the player closes sideways: whether its picture is held (nil until it's known).
+    @ObservationIgnored var leavingHeld: Bool?
     @ObservationIgnored var stillSawReset = false
     /// Seek previews from AetherEngine: the newest point waiting to be read, the read in hand, and
     /// where the picture on screen is from.
@@ -4086,6 +4163,8 @@ private struct JellyAirPlayButton: UIViewRepresentable {
     /// What the volume bar shows, and when a finger last set it.
     var volumeLevel = 0.5
     @ObservationIgnored var volumeSetAt: ContinuousClock.Instant?
+    var volumeDragged: Bool { volumeSetAt.map { $0.duration(to: .now) < .milliseconds(300) } ?? false }
+    @ObservationIgnored var volumeSettling: Task<Void, Never>?
     /// mpv's lock-screen card and buttons, calls, headphones and the screen kept on.
     let system = JellyMPVSystem()
     /// AI motion and HDR boost, and the glow around the picture.

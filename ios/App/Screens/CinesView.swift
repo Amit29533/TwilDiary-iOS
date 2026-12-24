@@ -665,10 +665,14 @@ struct CinesView: View {
         if sound, player.muted { player.unmutesOnStart = true }
         player.play(clip.id)
         arrived = .now
-        // On screen for a moment, not just passed on the way: it won't come again.
+        // It played for a moment, not just passed on the way: it won't come again. (One that was still loading
+        // when you moved on counted too, and was never seen.)
         Task {
-            try? await Task.sleep(for: .seconds(1.2))
-            if player.current == clip.id { memory.shown(clip) }
+            for _ in 0..<150 {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard player.current == clip.id else { return }
+                if player.playing, player.watched * player.duration >= 0.8 { memory.shown(clip); return }
+            }
         }
     }
     /// Shorts start again; a trailer does when the next clip doesn't come by itself (nor with
@@ -678,7 +682,7 @@ struct CinesView: View {
     /// A trailer played to its end: on to the next clip (sideways, the next wide one).
     private func goOn() {
         guard let current, let index = feed.clips.firstIndex(where: { $0.id == current }), inFront, removing == nil, !showsHidden, !asksFresh, !scrubbing, reading == nil,
-              let next = feed.clips.dropFirst(index + 1).first(where: { !turned || !$0.short }) else { player.replay(); return }
+              let next = feed.clips.dropFirst(index + 1).first(where: { !turned || !$0.short }) else { if inFront { player.replay() }; return }
         guard turned else { withAnimation(reduceMotion ? nil : .smooth(duration: 0.45)) { self.current = next.id }; return }
         // Covered, this page doesn't hear of the change until it's back: the next clip starts from here.
         leave(current)

@@ -95,10 +95,11 @@ struct TitleDetailView: View {
                                 // On your Jellyfin: play it here (hidden otherwise).
                                 JellyPlayButton(title: title)
                                 progressPanel(title).padding(.top, -8)
-                                // A film's tags are on the first screen; a show's come under its Up next card.
-                                if let extras, !title.isSeries || shows(.episodes) { TitleTagsSection(keywords: extras.keywords, kind: title.isSeries ? .tv : .movie) }
+                                // A film's tags are on the first screen; a show's come after its episodes.
+                                if let extras, !title.isSeries { TitleTagsSection(keywords: extras.keywords, kind: .movie) }
                                 if title.isSeries, shows(.episodes) { SeasonCardsSection(title: title) }
                                 if title.isSeries, shows(.episodes) { episodeSection(title).id("episodes") }
+                                if let extras, title.isSeries, shows(.episodes) { TitleTagsSection(keywords: extras.keywords, kind: .tv) }
                                 if title.isSeries, let tmdbId = title.tmdbId, shows(.episodes) {
                                     // Every episode of the show in one chart (not just this season).
                                     SeriesRatingCard(show: tmdbId, imdbID: extras?.imdbId, titleID: title.id).id(tmdbId)
@@ -339,7 +340,7 @@ struct TitleDetailView: View {
         }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible).interactiveDismissDisabled(notesField.isDirty)
     }
     private func locationsSheet(_ title: MediaTitle) -> some View {
-        TitleFileSheet(presented: $showLocation, hasPaths: !locations.isEmpty) {
+        TitleFileSheet(presented: $showLocation) {
             if locations.isEmpty {
                 JellyfinLocationStatus(tmdb: title.tmdbId, movie: !title.isSeries)
             } else {
@@ -373,7 +374,7 @@ struct TitleDetailView: View {
                 Button { UIPasteboard.general.string = location.path; copiedLocation = location.id } label: { DiaryIcon(name: copiedLocation == location.id ? "check" : "copy", size: 16).frame(width: 44, height: 44) }
                     .buttonStyle(.plain).accessibilityLabel("Copy path for " + title.name).accessibilityValue(copiedLocation == location.id ? "Copied" : "Copy")
                     .accessibilityIdentifier("title-copy-location-" + location.id)
-            }
+            }.padding(.top, -10)
         }.padding(.horizontal, 15).padding(.top, 15).padding(.bottom, 7)
             .background(theme.field, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color(themed: "#ffffff0d")))
@@ -397,6 +398,8 @@ struct TitleDetailView: View {
         }
         return title.communityScore.flatMap { $0 > 0 ? $0 : nil } ?? fetchedCommunity
     }
+    /// The progress card (owner's design, 24 December 2026): the status and time left, the next episode's
+    /// picture with its Mark watched, the line to drag, and the two ratings at its foot.
     private func progressPanel(_ title: MediaTitle) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             let status = Menu {
@@ -418,8 +421,8 @@ struct TitleDetailView: View {
                     else { Circle().fill(store.seasonStatus(title, season: season) == "completed" ? Color.mint : Color.secondary).frame(width: 8, height: 8) }
                     Text(store.seasonStatus(title, season: season).capitalized).font(.app(size: 15, weight: .bold))
                     DiaryIcon(name: "chevron-down", size: 15)
-                }.foregroundStyle(HomeStyle.chipText).padding(.horizontal, 18).frame(minWidth: 156, minHeight: 44)
-                    .background(HomeStyle.chip, in: Capsule())
+                }.foregroundStyle(HomeStyle.chipText).padding(.horizontal, 15).frame(minHeight: 38)
+                    .background(HomeStyle.chip, in: Capsule()).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(store.writesBlocked).accessibilityIdentifier("title-watch-status")
             let remaining = Text(title.isSeries ? seriesTimeLeft(title) : movieViewings.isEmpty ? title.runtimeMinutes.map { "\(DiaryDate.duration($0)) left" } ?? "Movie" : "Movie")
                 .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.trailing)
@@ -433,76 +436,79 @@ struct TitleDetailView: View {
                     status
                     remaining
                 }
-            }.padding(.bottom, 22)
-            // A cached card paints on the first frame instead of a 290 pt placeholder swap.
+            }.padding(.horizontal, 4).padding(.bottom, 10)
+            // A cached card paints on the first frame instead of a placeholder swap.
             if let card = card ?? store.cachedCard(title, season: title.isSeries ? season : nil) {
                 // Measured, so the placeholder another season shows while it loads keeps this room (it
                 // was a set 290 pt: the episodes below jumped up or down, then back).
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        // Before the first episode: "Not started · 10 episodes" ("Episode 0 of 10" read oddly).
-                        let notStarted = title.isSeries && displayedWatched == 0
-                        // Quiet numbers (an unwatched title shouted "0" and a big blue "0%"); they roll when they change.
-                        Text(!title.isSeries ? "\(movieViewings.count)" : notStarted ? "Not started" : "\(displayedWatched)").font(.app(size: 18, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            .contentTransition(.numericText()).animation(.smooth, value: displayedWatched)
-                        Text(!title.isSeries ? (movieViewings.count == 1 ? "view logged" : "views logged")
-                             : notStarted ? "· \(card.progress.total) " + (card.progress.total == 1 ? "episode" : "episodes") : "of \(card.progress.total) watched").font(.app(size: 15, weight: .medium)).foregroundStyle(HomeStyle.secondary)
-                        Spacer(minLength: 0)
-                        Text("\(displayedPercent)%").font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).monospacedDigit()
-                            .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth, value: displayedPercent)
-                    }.frame(minHeight: 29).padding(.bottom, 14)
-                        // A film's views: tap to see each one's date and change it.
-                        .contentShape(Rectangle())
-                        .onTapGesture { if !title.isSeries, !movieViewings.isEmpty, store.canChangeWatchDates { showingViewDates = true } }
-                        .accessibilityAddTraits(!title.isSeries && !movieViewings.isEmpty && store.canChangeWatchDates ? .isButton : [])
-                    if title.isSeries {
-                        episodeSlider(title, card: card)
-                    } else {
-                        ProgressView(value: Double(percent), total: 100)
-                            .accessibilityIdentifier("movie-progress")
-                            .frame(height: 44)
-                            .overlay {
-                                EpisodeRangeInput(value: Double(percent) / 100, maximum: 1, enabled: !store.busy && store.canMutate, label: "Movie watched", valueText: percent > 0 ? "Watched" : "Not watched", identifier: "movie-watch-input", scope: title.id + ":movie", onChange: { _ in }, onCommit: { value in
-                                    Task {
-                                        if value < 1, let previous = card.previous { await store.removeLatest(title, expected: previous) }
-                                        else if value >= 1, card.progress.watched == 0 { await store.recordViewing(title, watchedAt: watchInstant) }
-                                        await loadCard(title)
-                                    }
-                                }, onCancel: {})
-                            }
-                    }
                     let wait = SeasonWait(airDays: episodes.map(\.airedOn), watched: card.progress.watched, today: EpisodeToday.day(store.now))
                     let stacked = watchTextSize.isAccessibilitySize || watchTextSize >= .xxLarge || TextScale.current > 1.1
-                    let actions = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
-                    actions {
-                        RatingCircles(mine: title.score, community: communityAverage(title), onRate: { openRating(title) }, onCommunity: { showInformation = true })
-                        Button { Task {
-                            var recorded = false
-                            if title.isSeries, let next = card.next, let episode = episodes.first(where: { $0.id == next.id }) { recorded = await store.recordViewing(title, episode: episode, watchedAt: watchInstant) }
-                            else if !title.isSeries { recorded = await store.recordViewing(title, rewatch: !movieViewings.isEmpty, watchedAt: watchInstant) }
-                            if recorded { markSparks += 1 }
-                            await loadCard(title)
-                        } } label: {
-                            Label(title.isSeries ? card.next.map { "Mark E\($0.number) watched" } ?? wait.button : movieViewings.isEmpty ? "Log a watch" : "Rewatch", systemImage: !title.isSeries && !movieViewings.isEmpty ? "arrow.counterclockwise" : title.isSeries && card.next == nil ? wait.symbol : "plus")
-                                .font(.app(size: 15, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                                .padding(.vertical, 10).frame(maxWidth: .infinity).frame(minHeight: 48)
-                                // The label changes in place when a watch is logged, not with a jump.
-                                .contentTransition(.interpolate)
-                                .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: title.isSeries ? card.next?.number ?? -1 : movieViewings.count)
-                        }.modifier(StudioWatchButtonStyle()).disabled(store.writesBlocked || (title.isSeries && card.next == nil)).starBurst(trigger: markSparks)
-                            .haptic(.success, trigger: markSparks).accessibilityIdentifier("mark-title-watch")
-                    }.padding(.top, 4)
+                    let upNext = card.next.flatMap { next in episodes.first { $0.id == next.id } }
+                    if let upNext {
+                        EpisodeUpNext(episode: piece(upNext, title: title, watched: watched, dates: [:], nextID: upNext.id)) { toggleEpisode(title, episode: upNext) }.padding(.bottom, 12)
+                    }
+                    Button { Task {
+                        var recorded = false
+                        if title.isSeries, let next = card.next, let episode = episodes.first(where: { $0.id == next.id }) { recorded = await store.recordViewing(title, episode: episode, watchedAt: watchInstant) }
+                        else if !title.isSeries { recorded = await store.recordViewing(title, rewatch: !movieViewings.isEmpty, watchedAt: watchInstant) }
+                        if recorded { markSparks += 1 }
+                        await loadCard(title)
+                    } } label: {
+                        Label(title.isSeries ? card.next.map { "Mark E\($0.number) watched" } ?? wait.button : movieViewings.isEmpty ? "Log a watch" : "Rewatch", systemImage: !title.isSeries && !movieViewings.isEmpty ? "arrow.counterclockwise" : title.isSeries && card.next == nil ? wait.symbol : "plus")
+                            .fixedSize(horizontal: false, vertical: true)
+                            // The label changes in place when a watch is logged, not with a jump.
+                            .contentTransition(.interpolate)
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: title.isSeries ? card.next?.number ?? -1 : movieViewings.count)
+                    }.buttonStyle(WatchCapsuleStyle(look: title.isSeries && card.next == nil ? (wait.notOut || card.progress.watched == 0 ? .tinted : .done) : JellyPlayButton.shows(title) ? .tinted : .filled))
+                        .disabled(store.writesBlocked || (title.isSeries && card.next == nil)).starBurst(trigger: markSparks)
+                        .haptic(.success, trigger: markSparks).accessibilityIdentifier("mark-title-watch")
                     if let watchDate, DiaryDate.day(watchDate) != DiaryDate.day(store.now) {
                         Button { choosingWatchDate = true } label: {
                             HStack(spacing: 6) { DiaryIcon(name: "calendar-days", size: 14).foregroundStyle(theme.accent); Text("Logging as " + watchDate.formatted(.dateTime.day().month(.abbreviated).year())) }
-                                .font(.app(size: 13)).foregroundStyle(Color(themed: "#c5c0cf")).frame(maxWidth: .infinity, minHeight: 36)
+                                .font(.app(size: 13)).foregroundStyle(Color(themed: "#c5c0cf")).frame(maxWidth: .infinity, minHeight: 44)
                         }.buttonStyle(.plain).accessibilityIdentifier("watch-date")
                     }
-                    if showRating { ratingPanel(title).padding(.top, 10).padding(.bottom, 8).id("rating-editor") }
-                    if let next = card.next, let episode = episodes.first(where: { $0.id == next.id }) { nextPreview(title, episode: episode).padding(.top, 12) }
-                    else if title.isSeries, let line = seasonCanEdit(title) ? wait.line() : "Load the season to see what’s next." {
-                        Text(line).font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 12).accessibilityIdentifier("season-wait")
+                    if title.isSeries, upNext == nil, let line = seasonCanEdit(title) ? wait.line() : "Load the season to see what’s next." {
+                        Text(line).font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4).padding(.top, 12).accessibilityIdentifier("season-wait")
                     }
+                    Group {
+                        if title.isSeries {
+                            episodeSlider(title, card: card)
+                        } else {
+                            ProgressView(value: Double(percent), total: 100).scaleEffect(x: 1, y: 2)
+                                .accessibilityIdentifier("movie-progress")
+                                .frame(height: 44)
+                                .overlay {
+                                    EpisodeRangeInput(value: Double(percent) / 100, maximum: 1, enabled: !store.busy && store.canMutate, label: "Movie watched", valueText: percent > 0 ? "Watched" : "Not watched", identifier: "movie-watch-input", scope: title.id + ":movie", onChange: { _ in }, onCommit: { value in
+                                        Task {
+                                            if value < 1, let previous = card.previous { await store.removeLatest(title, expected: previous) }
+                                            else if value >= 1, card.progress.watched == 0 { await store.recordViewing(title, watchedAt: watchInstant) }
+                                            await loadCard(title)
+                                        }
+                                    }, onCancel: {})
+                                }
+                        }
+                    }.padding(.horizontal, 4)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        // Before the first episode: "Not started · 10 episodes" ("Episode 0 of 10" read oddly).
+                        let notStarted = title.isSeries && displayedWatched == 0
+                        // Quiet numbers (an unwatched title shouted "0" and a big blue "0%"); they roll when they change.
+                        Text(!title.isSeries ? "\(movieViewings.count)" : notStarted ? "Not started" : "\(displayedWatched)").fontWeight(.semibold).foregroundStyle(HomeStyle.primary)
+                            .contentTransition(.numericText()).animation(.smooth, value: displayedWatched)
+                        Text(!title.isSeries ? (movieViewings.count == 1 ? "view logged" : "views logged")
+                             : notStarted ? "· \(card.progress.total) " + (card.progress.total == 1 ? "episode" : "episodes") : "of \(card.progress.total) watched").foregroundStyle(HomeStyle.secondary)
+                        Spacer(minLength: 0)
+                        Text("\(displayedPercent)%").foregroundStyle(HomeStyle.secondary)
+                            .contentTransition(.numericText()).animation(reduceMotion ? nil : .smooth, value: displayedPercent)
+                    }.font(.app(size: 14)).monospacedDigit().padding(.horizontal, 4).frame(minHeight: 22).padding(.top, -8)
+                        // A film's views: tap to see each one's date and change it.
+                        .contentShape(Rectangle().inset(by: -8))
+                        .onTapGesture { if opensViews(title) { showingViewDates = true } }
+                        .accessibilityAddTraits(opensViews(title) ? .isButton : [])
+                    RatingPair(mine: title.score, community: communityAverage(title), from: RatingPair.note(source: communitySource(title), scores: criticScores), stacked: stacked, onRate: { openRating(title) }, onCommunity: { showInformation = true })
+                        .padding(.top, 12)
+                    if showRating { ratingPanel(title).padding(.horizontal, 4).padding(.top, 8).padding(.bottom, 6).id("rating-editor") }
                 }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in if height > 0 { cardHeight = height } }
             } else if let cardError {
                 VStack(alignment: .leading, spacing: 12) {
@@ -513,11 +519,9 @@ struct TitleDetailView: View {
                     }
                     RetryNotice(message: cardError) { Task { await loadCard(title) } }
                 }.padding(.vertical, 12)
-            } else { DiaryLoadingPlaceholder(height: cardHeight ?? (title.isSeries ? 290 : 160), label: "Loading watch progress") }
-        }.padding(19)
-            // Design: a 28 pt card in rgba(18 16 26 / .58) with a white 8 % hairline.
-            .modifier(TitleProgressSurface())
-            .overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
+            } else { DiaryLoadingPlaceholder(height: cardHeight ?? (title.isSeries ? 378 : 180), label: "Loading watch progress") }
+        }.padding(.horizontal, 14).padding(.top, 11).padding(.bottom, 10)
+            .modifier(TitleCardSurface())
             .onAppear { if card == nil, let cached = store.cachedCard(title, season: title.isSeries ? season : nil) { card = cached } }
     }
     private func episodeSlider(_ title: MediaTitle, card: WatchCard) -> some View {
@@ -537,99 +541,86 @@ struct TitleDetailView: View {
             }
         }.frame(height: 44)
     }
-    private func nextPreview(_ title: MediaTitle, episode: Episode) -> some View {
-        Button { toggleEpisode(title, episode: episode) } label: {
-            HStack(spacing: 12) {
-                // Design: 100 × 66 still (radius 12), "UP NEXT" 12 pt bold, the name 15 pt semibold, runtime top right.
-                episodeArtwork(episode).frame(width: 100, height: 66).clipShape(RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 3) { Text("UP NEXT").font(.app(size: 12, weight: .bold)).foregroundStyle(theme.accent); Text("\(episode.number) · \(episodeName(episode))").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(3).multilineTextAlignment(.leading) }
-                Spacer(minLength: 0)
-            }.overlay(alignment: .topTrailing) { if let runtime = episodeDetails.runtime(episode) { Text("\(runtime) min").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary) } }
-                .padding(.vertical, 16).padding(.horizontal, 10).frame(minHeight: 98).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 18))
-        }.buttonStyle(.plain).accessibilityLabel("Episode \(episode.number) details")
-    }
-    /// Episodes: heading with the count and season, All / To watch beside a list–grid switch,
-    /// three episodes around what's next (a sideways row of cards in grid), then the full page.
+    /// A film's views have dates to look at and change.
+    private func opensViews(_ title: MediaTitle) -> Bool { !title.isSeries && !movieViewings.isEmpty && store.canChangeWatchDates }
+    /// Episodes: the season's name is the heading and picks the season, the count and a list or cards button
+    /// beside it, then All / Watched / To watch, three episodes around what's next (a sideways row in cards)
+    /// and the way to all of them. The rows are the Episodes page's own.
     private func episodeSection(_ title: MediaTitle) -> some View {
         let seen = watched
         let dates = EpisodeWatchDates.latest(store, titleID: id)
         let nextID = card?.next?.id ?? episodes.first(where: { !seen.contains($0.id) && hasAired($0) })?.id
         let shown = inlineEpisodes(nextID: nextID, watched: seen)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Text("Episodes").shelfHeading()
-                if !episodes.isEmpty {
-                    CountPill(count: episodes.count)
-                }
-                Spacer(minLength: 0)
-            }
-            HStack {
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
                 seasonMenu
                 Spacer(minLength: 0)
-                StudioLayoutSwitch(grid: Binding(get: { episodesGrid }, set: { grid in
-                    guard grid != episodesGrid else { return }
-                    if grid { episodeGridPosition = shown.first?.id }
-                    else { episodeListStart = episodeGridPosition }
-                    episodesGrid = grid
-                }), identifier: "episodes-layout", shelfIcon: true)
+                if !episodes.isEmpty { Text(episodes.count.counted("episode", "episodes")).font(.app(size: 14)).monospacedDigit().foregroundStyle(HomeStyle.secondary).lineLimit(1).fixedSize() }
+                EpisodesLayoutButton(cards: episodesGrid, identifier: "episodes-layout") {
+                    if episodesGrid { episodeListStart = episodeGridPosition } else { episodeGridPosition = shown.first?.id }
+                    episodesGrid.toggle()
+                }
             }
-            VStack(spacing: 8) {
-                let toWatch = episodes.filter { !seen.contains($0.id) }.count
-                NativeSegmentedControl(segments: [
-                    NativeSegment(value: EpisodeFilter.all, title: "All \(episodes.count)", id: "episodes-filter-all"),
-                    NativeSegment(value: EpisodeFilter.watched, title: "Watched \(episodes.count - toWatch)", id: "episodes-filter-watched", dimmed: toWatch == episodes.count),
-                    NativeSegment(value: EpisodeFilter.toWatch, title: "To watch \(toWatch)", id: "episodes-filter-towatch", dimmed: toWatch == 0)
-                ], selection: Binding(get: { episodeFilter }, set: { filter in
-                    guard filter != episodeFilter else { return }
-                    resetEpisodeAnchor()
-                    episodeFilter = filter
-                }))
-            }
-            if !seasonCanEdit(title), !preparingSeason, seasonLoadError == nil { Button("Load season episodes") { Task { await store.loadSeason(title, number: season); await loadCard(title) } }.buttonStyle(.glass).disabled(store.writesBlocked) }
-            if let seasonLoadError { RetryNotice(message: seasonLoadError) { Task { await prepareSeason(title, force: true) } } }
-            if seasonLoadError == nil, let episodeError = episodeDetails.error(for: season) { RetryNotice(message: episodeError) { Task { await revealSeason(title) } } }
+            let toWatch = episodes.filter { !seen.contains($0.id) }.count
+            SlimSwitch(segments: [
+                NativeSegment(value: EpisodeFilter.all, title: "All \(episodes.count)", id: "episodes-filter-all"),
+                NativeSegment(value: EpisodeFilter.watched, title: "Watched \(episodes.count - toWatch)", id: "episodes-filter-watched", dimmed: toWatch == episodes.count),
+                NativeSegment(value: EpisodeFilter.toWatch, title: "To watch \(toWatch)", id: "episodes-filter-towatch", dimmed: toWatch == 0)
+            ], selection: Binding(get: { episodeFilter }, set: { filter in
+                guard filter != episodeFilter else { return }
+                resetEpisodeAnchor()
+                episodeFilter = filter
+            })).padding(.bottom, episodesGrid ? 12 : 4)
+            Group {
+                if !seasonCanEdit(title), !preparingSeason, seasonLoadError == nil { Button("Load season episodes") { Task { await store.loadSeason(title, number: season); await loadCard(title) } }.buttonStyle(.glass).disabled(store.writesBlocked) }
+                if let seasonLoadError { RetryNotice(message: seasonLoadError) { Task { await prepareSeason(title, force: true) } } }
+                if seasonLoadError == nil, let episodeError = episodeDetails.error(for: season) { RetryNotice(message: episodeError) { Task { await revealSeason(title) } } }
+            }.padding(.vertical, 8)
             if episodesGrid {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(shown) { episode in
-                            EpisodeGridCard(number: episode.number, name: episodeName(episode), artwork: episodeArtworkPath(episode, title: title), hidden: isHidden(episode),
-                                            state: rowState(episode, watched: seen, dates: dates, nextID: nextID), airedOn: episode.airedOn, runtime: episodeDetails.runtime(episode),
-                                            score: episodeScore(episode), onOpen: { toggleEpisode(title, episode: episode) }, onToggle: { toggleWatched(title, episode: episode) })
-                                .frame(width: 260)
+                            EpisodeTile(episode: piece(episode, title: title, watched: seen, dates: dates, nextID: nextID), canToggle: canToggle(episode, watched: seen),
+                                        onOpen: { toggleEpisode(title, episode: episode) }, onToggle: { toggleWatched(title, episode: episode) })
+                                .frame(width: 232)
                         }
                     }.scrollTargetLayout()
                 }.scrollIndicators(.hidden).scrollClipDisabled()
                     .scrollPosition(id: $episodeGridPosition, anchor: .leading)
                     // A new filter has its own leading episode, not the old pixel offset.
                     .id(episodeFilter)
-                    .transition(.identity)
+                    .transition(.identity).padding(.bottom, 14)
             } else {
-                VStack(spacing: 9) {
+                VStack(spacing: 0) {
                     ForEach(shown) { episode in
-                        EpisodeCardRow(number: episode.number, name: episodeName(episode), artwork: episodeArtworkPath(episode, title: title), hidden: isHidden(episode),
-                                       state: rowState(episode, watched: seen, dates: dates, nextID: nextID), runtime: episodeDetails.runtime(episode), score: episodeScore(episode),
-                                       canToggle: !store.writesBlocked && (seen.contains(episode.id) || hasAired(episode)),
-                                       onOpen: { toggleEpisode(title, episode: episode) }, onToggle: { toggleWatched(title, episode: episode) })
+                        EpisodeLine(episode: piece(episode, title: title, watched: seen, dates: dates, nextID: nextID), ruled: episode.id != shown.first?.id, tells: false, canToggle: canToggle(episode, watched: seen),
+                                    onOpen: { toggleEpisode(title, episode: episode) }, onToggle: { toggleWatched(title, episode: episode) })
                     }
                 }.transition(.identity)
             }
-            if episodes.isEmpty {
-                if preparingSeason { DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 3)) }
-                else if seasonLoadError == nil { EpisodeListNote("No episodes yet") }
-            }
-            else if episodeFilter == .watched && shown.isEmpty { EpisodeListNote("None watched yet") }
-            else if episodeFilter == .toWatch && shown.isEmpty { EpisodeListNote("All watched") }
+            Group {
+                if episodes.isEmpty {
+                    if preparingSeason { DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 3)) }
+                    else if seasonLoadError == nil { EpisodeListNote("No episodes yet") }
+                }
+                else if episodeFilter == .watched && shown.isEmpty { EpisodeListNote("None watched yet") }
+                else if episodeFilter == .toWatch && shown.isEmpty { EpisodeListNote("All watched") }
+            }.padding(.vertical, 8)
             if !episodes.isEmpty {
                 NavigationLink(value: ShowPageRoute.episodes(titleID: id, season: season)) {
-                    HStack(spacing: 6) { Text(episodeFilter == .all ? "Show all \(episodes.count) episodes" : "View full season (\(episodes.count) episodes)"); DiaryIcon(name: "chevron-right", size: 14) }
-                        .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                        .frame(maxWidth: .infinity).frame(height: 48)
-                        .pillSurface(border: HomeStyle.shortcutBorder)
+                    EpisodesAllLine(count: episodes.count)
                 }.buttonStyle(.springPress).accessibilityIdentifier("title-all-episodes")
             }
         }
         .onChange(of: season) { resetEpisodeAnchor() }
         .onChange(of: nextID) { resetEpisodeAnchor() }
+    }
+    private func canToggle(_ episode: Episode, watched seen: Set<String>) -> Bool { !store.writesBlocked && (seen.contains(episode.id) || hasAired(episode)) }
+    /// One episode as the shared rows and pictures show it.
+    private func piece(_ episode: Episode, title: MediaTitle, watched seen: Set<String>, dates: [String: Date], nextID: String?) -> EpisodeShown {
+        let concealed = isHidden(episode)
+        return EpisodeShown(number: episode.number, name: concealed ? "" : episodeName(episode), artwork: episodeArtworkPath(episode, title: title), hidden: concealed,
+                            state: rowState(episode, watched: seen, dates: dates, nextID: nextID), airedOn: episode.airedOn, runtime: episodeDetails.runtime(episode), score: episodeScore(episode), summary: "")
     }
     private func resetEpisodeAnchor() {
         episodeListStart = nil
@@ -667,22 +658,12 @@ struct TitleDetailView: View {
                 ForEach(seasonNumbers, id: \.self) { number in Text(number == 0 ? "Specials" : "Season \(number)").tag(number) }
             }
         } label: {
-            // A pill like the filters; the chevron only shows when there is another season to pick.
-            HStack(spacing: 8) {
-                Text(season == 0 ? "Specials" : "Season \(season)").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                if seasonNumbers.count > 1 { DiaryIcon(name: "chevron-down", size: 13).foregroundStyle(HomeStyle.secondary) }
-            }.padding(.horizontal, 18).frame(height: 44)
-                .pillSurface(border: HomeStyle.dateChipBorder)
-                .frame(minHeight: 44).contentShape(Capsule())
+            SeasonHeadingLabel(season: season, choices: seasonNumbers.count)
         }.disabled(seasonNumbers.count < 2).accessibilityLabel("Season").accessibilityValue(season == 0 ? "Specials" : "Season \(season)").accessibilityIdentifier("title-season")
-    }
-    @ViewBuilder private func episodeArtwork(_ episode: Episode) -> some View {
-        if isHidden(episode) { Color(themed: "#211d2d").overlay { DiaryIcon(name: "eye-off", size: 23).foregroundStyle(.secondary) } }
-        else { Artwork(path: episodeDetails.episodes[episode.id]?.artwork ?? episode.still ?? store.title(id)?.backdrop, title: String(episode.number), plainPlaceholder: true) }
     }
     private func isHidden(_ episode: Episode) -> Bool { hideSpoilers && !watched.contains(episode.id) && !revealedEpisodeIDs.contains(episode.id) }
     private func episodeName(_ episode: Episode) -> String {
-        if isHidden(episode) { return "A story for later" }
+        if isHidden(episode) { return "Episode \(episode.number)" }
         let name = episodeDetails.episodes[episode.id]?.name ?? episode.name
         return name.isEmpty ? "Episode \(episode.number)" : name
     }
@@ -711,16 +692,19 @@ struct TitleDetailView: View {
                          },
                          onToggleWatched: { toggleWatched(title, episode: $0) },
                          onNeighbour: { showNeighbour(of: episode, forward: $0, title: title) },
+                         onReveal: { item in
+                             revealedEpisodeIDs.insert(item.id)
+                             if episodeDetails.episodes[item.id] == nil { Task { await revealSeason(title) } }
+                         },
                          onNote: { selectedEpisode = nil; showNotes = true },
                          onClose: { selectedEpisode = nil })
             .presentationDetents([.large]).presentationDragIndicator(.visible)
     }
-    /// The next or previous episode of this season in the open sheet. Swiping to it is a deliberate
-    /// choice, so a spoiler-hidden one is revealed, as tapping it would.
+    /// The next or previous episode of this season in the open sheet. A spoiler-hidden one stays hidden there
+    /// until its own Reveal is tapped (or it's marked watched).
     private func showNeighbour(of episode: Episode, forward: Bool, title: MediaTitle) {
         guard let index = episodes.firstIndex(where: { $0.id == episode.id }), episodes.indices.contains(index + (forward ? 1 : -1)) else { return }
         let next = episodes[index + (forward ? 1 : -1)]
-        revealedEpisodeIDs.insert(next.id)
         if episodeDetails.episodes[next.id] == nil { Task { await revealSeason(title) } }
         episodeForward = forward
         // The sheet has already slid to it; animating this too re-animated the whole page behind.
@@ -900,13 +884,18 @@ struct NotesEditor: View {
 }
 
 
-/// The title page's progress card: Liquid Glass in Native, the original translucent dark elsewhere.
-private struct TitleProgressSurface: ViewModifier {
+/// The title page's progress card, and a preview's card with Add to Planned: a 28 pt card with a thin light edge, a
+/// little wider than the text above and below it.
+struct TitleCardSurface: ViewModifier {
     func body(content: Content) -> some View {
-        if ThemeStore.current.native {
-            content.nativeCard(radius: 28)
-        } else {
-            content.background(Color(red: 18 / 255, green: 16 / 255, blue: 26 / 255).opacity(0.58), in: RoundedRectangle(cornerRadius: 28))
+        Group {
+            if ThemeStore.current.native {
+                content.nativeCard(radius: 28)
+            } else {
+                content.background(Color(red: 18 / 255, green: 16 / 255, blue: 26 / 255).opacity(0.58), in: RoundedRectangle(cornerRadius: 28))
+            }
         }
+        .overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
+        .padding(.horizontal, -4)
     }
 }

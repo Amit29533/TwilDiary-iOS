@@ -74,3 +74,14 @@ private func workspace(extra: [[String: Any]] = []) throws -> Workspace {
     let overview = StatsOverview(workspace: diary, now: now, timeZone: utc)
     #expect(overview.coverage.unknown == 1 && overview.coverage.dated == 6)
 }
+
+/// Today's chart is its 24 hours; your average rating is over movies and shows together.
+@Test func todayIsSplitIntoItsHoursAndRatingsHaveOneAverage() throws {
+    let utc = try #require(TimeZone(identifier: "UTC")), now = try #require(DiaryDate.watched("2026-11-04T22:00:00.000Z")), diary = try workspace()
+    let trend = StatsOverview(workspace: diary, period: .today, now: now, timeZone: utc).trend
+    let titles = Dictionary(uniqueKeysWithValues: diary.titles.map { ($0.id, $0) })
+    let hours = StatsOverview.hours(try #require(trend.buckets.first), titles: titles, timeZone: utc) { "\($0)" }
+    #expect(hours.count == 24); #expect(hours[16].minutes == 48); #expect(hours[17].minutes == 24); #expect(hours[16].events.map(\.id).sorted() == ["s1", "s2"])
+    #expect(hours.map(\.minutes).reduce(0, +) == trend.minutes); #expect(hours[16].label == "16")
+    #expect(StatsInsights(workspace: diary, now: now, timeZone: utc).average == 9)
+}

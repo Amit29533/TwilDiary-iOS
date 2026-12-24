@@ -34,9 +34,11 @@ enum SimklStorage {
         SecItemAdd(add as CFDictionary, nil)
     }
     static func file(_ name: String) -> URL { folder.appending(path: name) }
-    static func save<Value: Encodable>(_ value: Value, _ name: String) {
+    /// Whether it's safely on the iPhone.
+    @discardableResult static func save<Value: Encodable>(_ value: Value, _ name: String) -> Bool {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(value) { try? data.write(to: file(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        return (try? data.write(to: file(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
     }
     static func load<Value: Decodable>(_ type: Value.Type, _ name: String) -> Value? {
         guard let data = try? Data(contentsOf: file(name)) else { return nil }

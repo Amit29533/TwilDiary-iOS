@@ -16,7 +16,7 @@ struct ShowSectionHeading<Value: Hashable>: View {
             if let count { CountPill(count: count) }
             Spacer(minLength: 0)
             if let value {
-                NavigationLink(value: value) { RoundChevron() }.buttonStyle(.plain)
+                NavigationLink(value: value) { RoundChevron() }.buttonStyle(SectionMoreStyle())
                     .accessibilityLabel("See all " + title).accessibilityIdentifier(identifier)
             }
         }.frame(minHeight: Gap.headingRow)
@@ -149,7 +149,7 @@ struct SeeAllLink<Value: Hashable>: View {
     let identifier: String
     var body: some View {
         NavigationLink(value: value) { RoundChevron() }
-            .buttonStyle(.springPress).accessibilityLabel("See all " + destination).accessibilityIdentifier(identifier)
+            .buttonStyle(SectionMoreStyle()).accessibilityLabel("See all " + destination).accessibilityIdentifier(identifier)
     }
 }
 
@@ -377,59 +377,66 @@ struct RatingBoxes: View {
     }
 }
 
-/// Your rating (a filled circle) and the community average (a ring), coloured low red,
-/// mid orange, high green.
-struct RatingCircles: View {
-    let mine: Double?
-    let community: Double?
-    let onRate: () -> Void
-    var onCommunity: (() -> Void)? = nil
-    /// False on a preview page: the title isn't in your diary, so there is no rating of yours.
-    var showsMine = true
-    static func color(_ score: Double) -> Color {
+/// A score's colour: low red, mid orange, high green.
+enum RatingCircles {
+    @MainActor static func color(_ score: Double) -> Color {
         switch RatingTone(score: score) { case .low: Color(themed: "#ef5350"); case .mid: Color(themed: "#ffa726"); case .high: Color(themed: "#43c66b") }
     }
-    /// "You" and "Community" under the circles, so it's clear whose score each is.
-    private func captioned<Content: View>(_ caption: String, @ViewBuilder _ content: () -> Content) -> some View {
-        VStack(spacing: 4) {
-            content()
-            Text(caption).font(.app(size: 12, weight: .medium)).foregroundStyle(HomeStyle.soft).lineLimit(1).fixedSize().accessibilityHidden(true)
+}
+
+/// Your rating and everyone's side by side at the foot of the title page's progress card (owner's design,
+/// 24 December 2026). Yours opens the slider, everyone's opens Community.
+struct RatingPair: View {
+    let mine: Double?
+    let community: Double?
+    /// Whose score that is: "49K votes", or "On TMDB".
+    let from: String
+    /// One over the other where the text is large.
+    var stacked = false
+    /// False on a preview page: the title isn't in your diary, so there is no rating of yours.
+    var showsMine = true
+    var onRate: () -> Void = {}
+    let onCommunity: () -> Void
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        VStack(spacing: 0) {
+            Rectangle().fill(Color.primary.opacity(0.1)).frame(height: 0.7)
+            layout {
+                if showsMine {
+                    half("You", mine == nil ? "Tap to rate" : "Tap to change", score: mine, action: onRate)
+                        .accessibilityLabel("Your rating").accessibilityValue(mine.map { $0.formatted() } ?? "Not rated").accessibilityHint("Tap to rate").accessibilityIdentifier("title-personal-rating")
+                    if !stacked { Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 0.7, height: 42).padding(.trailing, 14) }
+                }
+                half("Community", from, score: community, action: onCommunity)
+                    .accessibilityLabel("Average rating").accessibilityValue(community.map { $0.formatted(.number.precision(.fractionLength(1))) + " out of 10" } ?? "Not known yet").accessibilityIdentifier("title-community-rating")
+            }.padding(.top, 6)
         }
     }
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if showsMine {
-            captioned("You") {
-            Button(action: onRate) {
-                ZStack {
-                    Circle().fill(mine.map { Self.color($0).opacity(0.22) } ?? Color.primary.opacity(0.07))
-                    Circle().strokeBorder(mine.map { Self.color($0).opacity(0.55) } ?? Color.primary.opacity(0.18), lineWidth: 1.5)
-                    if let mine { Text(mine.formatted(.number.precision(.fractionLength(0...1)))).font(.app(size: 17, weight: .bold)).foregroundStyle(Self.color(mine)) }
-                    else { Image(systemName: "star").font(.app(size: 17, weight: .semibold)).foregroundStyle(.secondary) }
-                }.frame(width: 50, height: 50)
-            }.buttonStyle(.springPress).accessibilityLabel("Your rating").accessibilityValue(mine.map { $0.formatted() } ?? "Not rated")
-                .accessibilityHint("Tap to rate").accessibilityIdentifier("title-personal-rating")
-            }
-            }
-            // The community average is always shown beside your rating ("–" until a score is known),
-            // so the row never changes shape.
-            captioned("Community") {
-            Button { onCommunity?() } label: {
-                ZStack {
-                    Circle().stroke(HomeStyle.outline(0.1), lineWidth: 4)
-                    if let community {
-                        Circle().trim(from: 0, to: min(1, max(0, community / 10))).stroke(Self.color(community), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                        Text(community.formatted(.number.precision(.fractionLength(0...1)))).font(.app(size: 15, weight: .bold)).foregroundStyle(Self.color(community))
-                    } else {
-                        Text("–").font(.app(size: 15, weight: .bold)).foregroundStyle(HomeStyle.secondary)
-                    }
-                }.frame(width: 46, height: 46).padding(2)
-            }.buttonStyle(.springPress).disabled(onCommunity == nil)
-                .accessibilityLabel("Average rating").accessibilityValue(community.map { $0.formatted(.number.precision(.fractionLength(1))) + " out of 10" } ?? "Not known yet")
-                .accessibilityIdentifier("title-community-rating")
-            }
+    /// Whose score the Community ring shows: how many voted on Trakt, or which site it's from.
+    static func note(source: String?, scores: [MDBListSyncEngine.SourceScore]) -> String {
+        guard let source else { return "No score yet" }
+        if source == "trakt", let votes = scores.first(where: { RatingsStrip<EmptyView>.canonical($0.source) == "trakt" })?.votes, votes > 0 {
+            return votes < 10_000 ? votes.counted("vote", "votes") : votes.formatted(.number.notation(.compactName)) + " votes"
         }
+        return source == "trakt" ? "On Trakt" : "On TMDB"
+    }
+    private func half(_ name: String, _ note: String, score: Double?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 11) {
+                ZStack {
+                    Circle().stroke(Color.primary.opacity(0.13), lineWidth: 3.5)
+                    if let score {
+                        Circle().trim(from: 0, to: min(1, max(0, score / 10))).stroke(RatingCircles.color(score), style: StrokeStyle(lineWidth: 3.5, lineCap: .round)).rotationEffect(.degrees(-90))
+                        Text(score.formatted(.number.precision(.fractionLength(0...1)))).font(.app(size: 14, weight: .bold)).foregroundStyle(RatingCircles.color(score)).monospacedDigit()
+                    } else { Image(systemName: name == "You" ? "star" : "minus").font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.secondary) }
+                }.frame(width: 38.5, height: 38.5).padding(1.75)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                    Text(note).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
+                }.lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }.padding(.leading, 4).frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
+        }.buttonStyle(.springPress)
     }
 }
 

@@ -19,7 +19,7 @@ struct HomeRecommendedShelf: View {
                 VStack(alignment: .leading, spacing: Gap.heading) {
                     HomeSectionHeader(title: "Recommended", icon: "cinemind", subtitle: "Because you watched " + seed.name) {
                         // All of the recommendations for that title (its More like this page), not Explore.
-                        NavigationLink(value: ShowPageRoute.related(CatalogRoute(kind: seed.isSeries ? .tv : .movie, id: seed.tmdbId ?? 0), title: seed.name)) { HomeRoundIcon() }.buttonStyle(.plain)
+                        NavigationLink(value: ShowPageRoute.related(CatalogRoute(kind: seed.isSeries ? .tv : .movie, id: seed.tmdbId ?? 0), title: seed.name)) { HomeRoundIcon() }.buttonStyle(SectionMoreStyle())
                             .accessibilityLabel("More recommendations").accessibilityIdentifier("home-recommended-more")
                     }
                     ScrollView(.horizontal) {

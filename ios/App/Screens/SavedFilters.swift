@@ -132,7 +132,7 @@ struct HomeSavedShelves: View {
                     Button("Remove from Home", systemImage: "trash", role: .destructive) { withAnimation(.snappy) { saved.remove(filter.id) } }
                 } label: { HomeRoundIcon(system: "ellipsis") }
                     .accessibilityLabel("Shelf options").accessibilityIdentifier("saved-shelf-menu-" + filter.id)
-                Button { router.librarySaved(filter) } label: { HomeRoundIcon() }.buttonStyle(.plain)
+                Button { router.librarySaved(filter) } label: { HomeRoundIcon() }.buttonStyle(SectionMoreStyle())
                     .accessibilityLabel("Open in Library").accessibilityIdentifier("saved-shelf-open-" + filter.id)
             }
             if titles.isEmpty && found[filter.id] == nil {

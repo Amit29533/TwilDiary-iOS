@@ -449,7 +449,7 @@ struct CinesTurned: View {
                 }
                 // Upright, it has the size it has in the page, so it only changes places.
                 CinesPlayerHost(player: player, visits: true).frame(width: all.width, height: wide ? all.height : all.width * 9 / 16).opacity(player.playing ? 1 : 0)
-                if player.paused { CinesPlaySign() } else if !player.playing { ProgressView().tint(.white) }
+                if player.paused { CinesPlaySign() } else if !player.playing, !player.ended { ProgressView().tint(.white) }
             }
             .offset(y: wide || turn.centre == 0 ? 0 : turn.centre - all.height / 2)
             .frame(width: all.width, height: all.height)

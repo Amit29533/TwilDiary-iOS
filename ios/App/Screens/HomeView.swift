@@ -92,23 +92,17 @@ struct HomeView: View {
         switch section {
         case .shortcuts:
                 // Explore is systematic discovery; Canvas is for browsing artwork at random; Cines is
-                // trailers and clips, swiped as reels are. One row of tiles at their usual size (two
-                // across the screen); it scrolls sideways and comes to rest on a tile (owner's call).
-                ScrollView(.horizontal) {
-                    HStack(spacing: 10) {
-                        NavigationLink(value: AppDestination.explore) { HomeShortcut(name: "Explore", icon: "compass") }.buttonStyle(.springPress)
-                            .containerRelativeFrame(.horizontal) { width, _ in max(140, (width - 10) / 2) }.accessibilityIdentifier("explore-shortcut")
-                        NavigationLink(value: AppDestination.canvas) { HomeShortcut(name: "Canvas", icon: "layout-grid") }.buttonStyle(.springPress)
-                            .containerRelativeFrame(.horizontal) { width, _ in max(140, (width - 10) / 2) }.accessibilityIdentifier("canvas-shortcut")
-                        NavigationLink(value: AppDestination.cines) { HomeShortcut(name: "Cines", icon: "clapperboard") }.buttonStyle(.springPress)
-                            .containerRelativeFrame(.horizontal) { width, _ in max(140, (width - 10) / 2) }.accessibilityIdentifier("cines-shortcut")
-                    }.scrollTargetLayout()
+                // trailers and clips, swiped as reels are. All three across the screen (owner's choice, 24 Dec
+                // 2026: two fitted, and Cines waited off to the side).
+                HStack(spacing: 10) {
+                    NavigationLink(value: AppDestination.explore) { HomeShortcut(name: "Explore", icon: "compass") }.buttonStyle(.springPress).accessibilityIdentifier("explore-shortcut")
+                    NavigationLink(value: AppDestination.canvas) { HomeShortcut(name: "Canvas", icon: "layout-grid") }.buttonStyle(.springPress).accessibilityIdentifier("canvas-shortcut")
+                    NavigationLink(value: AppDestination.cines) { HomeShortcut(name: "Cines", icon: "clapperboard") }.buttonStyle(.springPress).accessibilityIdentifier("cines-shortcut")
                 }
-                .scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
         case .week:
                 VStack(alignment: .leading, spacing: Gap.heading) {
                     HomeSectionHeader(title: "This week") {
-                        Button { router.statsWeek() } label: { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("This week’s statistics").accessibilityIdentifier("home-stats")
+                        Button { router.statsWeek() } label: { HomeRoundIcon() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("This week’s statistics").accessibilityIdentifier("home-stats")
                     }
                     HomeWeekCard(overview: overview, now: now)
                 }
@@ -116,7 +110,7 @@ struct HomeView: View {
                 if !overview.planned.isEmpty {
                     VStack(alignment: .leading, spacing: Gap.heading) {
                         HomeSectionHeader(title: "Up next") {
-                            Button { router.library("planned") } label: { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("Planned").accessibilityIdentifier("home-upnext-more")
+                            Button { router.library("planned") } label: { HomeRoundIcon() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("Planned").accessibilityIdentifier("home-upnext-more")
                         }
                         if overview.planned.count == 1, let title = overview.planned.first {
                     CardLink(value: title.id) {
@@ -150,7 +144,7 @@ struct HomeView: View {
                 if !favourites.isEmpty || !favouriteShows.isEmpty {
                     VStack(alignment: .leading, spacing: Gap.heading) {
                         HomeSectionHeader(title: "Favourites", icon: "heart.fill") {
-                            NavigationLink(value: AppDestination.favourites) { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("All favourites").accessibilityIdentifier("home-favourites")
+                            NavigationLink(value: AppDestination.favourites) { HomeRoundIcon() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("All favourites").accessibilityIdentifier("home-favourites")
                         }
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 12) {
@@ -171,7 +165,7 @@ struct HomeView: View {
                 VStack(alignment: .leading, spacing: Gap.heading) {
                     HomeSectionHeader(title: "New episodes") {
                         StudioLayoutSwitch(grid: $upcomingGrid, identifier: "upcoming-layout", gridTitle: "Cards")
-                        NavigationLink(value: AppDestination.calendar) { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("Airing calendar").accessibilityIdentifier("home-calendar-more")
+                        NavigationLink(value: AppDestination.calendar) { HomeRoundIcon() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("Airing calendar").accessibilityIdentifier("home-calendar-more")
                     }
                     VStack(alignment: .leading, spacing: Gap.heading) {
                         if overview.upcoming.isEmpty {
@@ -207,7 +201,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: Gap.heading) {
                         HomeSectionHeader(title: "Recently watched") {
                             StudioLayoutSwitch(grid: $historyGrid, identifier: "home-history-layout", gridTitle: "Cards")
-                            NavigationLink(value: AppDestination.history) { HomeRoundIcon() }.buttonStyle(.plain).accessibilityLabel("All history").accessibilityIdentifier("home-history-more")
+                            NavigationLink(value: AppDestination.history) { HomeRoundIcon() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("All history").accessibilityIdentifier("home-history-more")
                         }
                         VStack(alignment: .leading, spacing: Gap.heading) {
                             if historyGrid {

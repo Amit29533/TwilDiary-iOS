@@ -424,6 +424,30 @@ import UIKit
     }
 }
 
+/// Whether the tab bar is the small button now, for what's drawn under it. iOS doesn't say: it keeps both bars
+/// and hides one, so that's what is watched.
+@MainActor @Observable final class TabBarSize {
+    static let shared = TabBarSize()
+    private(set) var small = false
+    @ObservationIgnored private weak var bar: UITabBar?
+    @ObservationIgnored private var parts: [ObjectIdentifier] = []
+    @ObservationIgnored private var watching: [NSKeyValueObservation] = []
+
+    func watch(_ bar: UITabBar) { self.bar = bar; look() }
+    func look() {
+        guard let bar else { return }
+        let now = bar.subviews.map(ObjectIdentifier.init)
+        if now != parts {
+            parts = now
+            watching = bar.subviews.map { part in
+                part.layer.observe(\.isHidden, options: [.new]) { _, _ in MainActor.assumeIsolated { TabBarSize.shared.look() } }
+            }
+        }
+        let small = TabBarScrollUpRestorer.isSmall(bar)
+        if self.small != small { self.small = small }
+    }
+}
+
 /// Brings a shrunken tab bar back as soon as a page is dragged upward (content scrolling back
 /// toward the top). It only watches: it never claims, delays or cancels a touch.
 @MainActor final class TabBarScrollUpRestorer: NSObject, UIGestureRecognizerDelegate {
@@ -447,6 +471,7 @@ import UIKit
     func attach(to controller: UITabBarController) {
         self.controller = controller
         controller.view.addGestureRecognizer(watcher)
+        TabBarSize.shared.watch(controller.tabBar)
     }
     func detach(from controller: UITabBarController) { controller.view.removeGestureRecognizer(watcher) }
     /// The small bar whole again, growing from where it is, as when it's tapped. There's no "expand" call:
@@ -468,7 +493,8 @@ import UIKit
     }
     @objc private func track(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
-        case .began: restored = false
+        case .began: restored = false; TabBarSize.shared.look()
+        case .ended, .cancelled: TabBarSize.shared.look()
         case .changed:
             guard !restored, let controller, controller.tabBarMinimizeBehavior == .onScrollDown else { return }
             let moved = gesture.translation(in: controller.view)

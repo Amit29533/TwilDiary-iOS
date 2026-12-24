@@ -18,8 +18,11 @@ struct JellyDownloadTitle: Identifiable {
 
     static func key(_ entry: JellyDownload) -> String {
         guard entry.item.kind == "Episode", let show = entry.item.SeriesId ?? entry.item.SeriesName else { return entry.id }
-        return "show-" + show
+        // Each server's episodes under a poster of their own (removing it takes only those).
+        return "show-" + show + "@" + entry.place
     }
+    /// Its id without the server's address, for the screen tests.
+    var mark: String { id.split(separator: "@", maxSplits: 1).first.map(String.init) ?? id }
     /// The newest download first.
     static func all(_ list: [JellyDownload]) -> [Self] {
         Dictionary(grouping: list, by: key).map { Self(id: $0.key, entries: JellyDownloadsPage.ordered($0.value)) }
@@ -118,7 +121,7 @@ struct JellyDownloadTile: View {
         }
         .contextMenu { menu }
         .animation(.smooth(duration: 0.3), value: title.state)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("jellyspace-download-" + title.id)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("jellyspace-download-" + title.mark)
     }
     @ViewBuilder private var link: some View {
         if title.show {
@@ -202,7 +205,9 @@ struct JellyDownloadsPage: View {
         }
     }
     /// From the phone, whichever of your servers it came from (none left: it still plays).
+    /// Never streamed instead: with its file gone, the row says so.
     static func playback(_ entry: JellyDownload) -> JellyPlayback? {
+        guard JellyDownloads.shared.check(entry) else { return nil }
         let client = JellyServers.shared.client(entry.place) ?? URL(string: entry.place).map { JellyfinClient(base: $0, key: "") }
         return client.flatMap { JellySpace.playback(entry.item, client: $0) }
     }
@@ -385,7 +390,7 @@ struct JellyDownloadButton: View {
         if JellyDownloads.downloadable(item) {
             let downloads = JellyDownloads.shared
             if let entry = downloads.entry(item.Id) {
-                Button(entry.state == .done ? "Remove download" : "Cancel download", systemImage: entry.state == .done ? "trash" : "xmark.circle") { downloads.remove(item.Id) }
+                Button(entry.state == .done ? "Remove download" : "Cancel download", systemImage: entry.state == .done ? "trash" : "xmark.circle") { downloads.remove(entry.id) }
             } else {
                 Button("Download", systemImage: "arrow.down.circle") {
                     guard let client = JellySpace.client else { return }
@@ -397,23 +402,68 @@ struct JellyDownloadButton: View {
     }
 }
 
-/// On an episode: a small arrow once it's on the phone, a ring filling as it comes.
-struct JellyDownloadMark: View {
-    let id: String
+/// At an episode's right: an arrow to download it, a ring filling as it comes (a tap pauses it or carries
+/// on), and a filled tick once it's on the phone (a tap asks before removing it).
+struct JellyEpisodeDownload: View {
+    let item: JellyfinClient.Item
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        if let entry = JellyDownloads.shared.entry(id) {
-            Group {
-                if entry.state == .done {
-                    Image(systemName: "arrow.down.circle.fill").font(.app(size: 13)).transition(.scale.combined(with: .opacity))
-                } else {
-                    ZStack {
-                        Circle().stroke(HomeStyle.secondary.opacity(0.3), lineWidth: 2)
-                        Circle().trim(from: 0, to: entry.share).stroke(ThemeStore.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
-                    }.frame(width: 12, height: 12)
-                }
+        let downloads = JellyDownloads.shared, entry = downloads.entry(item.Id), name = item.Name ?? "episode"
+        Group {
+            if let entry, entry.state == .done {
+                Menu {
+                    Button("Remove download", systemImage: "trash", role: .destructive) { downloads.remove(entry.id) }
+                } label: { face(entry) }
+                .accessibilityLabel(name + ", downloaded")
+            } else {
+                Button { tap(entry) } label: { face(entry) }
+                    .buttonStyle(.springPress)
+                    .accessibilityLabel(label(entry) + " " + name).accessibilityValue(entry.map { "\(Int($0.share * 100)) percent" } ?? "")
             }
-            .foregroundStyle(HomeStyle.secondary).animation(.smooth(duration: 0.3), value: entry.state)
-            .accessibilityLabel(entry.state == .done ? "Downloaded" : "Downloading")
+        }
+        .accessibilityIdentifier("jellyspace-episode-download-" + item.Id)
+    }
+    private func tap(_ entry: JellyDownload?) {
+        let downloads = JellyDownloads.shared
+        switch entry?.state {
+        case nil:
+            guard let client = JellySpace.client else { return }
+            downloads.add(item, client: client)
+            Haptics.play(.light)
+        case .loading, .waiting: if let entry { downloads.pause(entry.id) }
+        case .paused, .failed: if let entry { downloads.resume(entry.id) }
+        case .done: break
+        }
+    }
+    private func face(_ entry: JellyDownload?) -> some View {
+        ZStack {
+            if let entry, entry.state != .done {
+                Circle().stroke(HomeStyle.secondary.opacity(0.35), lineWidth: 2.4)
+                Circle().trim(from: 0, to: entry.share).stroke(ThemeStore.accent, style: StrokeStyle(lineWidth: 2.4, lineCap: .round)).rotationEffect(.degrees(-90))
+                    .animation(reduceMotion ? nil : .linear(duration: 0.5), value: entry.share)
+            }
+            Image(systemName: symbol(entry)).font(.app(size: small(entry) ? 10 : 22, weight: small(entry) ? .heavy : .regular))
+                .foregroundStyle(entry?.state == .done ? ThemeStore.accent : HomeStyle.secondary).contentTransition(.symbolEffect(.replace))
+        }
+        .frame(width: 24, height: 24).frame(width: 44, height: 44).contentShape(Rectangle())
+        .animation(.smooth(duration: 0.3), value: entry?.state)
+    }
+    private func small(_ entry: JellyDownload?) -> Bool { entry.map { $0.state != .done } ?? false }
+    private func symbol(_ entry: JellyDownload?) -> String {
+        switch entry?.state {
+        case nil: "arrow.down.circle"
+        case .done: "checkmark.circle.fill"
+        case .loading, .waiting: "pause.fill"
+        case .paused: "arrow.down"
+        case .failed: "arrow.clockwise"
+        }
+    }
+    private func label(_ entry: JellyDownload?) -> String {
+        switch entry?.state {
+        case nil, .done: "Download"
+        case .loading, .waiting: "Pause download of"
+        case .paused: "Carry on downloading"
+        case .failed: "Try again to download"
         }
     }
 }

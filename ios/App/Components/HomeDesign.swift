@@ -72,24 +72,22 @@ struct HomeRoundIcon: View {
     }
 }
 
-/// Explore / Canvas: a 56 pt dark rounded card with a 36 pt accent icon, label and chevron.
+/// Explore, Canvas and Cines: a tile with its icon over its name.
 struct HomeShortcut: View {
     let name: String
     let icon: String
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
-        HStack(spacing: 10) {
+        VStack(spacing: 9) {
             if ThemeStore.current.native {
                 // Native: an app-style tile in a system colour, as Apple's own shortcut rows.
-                DiaryIcon(name: icon, size: 17).foregroundStyle(.white).frame(width: 34, height: 34)
-                    .background(Color(uiColor: Self.tint(name)).gradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                DiaryIcon(name: icon, size: 19).foregroundStyle(.white).frame(width: 38, height: 38)
+                    .background(Color(uiColor: Self.tint(name)).gradient, in: RoundedRectangle(cornerRadius: 10.5, style: .continuous))
             } else {
-                DiaryIcon(name: icon, size: 17).foregroundStyle(theme.ink).frame(width: 36, height: 36).background(theme.accent, in: Circle())
+                DiaryIcon(name: icon, size: 18).foregroundStyle(theme.ink).frame(width: 38, height: 38).background(theme.accent, in: Circle())
             }
-            Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
-        }.padding(.leading, 11).padding(.trailing, 16).frame(height: 56).frame(maxWidth: .infinity)
+            Text(name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).minimumScaleFactor(0.7)
+        }.padding(.horizontal, 6).padding(.vertical, 11).frame(maxWidth: .infinity, minHeight: 88)
             .background(HomeStyle.shortcut, in: RoundedRectangle(cornerRadius: 20))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HomeStyle.shortcutBorder, lineWidth: HomeStyle.hairline))
             .contentShape(RoundedRectangle(cornerRadius: 20))

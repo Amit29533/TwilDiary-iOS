@@ -42,6 +42,17 @@ public struct StatsOverview: Codable, Equatable, Sendable {
     public struct Genres: Codable, Equatable, Sendable {
         public let total: Int, items: [Genre], otherCount: Int, otherShare: Double
     }
+    /// A day's one bucket as its 24 hours, by the time each was watched: one bar alone said nothing.
+    public static func hours(_ bucket: Bucket, titles: [String: MediaTitle], timeZone: TimeZone = .current, name: (Int) -> String) -> [Bucket] {
+        let calendar = DiaryDate.calendar(timeZone: timeZone)
+        var hours = (0..<24).map { Bucket(key: $0, label: name($0), description: name($0), minutes: 0, events: []) }
+        for event in bucket.events {
+            guard let date = DiaryDate.watched(event.watchedAt) else { continue }
+            let hour = calendar.component(.hour, from: date)
+            hours[hour].minutes += max(0, titles[event.titleId]?.runtimeMinutes ?? 0); hours[hour].events.append(event)
+        }
+        return hours
+    }
     public let coverage: Coverage, trend: Trend, streaks: Streaks, backlog: Backlog, genres: Genres
     public let years: [Int], currentYear: Int, selectedYear: Int
 

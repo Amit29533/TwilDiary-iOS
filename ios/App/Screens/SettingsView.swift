@@ -228,7 +228,7 @@ struct SettingsView: View {
             let activity = SyncActivity.shared
             let anime = AniListSync.shared
             let phase = SyncPhase.current(store)
-            if activity.storageError != nil || JellyDiaryQueue.shared.storageError != nil || phase == .attention { return "Needs attention" }
+            if activity.storageError != nil || JellyDiaryQueue.shared.storageError != nil || store.outboxDamaged || phase == .attention { return "Needs attention" }
             if (AniListSyncAccount.shared.signedIn && anime.comparison?.matches == false) ||
                 MainTracker.allCases.contains(where: { tracker in
                     guard store.providerSettings.config(for: tracker.provider).isAuthenticated else { return false }

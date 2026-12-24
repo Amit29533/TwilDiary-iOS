@@ -2,9 +2,9 @@ import SwiftUI
 import Charts
 import TwilDiaryCore
 
-/// Stats (owner's design): the Journey card over the period's most-watched backdrop, Watch
-/// time with its chart and one range control, Streaks, Backlog, Gone quiet,
-/// Genre mix and a link to the full history.
+/// Stats (owner's design, polished 24 December 2026): the Journey card over your last title's picture, Watch
+/// time with its chart and one range control, your days, taste and library, and a link to the full history.
+/// One layer of cards, each number once, grey bars with the one that matters in the accent (StatsPieces).
 struct StatsView: View {
     @PosterSizing private var posterSize
     @Environment(DiaryStore.self) private var store
@@ -77,10 +77,10 @@ struct StatsView: View {
                         StatsMonthNavigator(month: $yearDate, earliest: earliestMonth, now: clock, byYear: true)
                         StatsMonthCard(month: summary)
                         StatsMonthOverTimeCard(month: summary, selected: Binding(get: { yearDate }, set: { chosen in month = chosen; yearly = false; monthly = true }))
-                        StatsMonthHallOfFame(month: summary)
+                        StatsMonthHallOfFame(month: summary, bingeTitle: bingeTitle(summary.biggest?.date))
                         StatsPosterRow(title: "Most played", items: (mostPlayedShows ? summary.mostPlayedShows : summary.mostPlayedMovies).map {
                             StatsPosterItem(title: $0.title, badge: "×\($0.count)", detail: $0.minutes > 0 ? longDuration($0.minutes) : nil)
-                        }, shows: $mostPlayedShows)
+                        }, shows: $mostPlayedShows, ranked: true)
                     case .overview where monthly:
                         let summary = store.memoized("stats.month|" + DiaryDate.day(month) + "|" + DiaryDate.day(clock)) {
                             StatsMonth(workspace: store.workspace, month: month, now: clock)
@@ -89,25 +89,25 @@ struct StatsView: View {
                         StatsMonthCard(month: summary)
                         StatsMonthOverTimeCard(month: summary, selected: $month)
                         StatsYourDaysCard(month: summary, now: clock)
-                        StatsMonthHallOfFame(month: summary)
+                        StatsMonthHallOfFame(month: summary, bingeTitle: bingeTitle(summary.biggest?.date))
                         StatsPosterRow(title: "Most played", items: (mostPlayedShows ? summary.mostPlayedShows : summary.mostPlayedMovies).map {
                             StatsPosterItem(title: $0.title, badge: "×\($0.count)", detail: $0.minutes > 0 ? longDuration($0.minutes) : nil)
-                        }, shows: $mostPlayedShows)
+                        }, shows: $mostPlayedShows, ranked: true)
                     case .overview:
                         StatsJourneyCard(insights: insights, coverage: data.coverage)
-                        StatsPeriodTiles(insights: insights, onMonth: { monthly = true; month = clock }, onYear: { period = .year; year = nil })
+                        let shapes = periodShapes
+                        StatsPeriodTiles(insights: insights, days: shapes.days, months: shapes.months, onMonth: { monthly = true; month = clock }, onYear: { period = .year; year = nil })
                         trend(data, highlights: highlights)
                         StatsOverTimeCard(years: insights.perYear)
-                        StatsSplitCard(insights: insights)
                     case .habits:
                         streaks(data.streaks)
                         StatsWhenCard(insights: insights)
-                        StatsHallOfFameCard(insights: insights, longestStreak: data.streaks.longest)
+                        StatsHallOfFameCard(insights: insights, bingeTitle: bingeTitle(insights.biggestDay?.day))
                         StatsMarathonsCard(marathons: insights.marathons)
                     case .taste:
                         StatsPosterRow(title: "Most played", items: (mostPlayedShows ? insights.mostPlayedShows : insights.mostPlayedMovies).map {
                             StatsPosterItem(title: $0.title, badge: "×\($0.count)", detail: $0.minutes > 0 ? longDuration($0.minutes) : nil)
-                        }, shows: $mostPlayedShows)
+                        }, shows: $mostPlayedShows, ranked: true)
                         StatsPosterRow(title: "Highest rated", items: (highestRatedShows ? insights.topRatedShows : insights.topRatedMovies).map {
                             StatsPosterItem(title: $0, badge: "★ " + ($0.score ?? 0).formatted(.number.precision(.fractionLength(0...1))))
                         }, shows: $highestRatedShows)
@@ -115,18 +115,17 @@ struct StatsView: View {
                         genres(data.genres)
                         StatsDecadesCard(decades: insights.decades)
                     case .library:
-                        StatsFacesCard()
-                        StatsStudiosCard().id(store.sessionRevision)
-                        StatsGlanceCard(insights: insights)
+                        VStack(spacing: 0) {
+                            StatsFacesCard()
+                            StatsStudiosCard().id(store.sessionRevision)
+                        }
                         backlog(data.backlog)
-                        goneQuiet(data.backlog.stale)
+                        // (Nothing stalled: nothing to say.)
+                        if !data.backlog.stale.isEmpty { goneQuiet(data.backlog.stale) }
+                        StatsGlanceCard(insights: insights)
                     }
                     NavigationLink(value: AppDestination.history) {
-                        HStack(spacing: 12) {
-                            DiaryIcon(name: "history", size: 18).foregroundStyle(theme.accent).frame(width: 36, height: 36).background(theme.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                            VStack(alignment: .leading, spacing: 2) { Text("Watch history").font(.app(size: 16, weight: .semibold)); caption("Every watch, by date", size: 12) }
-                            Spacer(); DiaryIcon(name: "chevron-right", size: 15).foregroundStyle(.secondary)
-                        }.foregroundStyle(HomeStyle.ink).statsPanel()
+                        StatsFootRow(text: "Watch history", plain: true, subtitle: "Every watch, by date").padding(.vertical, 6).padding(.horizontal, 18).diaryPanel(padding: 0, radius: 24)
                     }.buttonStyle(.plain).accessibilityIdentifier("stats-history")
                 }.padding(.horizontal, 16).padding(.bottom, 24)
             }.refreshable { await store.refresh(); clock = store.now }
@@ -192,10 +191,7 @@ struct StatsView: View {
             }
             // Anchor the range picker above both states so toggling an empty period
             // doesn't move the next tap target.
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Chart range").font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.soft)
-                StatsRangeSelector(selection: $period)
-            }
+            StatsRangeSelector(selection: $period)
             if value.minutes == 0 {
                 Label(value.watches == 0 ? "No watches in this period." : "Watch time unavailable for these watches.",
                       systemImage: value.watches == 0 ? "calendar" : "clock.badge.questionmark")
@@ -205,21 +201,40 @@ struct StatsView: View {
             } else {
                 trendFigures(value, highlights: highlights)
                 chart(value)
-                NavigationLink(value: HistoryRoute(day: highlights.busiest.map { localDay($0.date) })) { HStack(spacing: 12) {
-                    DiaryIcon(name: "calendar-days", size: 18).foregroundStyle(theme.accent).frame(width: 36, height: 36).background(theme.accent.opacity(0.12), in: Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        caption(value.period == .today ? "Today" : "Busiest day", size: 12)
-                        Text(highlights.busiest.map { StatsHighlights.shortDate($0.date) + (period == .all ? " " + String($0.date.prefix(4)) : "") + " · " + DiaryDate.duration($0.minutes) } ?? "None in this period")
-                            .font(.app(size: 15, weight: .semibold)).foregroundStyle(highlights.busiest == nil ? Color.secondary : HomeStyle.ink)
-                    }
-                    Spacer(minLength: 0)
-                    if highlights.busiest != nil { DiaryIcon(name: "chevron-right", size: 13).foregroundStyle(.secondary) }
-                }.padding(10).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 16)).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).disabled(highlights.busiest == nil)
-                    .accessibilityElement(children: .combine).accessibilityIdentifier("stats-busiest")
-                if let index = selectedBucket, let active = value.buckets.first(where: { $0.key == index }) { bucketDetails(active) }
+                if let index = selectedBucket, let active = bars(value).first(where: { $0.key == index }) { bucketDetails(active) }
+                NavigationLink(value: HistoryRoute(day: highlights.busiest.map { localDay($0.date) })) { StatsFootRow(text: busiestLine(value, highlights: highlights), arrow: highlights.busiest != nil) }
+                    .buttonStyle(.plain).disabled(highlights.busiest == nil).accessibilityIdentifier("stats-busiest")
             }
         }.statsPanel()
+    }
+    /// "Busiest · 16 Oct · 1h 14m", or for today when most of it was.
+    private func busiestLine(_ value: StatsOverview.Trend, highlights: StatsHighlights) -> String {
+        if value.period == .today, let hour = bars(value).max(by: { $0.minutes < $1.minutes }), hour.minutes > 0 { return "Mostly around " + hour.label }
+        guard let day = highlights.busiest else { return "No busiest day in this period" }
+        return "Busiest · " + StatsHighlights.shortDate(day.date) + (period == .all ? " " + String(day.date.prefix(4)) : "") + " · " + DiaryDate.duration(day.minutes)
+    }
+    /// The chart's bars: today as its hours.
+    private func bars(_ value: StatsOverview.Trend) -> [StatsOverview.Bucket] {
+        guard value.period == .today, let day = value.buckets.first else { return value.buckets }
+        let titles = Dictionary(Set(day.events.map(\.titleId)).compactMap { id in store.title(id).map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
+        return StatsOverview.hours(day, titles: titles) { StatsWhenCard.hour($0, alone: true) }
+    }
+    /// Each day of this month and month of this year so far, for the two tiles.
+    private var periodShapes: (days: [Int], months: [Int]) {
+        store.memoized("stats.shapes|" + DiaryDate.day(clock)) {
+            let now = clock, month = StatsMonth(workspace: store.workspace, month: now, now: now), year = StatsMonth(workspace: store.workspace, month: now, now: now, wholeYear: true)
+            return (month.days.prefix(max(1, month.elapsed)).map(\.minutes), year.months.map(\.minutes))
+        }
+    }
+    /// What the biggest day was mostly spent on.
+    private func bingeTitle(_ day: Date?) -> MediaTitle? {
+        guard let day else { return nil }
+        let id: String? = store.memoized("stats.bingeTitle|" + DiaryDate.day(day)) {
+            let calendar = DiaryDate.calendar()
+            let there = store.activeEvents.filter { DiaryDate.watched($0.watchedAt).map { calendar.isDate($0, inSameDayAs: day) } ?? false }
+            return Dictionary(grouping: there, by: \.titleId).max { a, b in a.value.count != b.value.count ? a.value.count < b.value.count : a.key > b.key }?.key
+        }
+        return id.flatMap { store.title($0) }
     }
     private func trendFigures(_ value: StatsOverview.Trend, highlights: StatsHighlights) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -249,7 +264,7 @@ struct StatsView: View {
         return minutes.isMultiple(of: 60) ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
     private func chart(_ trend: StatsOverview.Trend) -> some View {
-        let buckets = trend.buckets
+        let buckets = bars(trend), hourly = trend.period == .today
         let multiYear = trend.period == .all && trend.start.prefix(4) != trend.end.prefix(4)
         // The axis tops out at a tidy step above the busiest bar (15 min under an hour, then 30), so its
         // labels read exactly ("1h 30m") instead of rounding a 1h 14m peak down to "1h".
@@ -257,6 +272,7 @@ struct StatsView: View {
         let peak = Int((Double(busiest) / Double(step)).rounded(.up)) * step
         // Every label for a week; otherwise about five, evenly spaced and always the last, so dates never crowd.
         let shown: [Int] = {
+            if hourly { return [0, 6, 12, 18] }
             guard buckets.count > (multiYear ? 4 : 7) else { return buckets.map(\.key) }
             let step = Int((Double(buckets.count) / (multiYear ? 3 : 5)).rounded(.up))
             var indices = Array(stride(from: 0, to: buckets.count, by: step))
@@ -266,12 +282,10 @@ struct StatsView: View {
             }
             return indices.map { buckets[$0].key }
         }()
-        // Watch time on top of the bars: every bar in a week, the tallest otherwise.
+        // The tallest in the accent with its watch time on top, the rest grey, and the average as a line.
         let peakKey = buckets.last { $0.minutes == busiest }?.key
-        // Native, as the Battery page: grey bars with the latest in the accent, and the average as a line.
         let native = ThemeStore.current.native
-        let average = buckets.isEmpty ? 0 : Double(buckets.map(\.minutes).reduce(0, +)) / Double(buckets.count)
-        let latest = buckets.last?.key
+        let average = buckets.isEmpty || hourly ? 0 : Double(buckets.map(\.minutes).reduce(0, +)) / Double(buckets.count)
         return VStack(spacing: 6) {
             if native, average > 0 {
                 HStack(spacing: 6) {
@@ -283,9 +297,8 @@ struct StatsView: View {
             GeometryReader { geometry in
                 Chart {
                     ForEach(buckets) { bucket in
-                        BarMark(x: .value("Period", Double(bucket.key)), y: .value("Minutes", bucket.minutes), width: .fixed(min(20, max(2, geometry.size.width / CGFloat(max(1, buckets.count)) - 3))))
-                            .foregroundStyle(native && selectedBucket == nil && bucket.key != latest ? Color(uiColor: .systemGray2)
-                                : theme.accent.opacity(selectedBucket == nil || selectedBucket == bucket.key ? 1 : 0.45)).cornerRadius(native ? 5 : 3)
+                        BarMark(x: .value("Period", Double(bucket.key)), y: .value("Minutes", bucket.minutes), width: .fixed(min(30, max(2, (geometry.size.width - 28) / CGFloat(max(1, buckets.count)) - (buckets.count > 12 ? 3 : 7)))))
+                            .foregroundStyle((selectedBucket ?? peakKey) == bucket.key ? theme.accent : StatsLook.rest).cornerRadius(native ? 5 : 3)
                             .annotation(position: .top, spacing: 3, overflowResolution: .init(x: .fit(to: .plot), y: .disabled)) {
                                 if selectedBucket == nil, bucket.key == peakKey { Text(DiaryDate.duration(bucket.minutes)).font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.ink).fixedSize() }
                             }
@@ -345,43 +358,73 @@ struct StatsView: View {
     // MARK: Streaks
 
     private func streaks(_ value: StatsOverview.Streaks) -> some View {
-        let maxCount = max(1, value.heatmap.map(\.count).max() ?? 1)
-        let days = activeDays
+        let days = activeDays, heat = heatDays, week = Array(heat.suffix(7))
+        let most = max(1, heat.map(\.count).max() ?? 1)
         return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    heading("Your days"); Spacer()
-                    NavigationLink(value: AppDestination.history) {
-                        HStack(spacing: 3) { Text("Calendar"); DiaryIcon(name: "chevron-right", size: 12) }.font(.app(size: 15, weight: .semibold)).foregroundStyle(theme.accent).frame(minHeight: 36)
-                    }.buttonStyle(.plain).accessibilityIdentifier("stats-calendar")
+            HStack {
+                heading("Your days"); Spacer()
+                NavigationLink(value: AppDestination.history) {
+                    HStack(spacing: 3) { Text("Calendar"); DiaryIcon(name: "chevron-right", size: 12) }.font(.app(size: 15, weight: .semibold)).foregroundStyle(theme.accent).frame(minHeight: 36)
+                }.buttonStyle(.plain).accessibilityIdentifier("stats-calendar")
+            }
+            NavigationLink(value: HistoryRoute(day: clock)) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(value.current.counted("day", "days")).font(.app(size: 34, weight: .bold)).tracking(-1.2).monospacedDigit().foregroundStyle(HomeStyle.ink)
+                    Text("in a row now").font(.app(size: 14)).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine)
+            StatsFigures(items: [(value.longest.counted("day", "days"), "longest"), (days.year.formatted(), "active in " + String(DiaryDate.calendar().component(.year, from: clock))),
+                                 (days.all.formatted(), "of " + days.elapsed.counted("day", "days"))])
+            // This week, a block a day.
+            HStack(spacing: 7) {
+                ForEach(Array(week.enumerated()), id: \.element.id) { index, day in
+                    VStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(day.count > 0 ? theme.accent : Color.primary.opacity(0.08)).frame(height: 28)
+                            .overlay { if day.today { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(day.count > 0 ? Color.white.opacity(0.55) : theme.accent, lineWidth: 1.6) } }
+                            .opacity(day.future ? 0.6 : 1)
+                        Text(["M", "T", "W", "T", "F", "S", "S"][index]).font(.app(size: 12)).foregroundStyle(day.today ? HomeStyle.ink : .secondary)
+                    }.accessibilityElement(children: .ignore).accessibilityLabel(day.date.formatted(.dateTime.weekday(.wide)) + ", " + day.count.counted("watch", "watches"))
                 }
-                caption("\(days.all.formatted()) of \(days.elapsed.formatted()) days watched", size: 13)
             }
-            HStack(spacing: 10) {
-                NavigationLink(value: HistoryRoute(day: clock)) { streakTile("flame", "\(value.current) \(value.current == 1 ? "day" : "days")", "Current") }.buttonStyle(.plain)
-                streakTile("rosette", "\(value.longest) \(value.longest == 1 ? "day" : "days")", "Longest")
-                streakTile("calendar", days.year.formatted(), "Active in " + String(DiaryDate.calendar().component(.year, from: clock)))
+            // The last weeks, a column each, under the month each begins in.
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) { ForEach(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], id: \.self) { Text($0).font(.app(size: 11)).frame(height: 15) } }.foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 4) {
+                    ForEach(0..<Self.heatWeeks, id: \.self) { column in
+                        VStack(spacing: 4) {
+                            ForEach(0..<7, id: \.self) { row in
+                                let day = heat[column * 7 + row]
+                                NavigationLink(value: HistoryRoute(day: day.date)) { RoundedRectangle(cornerRadius: 4, style: .continuous).fill(heatColor(day.count, most)).frame(height: 15).opacity(day.future ? 0.25 : 1) }
+                                    .buttonStyle(.plain).disabled(day.future).accessibilityLabel(DiaryDate.day(day.date) + ": \(day.count) watches")
+                            }
+                            Text(monthName(heat, column)).font(.app(size: 11)).foregroundStyle(.secondary).lineLimit(1).fixedSize().frame(width: 0, height: 14, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxWidth: .infinity)
+                    }
+                }
             }
-            HStack(alignment: .top, spacing: 6) {
-                VStack(alignment: .leading, spacing: 4) { ForEach(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], id: \.self) { Text($0).font(.app(size: 11)).frame(height: 14) } }.foregroundStyle(.secondary)
-                HStack(spacing: 4) { ForEach(0..<12, id: \.self) { column in
-                    VStack(spacing: 4) { ForEach(0..<7, id: \.self) { row in
-                        let day = value.heatmap[column * 7 + row]
-                        NavigationLink(value: HistoryRoute(day: localDay(day.date))) { RoundedRectangle(cornerRadius: 3).fill(heatColor(day.count, maxCount)).frame(height: 14).opacity(day.future ? 0.25 : 1) }.buttonStyle(.plain).disabled(day.future).accessibilityLabel("\(day.date): \(day.count) watches")
-                    } }.frame(maxWidth: .infinity)
-                } }
-            }
-            HStack(spacing: 4) { Text("Last 12 weeks"); Spacer(); Text("Less"); ForEach(0..<5, id: \.self) { level in RoundedRectangle(cornerRadius: 2).fill(heatColor(level, 4)).frame(width: 11, height: 11) }; Text("More") }.font(.app(size: 11)).foregroundStyle(.secondary)
+            HStack(spacing: 4) { Text("Last \(Self.heatWeeks) weeks"); Spacer(); Text("Less"); ForEach(0..<5, id: \.self) { level in RoundedRectangle(cornerRadius: 3).fill(heatColor(level, 4)).frame(width: 11, height: 11) }; Text("More") }.font(.app(size: 12)).foregroundStyle(.secondary)
         }.statsPanel()
     }
-    /// The owner's second design: icon on top, the figure, then its label.
-    private func streakTile(_ symbol: String, _ value: String, _ label: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol).font(.app(size: 20)).foregroundStyle(theme.accent)
-            Text(value).font(.app(size: 18, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.app(size: 12)).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity).padding(.vertical, 14).background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08))).accessibilityElement(children: .combine)
+    private static let heatWeeks = 15
+    private struct HeatDay: Identifiable { let date: Date; let count: Int; let future: Bool; let today: Bool; var id: Date { date } }
+    /// Fifteen weeks of days, Monday first, this week last.
+    private var heatDays: [HeatDay] {
+        store.memoized("stats.heat|" + DiaryDate.day(clock)) {
+            let calendar = DiaryDate.calendar(), today = calendar.startOfDay(for: clock)
+            var counts: [Date: Int] = [:]
+            for event in store.activeEvents { if let date = DiaryDate.watched(event.watchedAt) { counts[calendar.startOfDay(for: date), default: 0] += 1 } }
+            let back = (calendar.component(.weekday, from: today) + 5) % 7 + (Self.heatWeeks - 1) * 7
+            return (0..<Self.heatWeeks * 7).compactMap { step in
+                calendar.date(byAdding: .day, value: step - back, to: today).map { HeatDay(date: $0, count: counts[$0] ?? 0, future: $0 > today, today: $0 == today) }
+            }
+        }
+    }
+    /// A month's name under its first whole column (not one squeezed in beside the last).
+    private func monthName(_ days: [HeatDay], _ column: Int) -> String {
+        let calendar = DiaryDate.calendar(), month = calendar.component(.month, from: days[column * 7].date)
+        if column == 0 { return calendar.component(.month, from: days[14].date) == month ? days[0].date.formatted(.dateTime.month(.abbreviated)) : "" }
+        guard calendar.component(.month, from: days[(column - 1) * 7].date) != month, column <= Self.heatWeeks - 2 else { return "" }
+        return days[column * 7].date.formatted(.dateTime.month(.abbreviated))
     }
 
     /// Days with a dated watch: all of them, since the first, and this year.
@@ -410,64 +453,57 @@ struct StatsView: View {
 
     private func backlog(_ value: StatsOverview.Backlog) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Button { router.library("all") } label: {
-                HStack(spacing: 12) { Image(systemName: "archivebox").font(.app(size: 20)); heading("Backlog"); Spacer(); DiaryIcon(name: "chevron-right", size: 16).foregroundStyle(theme.accent) }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            GeometryReader { geometry in HStack(spacing: 0) { ForEach(statuses, id: \.self) { status in statusColor(status).frame(width: geometry.size.width * CGFloat(value.counts[status] ?? 0) / CGFloat(max(1, value.total))) } } }
-                .frame(height: 10).clipShape(Capsule()).accessibilityLabel(statuses.map { "\($0.capitalized): \(value.counts[$0] ?? 0)" }.joined(separator: ", "))
+            HStack {
+                heading("Backlog"); Spacer()
+                Button { router.library("all") } label: { RoundChevron() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("Open your library").padding(.trailing, -8)
+            }.frame(height: 30)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(DiaryDate.duration(value.plannedMinutes)).font(.app(size: 34, weight: .bold)).tracking(-1.2).foregroundStyle(HomeStyle.ink).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                Text("planned runtime" + (StatsPace.wait(planned: value.plannedMinutes, recent: recentMinutes).map { " · " + $0 + " at your pace" } ?? "")).font(.app(size: 14)).foregroundStyle(.secondary)
+            }.accessibilityElement(children: .combine)
+            GeometryReader { geometry in
+                let present = statuses.filter { (value.counts[$0] ?? 0) > 0 }, room = geometry.size.width - CGFloat(max(0, present.count - 1)) * 3
+                HStack(spacing: 3) { ForEach(present, id: \.self) { status in Capsule().fill(statusColor(status)).frame(width: max(4, room * CGFloat(value.counts[status] ?? 0) / CGFloat(max(1, value.total)))) } }
+            }.frame(height: 10).clipShape(Capsule()).accessibilityElement(children: .ignore).accessibilityLabel(statuses.map { "\($0.capitalized): \(value.counts[$0] ?? 0)" }.joined(separator: ", "))
             // Two by two: dot, count, then its name on the same line (owner's reference).
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], alignment: .leading, spacing: 12) {
                 ForEach(statuses, id: \.self) { status in
                     Button { router.library(status) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
                             Circle().fill(statusColor(status)).frame(width: 9, height: 9).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                            Text("\(value.counts[status] ?? 0)").font(.app(size: 18, weight: .bold)).monospacedDigit()
-                            Text(status.capitalized).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                            Text("\(value.counts[status] ?? 0)").font(.app(size: 17, weight: .bold)).monospacedDigit()
+                            Text(status.capitalized).font(.app(size: 14)).foregroundStyle(.secondary).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             }.foregroundStyle(HomeStyle.ink)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Image(systemName: "clock").font(.app(size: 18)).foregroundStyle(theme.accent).frame(width: 40, height: 40).background(theme.accent.opacity(0.14), in: Circle())
-                    VStack(alignment: .leading, spacing: 1) {
-                        caption("Planned runtime", size: 12)
-                        Text(DiaryDate.duration(value.plannedMinutes)).font(.app(size: 24, weight: .bold)).foregroundStyle(HomeStyle.ink).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    Spacer(minLength: 0)
-                }
-                if value.unknownPlanned > 0 { caption(value.unknownPlanned.counted("title lacks", "titles lack") + " runtime or complete episode data", size: 12) }
-                Button { router.library("planned") } label: {
-                    HStack(spacing: 6) { Text("Open planned"); Image(systemName: "arrow.right") }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                        .frame(maxWidth: .infinity).frame(height: 46).background(HomeStyle.chip, in: Capsule()).contentShape(Capsule())
-                }.buttonStyle(.springPress).accessibilityIdentifier("stats-open-planned")
-            }.padding(14).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 18))
+            if value.unknownPlanned > 0 { caption(value.unknownPlanned.counted("title lacks", "titles lack") + " runtime or complete episode data", size: 12) }
+            Button { router.library("planned") } label: { StatsFootRow(text: "Open Planned") }.buttonStyle(.springPress).accessibilityIdentifier("stats-open-planned").padding(.bottom, -8)
         }.statsPanel()
+    }
+    /// Watch time in the last 90 days, for how long the plans would take.
+    private var recentMinutes: Int {
+        store.memoized("stats.recent|" + DiaryDate.day(clock)) {
+            let from = clock.addingTimeInterval(-90 * 86_400), now = clock
+            var total = 0
+            for event in store.activeEvents { if let date = DiaryDate.watched(event.watchedAt), date > from, date <= now { total += max(0, store.title(event.titleId)?.runtimeMinutes ?? 0) } }
+            return total
+        }
     }
     /// Shows you were watching that have had no progress for 30+ days.
     private func goneQuiet(_ stale: [StatsOverview.Progress]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: "moon.zzz").font(.app(size: 20)).foregroundStyle(theme.accent)
-                VStack(alignment: .leading, spacing: 2) { heading("Gone quiet"); caption("Pick them back up or mark them dropped", size: 12) }
-            }
-            if stale.isEmpty { caption("Nothing has stalled. Everything you're watching moved in the last 30 days.") }
+        VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) { heading("Gone quiet"); caption("Pick them back up or mark them dropped", size: 13) }.padding(.bottom, 6)
             ForEach(Array(stale.prefix(staleLimit))) { item in
+                if item.id != stale.first?.id { StatsLine() }
                 HStack(spacing: 12) {
                     CardLink(value: item.id) {
-                        HStack(spacing: 12) {
-                            Artwork(path: item.title.poster, title: item.title.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 8))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(item.title.name).font(.app(size: 15, weight: .semibold)).lineLimit(1)
-                                caption("Last watched \(item.daysSince ?? 0) days ago", size: 12)
-                            }
-                            Spacer(minLength: 0)
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).foregroundStyle(HomeStyle.ink)
+                        StatsTitleRow(poster: item.title.poster, name: item.title.name, heading: item.title.name, line: "Last watched \(item.daysSince ?? 0) days ago") { EmptyView() }
+                    }.buttonStyle(.plain)
                     Button("Drop") { Task { await store.setStatus(item.title, status: "dropped") } }
                         .font(.app(size: 14, weight: .semibold)).foregroundStyle(theme.accent).padding(.horizontal, 14).frame(height: 36)
-                        .background(theme.accent.opacity(0.12), in: Capsule()).buttonStyle(.plain).disabled(store.busy)
-                }.padding(8).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
+                        .background(theme.accent.opacity(0.14), in: Capsule()).buttonStyle(.plain).disabled(store.busy)
+                }
             }
             if staleLimit < stale.count { Button("Show more") { staleLimit += 5 }.font(.app(size: 13, weight: .semibold)) }
         }.statsPanel().accessibilityIdentifier("stats-gone-quiet")
@@ -478,14 +514,16 @@ struct StatsView: View {
     private func genres(_ value: StatsOverview.Genres) -> some View {
         let mix = genreMix(value)
         return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) { heading("Genre mix"); caption("Share of your \(mix.total) watched " + (genreKind == 1 ? "movies" : genreKind == 2 ? "shows" : "titles"), size: 13) }
+            HStack(alignment: .firstTextBaseline) { heading("Genre mix"); Spacer(); caption(mix.total.formatted() + (genreKind == 1 ? " movies" : genreKind == 2 ? " shows" : " titles"), size: 13) }
             Picker("Genre mix", selection: $genreKind) { Text("All").tag(0); Text("Movies").tag(1); Text("Shows").tag(2) }
                 .pickerStyle(.segmented).accessibilityIdentifier("stats-genre-kind")
-            ForEach(Array(mix.items.prefix(expandedGenres ? mix.items.count : 5).enumerated()), id: \.offset) { _, item in
-                Button { router.libraryGenre(item.genre) } label: { genreRow(item.genre, count: item.count, share: item.share) }.buttonStyle(.plain)
+            VStack(spacing: 0) {
+                ForEach(Array(mix.items.prefix(expandedGenres ? mix.items.count : 5).enumerated()), id: \.offset) { _, item in
+                    Button { router.libraryGenre(item.genre) } label: { genreRow(item.genre, count: item.count, share: item.share) }.buttonStyle(.plain)
+                }
+                if mix.items.count > 5 { Button { expandedGenres.toggle() } label: { genreRow(expandedGenres ? "Show top 5" : "All other genres", count: mix.otherCount, share: mix.otherShare) }.buttonStyle(.plain).accessibilityValue(expandedGenres ? "Expanded" : "Collapsed") }
             }
-            if mix.items.count > 5 { Button { expandedGenres.toggle() } label: { genreRow(expandedGenres ? "Show top 5" : "All other genres", count: mix.otherCount, share: mix.otherShare) }.buttonStyle(.plain).accessibilityValue(expandedGenres ? "Expanded" : "Collapsed") }
-            caption("Titles can have several genres, so these shares can add up to more than 100%.", size: 12)
+            caption("Titles can have several genres, so these can add up to more than 100%.", size: 12)
             if value.items.isEmpty { caption("No watched genres yet.") }
         }.statsPanel()
     }
@@ -503,14 +541,7 @@ struct StatsView: View {
         return (titles.count, items, others, Double(others) * 100 / Double(total))
     }
     private func genreRow(_ name: String, count: Int, share: Double) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(name).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Text("\(Int(share.rounded()))% · \(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-            }
-            Capsule().fill(Color.primary.opacity(0.08)).frame(height: 10).overlay(alignment: .leading) { GeometryReader { proxy in Capsule().fill(theme.accent).frame(width: proxy.size.width * min(1, share / 100)) } }
-        }.accessibilityElement(children: .combine).foregroundStyle(HomeStyle.ink).frame(minHeight: 44).contentShape(Rectangle())
+        StatsShareRow(name: name, share: share / 100, detail: "\(Int(share.rounded()))% · \(count)")
     }
 
     // MARK: Helpers
@@ -536,42 +567,17 @@ enum StatsAxis {
 }
 
 private extension View {
-    func statsPanel() -> some View { diaryPanel(padding: 18, radius: 22) }
+    func statsPanel() -> some View { diaryPanel(padding: 18, radius: 24) }
 }
 
 /// Calendar periods and the rolling 90-day range, with room for larger labels.
 private struct StatsRangeSelector: View {
     @Binding var selection: Period
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let ranges: [Period] = [.today, .week, .month, .ninetyDays, .year, .all]
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 3) {
-                ForEach(ranges) { range in segment(range) }
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 4) {
-                ForEach(ranges) { range in segment(range) }
-            }
-        }
-        .padding(3).background { DiaryControlSurface(shape: RoundedRectangle(cornerRadius: 24), field: true) }
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: selection)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("stats-range")
-    }
-    private func segment(_ range: Period) -> some View {
-        Button { selection = range } label: {
-            Text(label(range)).font(.footnote.weight(.semibold)).fixedSize(horizontal: true, vertical: true)
-                .padding(.horizontal, 4).frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                .background {
-                    if selection == range {
-                        // Match the Native category thumb so it stays visible on the control surface.
-                        Capsule().fill(ThemeStore.current.native ? ThemePalette.adaptive(dark: 0.4, light: 1) : Color(uiColor: .systemGray4))
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(selection == range ? HomeStyle.primary : HomeStyle.secondary)
-        .accessibilityAddTraits(selection == range ? .isSelected : [])
+        // (Six equal parts: "Today" stood in a ball of its own on a tall bar.)
+        SlimSwitch(segments: ranges.map { NativeSegment(value: $0, title: label($0), id: "stats-range-" + $0.rawValue) }, selection: $selection)
+            .accessibilityElement(children: .contain).accessibilityLabel("Chart range").accessibilityIdentifier("stats-range")
     }
     private func label(_ value: Period) -> String { switch value { case .week: "Week"; case .month: "Month"; case .ninetyDays: "90D"; case .year: "Year"; case .all: "All"; case .today: "Today" } }
 }

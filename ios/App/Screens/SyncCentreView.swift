@@ -31,7 +31,7 @@ struct SyncCentreItem: Identifiable {
     /// What deleting its card takes away (owner, 24 Dec 2026: swipe a card left or right).
     enum Removal: Equatable {
         case write(SyncProviderKind, SyncPayload, failure: UUID?)
-        case simkl(String), waitingAnime(String), notKeptAnime(String), jelly(JellyFinish)
+        case simkl(String), waitingAnime(String, UUID?), notKeptAnime(String), jelly(JellyFinish)
         /// Only a record: nothing was to be sent for it.
         case receipt(UUID), summary(SyncProviderKind, String), difference(String)
     }
@@ -263,7 +263,7 @@ struct SyncCentreItem: Identifiable {
             items.append(Self(id: "anime-" + key, service: "AniList", title: names[key] ?? key, action: "Update anime",
                               state: state(conflict: false, error: problem),
                               detail: AniListSyncAccount.shared.canSend ? problem : "Check your account and enable saving to AniList.",
-                              retry: ready ? .anime(key) : nil, removal: .waitingAnime(key)))
+                              retry: ready ? .anime(key) : nil, removal: .waitingAnime(key, anime.revision(key))))
         }
         for item in anime.notKept where !waiting.contains(item.key) {
             items.append(Self(id: item.id, service: "AniList", title: item.label, action: "Not kept",
@@ -286,21 +286,21 @@ struct SyncCentreItem: Identifiable {
         default: return "\(title): “\(action)” won’t be sent to \(service). Your diary keeps the change."
         }
     }
-    /// Takes the entry away. False when it's on its way right now, or gone already.
-    @MainActor func delete(_ store: DiaryStore) -> Bool {
+    /// Takes the entry away, unless it's on its way right now or has changed since you were asked.
+    @MainActor func delete(_ store: DiaryStore) -> SyncDeletion {
         switch removal {
-        case .receipt(let id): SyncActivity.shared.removeReceipt(id)
-        case .summary(let provider, let line): DeadLetters.remove(provider, legacy: line)
-        case .difference(let key): SyncActivity.shared.dismiss(key)
-        case .jelly(let entry): JellyDiaryQueue.shared.remove(entry)
+        case .receipt(let id): SyncActivity.shared.removeReceipt(id) ? .deleted : .gone
+        case .summary(let provider, let line): DeadLetters.remove(provider, legacy: line) ? .deleted : .gone
+        case .difference(let key): SyncActivity.shared.dismiss(key) ? .deleted : .gone
+        case .jelly(let entry): JellyDiaryQueue.shared.delete(entry)
         case .simkl(let id): SimklMirror.shared.drop(id)
-        case .waitingAnime(let key): AniListSync.shared.drop(waiting: key)
+        case .waitingAnime(let key, let revision): AniListSync.shared.drop(waiting: key, revision: revision)
         case .notKeptAnime(let id): AniListSync.shared.drop(notKept: id)
         case .write(_, _, let failure?): SyncActivity.shared.remove(failure)
-        case .write(let provider, .mirror(let entry), nil): store.dropMirror(entry.id, provider: provider)
+        case .write(let provider, .mirror(let entry), nil): store.dropMirror(entry, provider: provider)
         case .write(_, .trakt(let write), nil): TraktDirectStore.shared.drop(write)
         case .write(_, .tracker(let tracker, let write), nil): TrackerPreviewStore.shared.drop(tracker, write)
-        case nil: false
+        case nil: .gone
         }
     }
 }
@@ -402,6 +402,7 @@ struct SyncCentreView: View {
                 }
                 if !store.isPreview, let error = SyncActivity.shared.storageError { SettingsFootnote(text: error) }
                 if !store.isPreview, let error = JellyDiaryQueue.shared.storageError { SettingsFootnote(text: error) }
+                if !store.isPreview, store.outboxDamaged { SettingsFootnote(text: "Some waiting edits couldn’t be read, so they won’t be sent. Check your latest changes on your trackers.") }
                 if let notice { SettingsFootnote(text: notice) }
                 if visible.isEmpty {
                     ContentUnavailableView {
@@ -427,6 +428,7 @@ struct SyncCentreView: View {
                 if !visible.isEmpty { NavigationLink(value: AppDestination.connections) { SettingsLinkLabel(text: "Manage connections") } }
             }.padding(.horizontal, 16).padding(.bottom, 44)
         }.diaryScreenBackground().diaryPageNavigation("Sync Centre")
+            .onDisappear { store.clearDamagedOutbox() }
             .onChange(of: service) { pages = SyncCentrePages() }
             .onChange(of: status) { pages = SyncCentrePages() }
             .alert("Retry this saved edit?", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
@@ -438,7 +440,7 @@ struct SyncCentreView: View {
                      : "\(item.title) on \(item.service). This can replace a newer change to the same title.")
             }
             .alert("Remove this watch?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { entry in
-                Button("Remove", role: .destructive) { JellyDiaryQueue.shared.remove(entry) }
+                Button("Remove", role: .destructive) { withAnimation(.smooth(duration: 0.32)) { notice = JellyDiaryQueue.shared.delete(entry).notice(entry.label ?? "This video") } }
                 Button("Cancel", role: .cancel) {}
             } message: { entry in
                 Text("\(entry.label ?? "This video") won’t be added to your diary.")
@@ -454,7 +456,7 @@ struct SyncCentreView: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--ui-sync-cards") { SyncCentreSample.items.removeAll { $0.id == item.id }; deleted += 1; swiped = nil; return }
             #endif
-            if !item.delete(store) { notice = "\(item.title) is being sent right now. Try again in a moment." }
+            notice = item.delete(store).notice(item.title)
             deleted += 1; swiped = nil
         }
     }

@@ -55,7 +55,7 @@ struct SwipeAway: ViewModifier {
                     }
                     .foregroundStyle(.white).scaleEffect(ready && !reduceMotion ? 1.14 : 1).animation(.snappy(duration: 0.2), value: ready)
                     .frame(width: Self.rest).frame(maxHeight: .infinity).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHidden(open != id).accessibilityLabel("Delete").accessibilityIdentifier("swipe-delete")
+                }.buttonStyle(.plain).disabled(!enabled).accessibilityHidden(open != id).accessibilityLabel("Delete").accessibilityIdentifier("swipe-delete")
             }
     }
     private func settle(_ value: CGFloat) { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { offset = value } }

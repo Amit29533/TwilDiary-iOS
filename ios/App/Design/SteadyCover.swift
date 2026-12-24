@@ -41,11 +41,13 @@ private struct SteadyCover<Item: Identifiable, Cover: View>: ViewModifier {
     func body(content: Content) -> some View {
         content.onChange(of: item?.id, initial: true) { _, _ in
             guard let item else { stage.close(); return }
+            // This opening's own: one that was closing went on asking for a second, and closed the next too.
+            let ticket = UUID()
             stage.open(AnyView(SteadyCoverScene { cover(item) }
                 .environment(store).environment(router).environment(\.locale, locale).dynamicTypeSize(textSize)
-                .environment(\.closeCover, { [weak stage] in stage?.leave() })
+                .environment(\.closeCover, { [weak stage] in stage?.leave(ticket) })
                 .tint(ThemeStore.accent).buttonBorderShape(.capsule)),
-                still: still, slides: slides, closing: { self.item = nil }, closed: onDismiss)
+                ticket: ticket, still: still, slides: slides, closing: { self.item = nil }, closed: onDismiss)
         }
     }
 }
@@ -67,8 +69,9 @@ private struct SteadyCoverScene<Content: View>: View {
 @MainActor private final class SteadyCoverStage {
     private weak var shown: SteadyCoverController?
     private var waiting: Task<Void, Never>?
+    private var ticket: UUID?
 
-    func open(_ content: AnyView, still: Bool, slides: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
+    func open(_ content: AnyView, ticket: UUID, still: Bool, slides: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
         waiting?.cancel()
         let next = SteadyCoverController(rootView: content)
         next.still = still
@@ -81,6 +84,7 @@ private struct SteadyCoverScene<Content: View>: View {
         // Another one in its place: the first closes without a word to the page.
         if let shown { shown.closing = {}; shown.closed = {}; shown.dismiss(animated: false) }
         shown = next
+        self.ticket = ticket
         // Just after SwiftUI's own update, not inside it; or, chosen in a menu or sheet that's still
         // closing, once that has gone (UIKit presents nothing over it).
         waiting = Task { [weak self] in
@@ -93,8 +97,8 @@ private struct SteadyCoverScene<Content: View>: View {
         }
     }
     /// Closed from inside, at once.
-    func leave() {
-        guard let shown, shown.presentingViewController != nil, !shown.isBeingDismissed else { return }
+    func leave(_ ticket: UUID) {
+        guard ticket == self.ticket, let shown, shown.presentingViewController != nil, !shown.isBeingDismissed else { return }
         shown.dismiss(animated: false)
     }
     /// The page let go of it (closed from inside, it's on its way already).

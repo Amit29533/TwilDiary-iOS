@@ -62,10 +62,13 @@ import UIKit
             }
         }
     }
-    /// Every save still waiting or under way, finished.
+    /// Every save still waiting or under way, finished: one asked for meanwhile too (it was forgotten, and
+    /// iOS could suspend the app with the newest edit unwritten).
     static func finish() async {
-        for task in inFlight.values { await task.value }
-        inFlight = [:]
+        while let (url, task) = inFlight.first {
+            await task.value
+            if inFlight[url] == task { inFlight[url] = nil }
+        }
     }
     /// The app went to the background: the saves still waiting are written before iOS suspends it (with
     /// the time iOS gives for that), so an edit made just before isn't lost if the app is then closed.

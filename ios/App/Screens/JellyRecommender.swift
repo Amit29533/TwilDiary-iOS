@@ -429,6 +429,98 @@ extension JellyRecommender {
     }
 }
 
+// MARK: A folder of your own videos
+
+extension JellyRecommender {
+    /// Its rows (owner's idea, 24 Dec 2026): what you stopped partway, then rows named after words of the videos'
+    /// own names, files and subfolders ("Top picks from River"), quick ones, and some to watch again. A word on
+    /// one or two videos has its row filled up with the closest to them (the same subfolder, days or length).
+    /// The words change each day; no video is in more than two of the rows.
+    static func folder(_ library: String, name: String = "", in index: JellyLibraryIndex, day: String = today) -> [JellyTheme] {
+        var copies = Set<String>()
+        let all = index.entries.filter { $0.library == library && ["Movie", "Series", "Video"].contains($0.item.kind) && copies.insert($0.duplicateKey).inserted }
+        guard all.count >= 3 else { return [] }
+        var random = SeededRandom(seed: SeededRandom.hash("folder" + library + day)), rows: [JellyTheme] = [], used: [String: Int] = [:]
+        func row(_ id: String, _ title: String, _ entries: [JellyIndexEntry], least: Int = 3, most: Int = 15) -> JellyTheme? {
+            let free = entries.filter { used[$0.item.Id, default: 0] < 2 }
+            guard free.count >= least else { return nil }
+            let shown = Array(free.prefix(most))
+            for entry in shown { used[entry.item.Id, default: 0] += 1 }
+            return JellyTheme(id: id, title: title, items: shown.map(\.item), all: free.map(\.item))
+        }
+        let keep = row("folder-keep", "Keep watching", all.filter(\.started).sorted { ($0.lastPlayed ?? .distantPast) > ($1.lastPlayed ?? .distantPast) }, least: 1)
+        // (Shown last, made first: the rows of words would have used up their videos.)
+        let quick = all.count < 8 ? nil : row("folder-quick", "Quick ones", all.filter { !$0.played && $0.minutes > 0 }.sorted { $0.minutes < $1.minutes }, most: max(3, min(15, all.count / 3)))
+        let again = row("folder-again", "Watch again", all.filter(\.played).sorted { ($0.lastPlayed ?? .distantPast) < ($1.lastPlayed ?? .distantPast) })
+
+        // The words: not the folder's own name, nor one most of its videos have (that says nothing of any).
+        let tagger = NLTagger(tagSchemes: [.lemma]), own = Set(JellyWords.words(name, tagger: tagger).map(\.0))
+        var with: [String: [Int]] = [:], written: [String: String] = [:]
+        for (offset, entry) in all.enumerated() {
+            for (root, word) in entry.words where root.count >= 3 && !own.contains(root) && root.contains(where: \.isLetter) {
+                with[root, default: []].append(offset); written[root] = written[root] ?? word
+            }
+        }
+        let most = max(3, all.count * 3 / 5)
+        // Words on several videos first; among as many, a different one each day.
+        let words = with.filter { $0.value.count <= most }.keys.sorted().shuffled(using: &random).sorted { min(3, with[$0]?.count ?? 0) > min(3, with[$1]?.count ?? 0) }
+        let shared = commonFolder(all)
+        var taken = Set<Int>(), turn = 0
+        for word in words where turn < 3 {
+            let members = with[word] ?? []
+            // Another word for the same videos would make the same row again.
+            guard members.contains(where: { !taken.contains($0) }) else { continue }
+            taken.formUnion(members)
+            var picked = members.map { all[$0] }
+            switch turn {
+            case 0: picked.sort { rank($0) > rank($1) }
+            case 1: picked.sort { liked($0) != liked($1) ? liked($0) > liked($1) : rank($0) > rank($1) }
+            default: picked.shuffle(using: &random)
+            }
+            // (Fewer in a small folder: two rows of eight had every video of eleven in them twice.)
+            let full = max(3, min(8, all.count / 3 + 1))
+            if picked.count < full {
+                let here = Set(members), seeds = picked
+                var near: [(entry: JellyIndexEntry, score: Double)] = []
+                for (offset, entry) in all.enumerated() where !here.contains(offset) {
+                    let score = seeds.map { closeness(entry, $0, shared: shared) }.max() ?? 0
+                    near.append((entry, score + Double.random(in: 0..<0.4, using: &random)))
+                }
+                picked += near.sorted { $0.score > $1.score }.prefix(full - picked.count).map(\.entry)
+            }
+            // (One of its own videos at least: with those in two rows already, the word would name a row of others.)
+            guard members.contains(where: { used[all[$0].item.Id, default: 0] < 2 }) else { continue }
+            let title = ["Top picks from ", "Must watch from ", "Random suggestions from "][turn] + capitalised(written[word] ?? word)
+            if let made = row("folder-word-" + word, title, picked) { rows.append(made); turn += 1 }
+        }
+        return [keep].compactMap { $0 } + rows + [quick, again].compactMap { $0 }
+    }
+    /// Not seen yet, then the better rated.
+    private static func rank(_ entry: JellyIndexEntry) -> Double { (entry.played ? 0 : 20) + (entry.item.CommunityRating ?? 0) }
+    private static func liked(_ entry: JellyIndexEntry) -> Double { (entry.item.UserData?.IsFavorite == true ? 20 : 0) + (entry.item.CommunityRating ?? 0) }
+    private static func capitalised(_ word: String) -> String { word.prefix(1).uppercased() + word.dropFirst() }
+    /// The subfolder most of them are in: being in it too says nothing.
+    private static func commonFolder(_ entries: [JellyIndexEntry]) -> String? {
+        Dictionary(grouping: entries, by: \.folder).max { $0.value.count < $1.value.count }.flatMap { $0.value.count * 2 > entries.count ? $0.key : nil }
+    }
+    private static func closeness(_ a: JellyIndexEntry, _ b: JellyIndexEntry, shared: String?) -> Double {
+        var score = 0.0
+        if !a.folder.isEmpty, a.folder == b.folder, a.folder != shared { score += 2 }
+        if let x = a.date, let y = b.date {
+            let days = abs(x.timeIntervalSince(y)) / 86_400
+            score += days <= 3 ? 2 : days <= 30 ? 1 : 0
+        }
+        score += min(1.5, Double(Set(a.words.keys).intersection(b.words.keys).count) * 0.5)
+        if a.minutes > 0, b.minutes > 0, max(a.minutes, b.minutes) / min(a.minutes, b.minutes) < 1.5 { score += 0.5 }
+        return score
+    }
+    /// Whether a library's titles are mostly its owner's own videos, whatever kind it was set up as.
+    static func isOwn(_ library: String, in index: JellyLibraryIndex) -> Bool {
+        let all = index.entries.filter { $0.library == library }
+        return !all.isEmpty && all.count(where: \.titled) * 2 < all.count
+    }
+}
+
 // MARK: Keeping it
 
 /// The index for the server and user, built in the background once and kept for a quarter of an hour.

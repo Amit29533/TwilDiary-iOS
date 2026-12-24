@@ -55,7 +55,7 @@ import TwilDiaryCore
     func mayShow(_ route: CatalogRoute) -> Bool { CinesPicks.rested(saved.titles[CinesPicks.key(route)], now: now()) }
     func hidden(_ route: CatalogRoute) -> Bool { saved.titles[CinesPicks.key(route)]?.hidden == true }
     /// Whether this very clip was on screen before, or the same trailer from another channel.
-    func seen(_ clip: CinesClip) -> Bool { CinesPicks.stamps(clip).contains { saved.clips[$0] != nil } }
+    func seen(_ clip: CinesClip) -> Bool { CinesPicks.had(clip) { saved.clips[$0] != nil } }
     func liking(_ route: CatalogRoute) -> Double { saved.titles[CinesPicks.key(route)]?.liking ?? 0 }
 
     /// On screen for a moment: it won't come again, and its title rests.
@@ -177,14 +177,34 @@ enum CinesPicks {
     /// What a clip is remembered by: its video, and for a trailer or teaser its title and which one it is
     /// ("season 3", "trailer 2"). TMDB, Netflix and Netflix K-Content each list the same trailer as a
     /// video of their own.
+    /// A show's later season has an "Official Trailer" too, with no number in its name: when it was put up
+    /// tells them apart ("@2026-01", and the month after for one put up again elsewhere; "@" for one whose
+    /// source gives no date).
     static func stamps(_ clip: CinesClip) -> [String] {
+        guard let base = trailer(clip) else { return [clip.id] }
+        return [clip.id, base] + (months(clip) ?? [""]).map { base + "@" + $0 }
+    }
+    /// Whether what's kept (`kept`: of a stamp) has this clip, or the same trailer from another channel.
+    static func had(_ clip: CinesClip, _ kept: (String) -> Bool) -> Bool {
+        if kept(clip.id) { return true }
+        guard let base = trailer(clip) else { return false }
+        guard clip.route.kind == .tv, let months = months(clip) else { return kept(base) }
+        return (months + [""]).contains { kept(base + "@" + $0) }
+    }
+    private static func months(_ clip: CinesClip) -> [String]? {
+        let parts = (clip.published ?? "").prefix(7).split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 2, (1...12).contains(parts[1]) else { return nil }
+        let after = parts[1] == 12 ? (parts[0] + 1, 1) : (parts[0], parts[1] + 1)
+        return [(parts[0], parts[1]), after].map { String(format: "%04d-%02d", $0.0, $0.1) }
+    }
+    private static func trailer(_ clip: CinesClip) -> String? {
         // (Without the title's own name: the 3 in "3 Body Problem" isn't a season.)
         let words = CinesChannels.comparable(clip.video ?? clip.kind).replacingOccurrences(of: CinesChannels.comparable(clip.name), with: " ")
         let kind = clip.kind.lowercased()
-        guard kind.contains("trailer") || kind.contains("teaser") else { return [clip.id] }
+        guard kind.contains("trailer") || kind.contains("teaser") else { return nil }
         let numbers = words.split(separator: " ").compactMap { Int($0) }.filter { $0 < 100 }
         let what = kind.contains("teaser") ? "teaser" : words.contains("final trailer") ? "final" : "trailer"
-        return [clip.id, key(clip.route) + "|" + what + numbers.map { "|\($0)" }.joined()]
+        return key(clip.route) + "|" + what + numbers.map { "|\($0)" }.joined()
     }
 
     /// Days a title rests after its clip was on screen: longer each time it comes up and isn't taken up.
@@ -245,7 +265,9 @@ enum CinesPicks {
         }
     }
     static func kind(_ series: Bool, anime: Bool) -> String { anime ? "anime" : series ? "show" : "movie" }
-    static func taste(_ workspace: Workspace, learned: [String: Double], now: Date) -> Taste {
+    static func taste(_ workspace: Workspace, learned: [String: Double], now: Date) -> Taste { read(workspace, learned: learned, now: now).taste }
+    /// Your taste, and what the diary says of each title (worked out once: it goes through every watch).
+    static func read(_ workspace: Workspace, learned: [String: Double], now: Date) -> (taste: Taste, signals: [String: JellyTaste.Signal]) {
         let signals = JellyTaste.build(workspace, now: now).signals
         var genre: [String: Double] = [:], kinds: [String: Double] = [:]
         for title in workspace.titles where title.deletedAt == nil {
@@ -259,7 +281,7 @@ enum CinesPicks {
         }
         var taste = Taste(genres: scaled(genre), kinds: scaled(kinds))
         for (name, step) in learned { taste.genres[name] = min(1, max(-1, (taste.genres[name] ?? 0) + step)) }
-        return taste
+        return (taste, signals)
     }
 
     // MARK: Order

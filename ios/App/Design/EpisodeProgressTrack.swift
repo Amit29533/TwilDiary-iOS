@@ -12,7 +12,8 @@ struct EpisodeProgressTrack: View {
             EpisodeSegmentShape(segments: segments, state: .next).fill(theme.accent.opacity(0.3608))
             EpisodeSegmentShape(segments: segments, state: .watched).fill(theme.accent)
         }
-        .frame(height: 12)
+        // Pieces 8 pt tall, in 44 pt to drag.
+        .frame(height: 9.6)
         .frame(height: 44)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Season \(season) episodes watched")
@@ -34,7 +35,8 @@ private struct EpisodeSegmentShape: Shape {
             let piece = CGRect(x: rect.minX + CGFloat(index * 12 + 1) * unit,
                                y: rect.minY + rect.height / 12,
                                width: 9 * unit, height: rect.height * 10 / 12)
-            path.addRoundedRect(in: piece, cornerSize: CGSize(width: 3 * unit, height: rect.height / 4))
+            let corner = min(piece.width, piece.height) / 2
+            path.addRoundedRect(in: piece, cornerSize: CGSize(width: corner, height: corner))
         }
         return path
     }

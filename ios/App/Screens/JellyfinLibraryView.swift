@@ -169,12 +169,14 @@ struct JellyfinPoster<Fallback: View>: View {
     }
 }
 
+/// As tall as what's in it: at half height one file left most of the sheet empty (owner's screenshot).
 struct TitleFileSheet<Rows: View>: View {
     @Binding var presented: Bool
-    var hasPaths = false
     @ViewBuilder let rows: () -> Rows
     @Environment(AppRouter.self) private var router
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var content: CGFloat = 146
+    /// The title bar over it.
+    @State private var chrome: CGFloat = 70
 
     var body: some View {
         NavigationStack {
@@ -187,13 +189,15 @@ struct TitleFileSheet<Rows: View>: View {
                     }.font(.app(size: 14, weight: .semibold)).frame(minHeight: 48)
                         .accessibilityIdentifier("title-all-files")
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20).padding(.vertical, 12)
+                    .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 14)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { content = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .ignoresSafeArea(.container, edges: .bottom)
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { chrome = $0 }
             .navigationTitle("File locations").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { presented = false } } }
-        }.presentationDetents(hasPaths || typeSize.isAccessibilitySize
-                              ? [.medium, .large] : [.height(216)])
+        }.presentationDetents([.height(min(max(content, 90) + chrome - SheetFit.foot, SheetFit.maxHeight))])
             .presentationDragIndicator(.visible)
     }
 }

@@ -21,7 +21,7 @@ import WebKit
     /// The video playing (or about to).
     private(set) var current: String?
     private(set) var progress: Double = 0
-    /// How much of the clip has been watched, 0 to 1, and more once it goes round again.
+    /// How much of the clip has played, 0 to 1, and more once it goes round again.
     private(set) var watched: Double = 0
     /// The clip's length in seconds (0 until YouTube says).
     private(set) var duration: Double = 0
@@ -59,6 +59,13 @@ import WebKit
     @ObservationIgnored private var stuck = 0
     /// Where the clip was as iOS closed the page, in seconds.
     @ObservationIgnored private var resumeAt = 0.0
+    /// Each clip handed to the page, by number: what the page still says of the one before isn't about this one.
+    @ObservationIgnored private var turn = 0
+    /// The clip is in the page (one asked for while the page is out of sight waits until it's back).
+    @ObservationIgnored private var loaded = false
+    /// Seconds of the clip that played, and where it was last heard to be: a drag along the bar isn't watching.
+    @ObservationIgnored private var played = 0.0
+    @ObservationIgnored private var heardAt = 0.0
     /// How long each load of the page may take to get ready, in seconds. After the last, it goes on
     /// only for a clip that's wanted now.
     @ObservationIgnored var patience: [Double] = [6, 10, 20]
@@ -92,11 +99,12 @@ import WebKit
         stuck = 0
         resumeAt = 0
         progress = 0
-        watched = 0
+        watched = 0; played = 0; heardAt = 0
         duration = 0
         playing = false
         paused = false
         ended = false
+        loaded = false
         guard ready else { start(); return }
         load(id)
     }
@@ -119,11 +127,12 @@ import WebKit
         guard duration > 0 else { return }
         let value = min(1, max(0, fraction))
         progress = value
+        heardAt = value * duration
         run("player.seekTo(\(value * duration), true)")
     }
     /// Once more from the start (a clip that played to its end).
     func replay() {
-        guard current != nil else { return }
+        guard current != nil, !away else { return }
         ended = false; paused = false
         run("player.seekTo(0, true);player.playVideo()")
     }
@@ -143,22 +152,32 @@ import WebKit
     }
     func stop() {
         run("player.stopVideo()")
-
+        // Nothing the page says from here on counts, nor may it turn the sound on.
+        turn += 1
+        loaded = false
+        unmutesOnStart = false
         current = nil
         progress = 0
-        playing = false
+        playing = false; paused = false; ended = false
     }
     private func resume() {
-        paused = false
+        paused = false; ended = false
         // The page went meanwhile (see pageClosed): loaded again, it plays the clip by itself.
         guard ready else { if current != nil { start() }; return }
+        // Asked for while it was out of sight: now.
+        guard loaded else { if let current { load(current, at: resumeAt) }; return }
         run("player.playVideo()")
     }
     private func load(_ id: String, at seconds: Double = 0) {
+        // Out of sight, nothing starts: YouTube often let the pause sent after it go, and it played on, heard
+        // from another page.
+        guard !away else { resumeAt = seconds; loaded = false; return }
         resumeAt = 0
+        loaded = true
+        turn += 1
+        heardAt = seconds
         // The id was checked against YouTube's id characters when the feed read it.
-        run("player.loadVideoById('\(id)',\(max(0, seconds)));" + (muted ? "player.mute();" : "player.unMute();"))
-        if away { run("player.pauseVideo()") }
+        run("turn=\(turn);player.loadVideoById('\(id)',\(max(0, seconds)));" + (muted ? "player.mute();" : "player.unMute();"))
     }
     private func run(_ script: String) {
         guard ready else { return }
@@ -195,11 +214,16 @@ import WebKit
     }
     private func freshPage(wanted: Bool = true) {
         waiting?.cancel()
-        ready = false; started = false; tries = 0
+        ready = false; started = false; tries = 0; loaded = false
         if wanted { start() }
     }
     fileprivate func received(_ body: Any) {
         guard let message = body as? [String: Any], let event = message["e"] as? String else { return }
+        // About the clip before, or one that's been stopped (an error of its blocked the next clip for good).
+        if ["state", "time", "error"].contains(event) {
+            guard current != nil, loaded else { return }
+            if let number = message["n"] as? Int, number != turn { return }
+        }
         switch event {
         case "ready":
             ready = true
@@ -207,6 +231,7 @@ import WebKit
             if let current { load(current, at: resumeAt) }
         case "state":
             let state = message["v"] as? Int ?? -1
+            if state == 1, away { run("player.pauseVideo()"); return } // started after you'd left the page
             if state == 1 { // playing
                 playing = true; paused = false; stuck = 0
                 if unmutesOnStart { unmutesOnStart = false; muted = false }
@@ -215,16 +240,18 @@ import WebKit
             // Loaded but not started (-1) or cued (5): asked to play at once, not at the next retry.
             if keepsStarting, state == -1 || state == 5, current != nil, !away { run("player.playVideo()") }
             if state == 0 {
+                // The last moment, which no report came for.
+                count(to: duration)
+                heardAt = 0
                 // Ended: again from the start, as a reel does; a trailer just ends.
-                watched = max(1, watched.rounded(.down) + 1)
-                if loops { run("player.seekTo(0, true);player.playVideo()") } else { ended = true; playing = false }
+                if loops { if !away { run("player.seekTo(0, true);player.playVideo()") } } else { ended = true; playing = false }
             }
         case "time":
             guard let time = message["t"] as? Double, let duration = message["d"] as? Double, duration > 0 else { return }
             if self.duration != duration { self.duration = duration }
             let value = min(1, max(0, time / duration))
             if abs(value - progress) > 0.002 { progress = value }
-            watched = max(watched, watched.rounded(.down) + value)
+            count(to: time)
         case "error":
             if let current { refused.insert(current); CinesFeed.markFailed(current) }
         case "apiFailed":
@@ -233,6 +260,15 @@ import WebKit
             if !ready { waitForPage(min(2 * Double(tries + 1), patience[min(tries, patience.count - 1)])) }
         default: break
         }
+    }
+
+    /// What played since the last report (they come at least twice a second): a jump along the bar doesn't count.
+    private func count(to time: Double) {
+        let step = time - heardAt
+        heardAt = time
+        guard step > 0, step < 2.5, duration > 0 else { return }
+        played += step
+        watched = played / duration
     }
 
     private func makeWeb() -> WKWebView {
@@ -301,7 +337,9 @@ import WebKit
             // the video itself (a hidden box's child can still be shown, so the video stays).
             'body *{visibility:hidden!important}video{visibility:visible!important}'+
             '.html5-video-container{width:100%!important;height:100%!important}'+
-            'video.html5-main-video{width:100%!important;height:100%!important;left:0!important;top:0!important;object-fit:contain!important}';
+            // From the frame's own corner: YouTube's iPhone player moves itself clear of the Dynamic Island, and a
+            // video over the whole screen sat 59 points to the right (owner's screenshot).
+            'video.html5-main-video{position:fixed!important;width:100vw!important;height:100vh!important;left:0!important;top:0!important;margin:0!important;transform:none!important;object-fit:contain!important}';
           function add(){
             var d=document;if(d.getElementById('__cines'))return;
             var s=d.createElement('style');s.id='__cines';s.textContent=css;
@@ -323,8 +361,8 @@ import WebKit
         <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
         <style>html,body{margin:0;padding:0;background:transparent;width:100%;height:100%;overflow:hidden}#player{position:absolute;top:0;left:0;width:100%;height:100%}</style>
         </head><body><div id="player"></div><script>
-        var player,ready=false,tick=null;
-        function send(m){try{window.webkit.messageHandlers.cines.postMessage(m)}catch(e){}}
+        var player,ready=false,tick=null,turn=0;
+        function send(m){m.n=turn;try{window.webkit.messageHandlers.cines.postMessage(m)}catch(e){}}
         var tag=document.createElement('script');tag.src="https://www.youtube.com/iframe_api";tag.onerror=function(){send({e:'apiFailed'})};document.head.appendChild(tag);
         function onYouTubeIframeAPIReady(){
           player=new YT.Player('player',{width:'100%',height:'100%',

@@ -27,6 +27,9 @@ struct JellyPlayButton: View {
         tmdb = route.id; movie = route.kind == .movie; self.titleID = titleID
     }
 
+    /// Whether a title's page has this button (it is then the page's one filled button).
+    static func shows(_ title: MediaTitle) -> Bool { JellyPlayButton(title: title).shows }
+    var shows: Bool { JellySpace.client != nil && entry != nil }
     /// The title in the Jellyfin list this iPhone keeps (matched by TMDB id and type).
     private var entry: JellyfinEntry? {
         if let titleID, let linked = JellyfinShelf.shared.entries.first(where: {

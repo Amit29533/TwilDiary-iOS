@@ -23,6 +23,8 @@ struct CinesClip: Identifiable, Hashable, Sendable {
     var short = false
     /// The video's own name ("Season 3 | Official Trailer"), when its source says.
     var video: String? = nil
+    /// When it was put up ("2026-01-15T…"), when its source says.
+    var published: String? = nil
     /// Why it's here ("Because you loved Dark"), its score, and what it's about.
     var why: String? = nil
     var rating: Double? = nil
@@ -72,6 +74,8 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
     let tab: CinesTab
     private var exhausted = false
     private var fills = 0
+    /// Titles whose videos couldn't be asked for, and how often: they're tried again.
+    private var missed: [CatalogRoute: Int] = [:]
     private var queue: [Candidate] = []
     private var seenTitles = Set<String>()
     private var seenClips = Set<String>()
@@ -81,6 +85,8 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
     private var seeds: [Seed] = []
     private var liked: [(kind: MediaKind, id: Int, name: String)] = []
     private var taste = CinesPicks.Taste()
+    /// What the diary says of each title, from the same reading.
+    private var signals: [String: JellyTaste.Signal] = [:]
     // The official channels: those still to read (this tab's), and matched clips waiting.
     private var channelsLeft: [CinesChannels.Channel]?
     private var channelClips: [CinesClip] = []
@@ -136,7 +142,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         clips.removeAll { memory.seen($0) || !memory.mayShow($0.route) }
         channelClips.removeAll { memory.seen($0) || !memory.mayShow($0.route) }
         mine = nil; sceneTitles = nil; channelsLeft = nil
-        seenTitles = []; exhausted = false
+        seenTitles = []; exhausted = false; fills = 0; missed = [:]
     }
     /// Back on this tab: what you've had in another since leaves it, from the clip you were on down.
     func refresh(keeping id: String?) {
@@ -156,7 +162,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         clips = []; channelClips = []; queue = []
         mine = nil; sceneTitles = nil; channelsLeft = nil; channelPages = [:]
         seenTitles = []; seenClips = []; sides = [:]; sidesAsked = []
-        exhausted = false; fills = 0; dry = false; failure = nil
+        exhausted = false; fills = 0; missed = [:]; dry = false; failure = nil
     }
 
     /// More clips when the feed is within a few of its end (and the first ones on opening).
@@ -174,7 +180,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         var rounds = 0
         // Off the main thread: it goes through every watch, and more is loaded as you swipe.
         let diary = store.workspace, learned = memory.saved.genres, now = store.now
-        taste = await Task.detached(priority: .userInitiated) { CinesPicks.taste(diary, learned: learned, now: now) }.value
+        (taste, signals) = await Task.detached(priority: .userInitiated) { CinesPicks.read(diary, learned: learned, now: now) }.value
         if tab == .forYou { await searchScenes(store, token: token) }
         // More rounds than it took before: what you've seen is passed over.
         while clips.count < before + 8, rounds < 7, !Task.isCancelled {
@@ -193,7 +199,17 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
             if !queue.isEmpty {
                 let batch = Array(queue.prefix(8))
                 queue.removeFirst(batch.count)
-                found = await videos(batch, token: token)
+                let (clips, unread, problem) = await videos(batch, token: token)
+                found = clips
+                // The connection dropped: those wait their turn again (they were gone, and the feed said it had
+                // come to its end).
+                let again = unread.filter { missed[$0.route, default: 0] < 3 }
+                for title in again { missed[title.route, default: 0] += 1 }
+                queue += again
+                if clips.isEmpty, unread.count == batch.count, let problem {
+                    fetchFailed = true
+                    if !Task.isCancelled, self.clips.count == before, channelClips.isEmpty { failure = FriendlyError.message(problem) }
+                }
             }
             await channelsRead
             // Up to four of the channels' clips a round, mixed in with TMDB's.
@@ -202,7 +218,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
             let failed = Self.failed
             var fresh = Self.mixed(found, fromChannels).filter { clip in
                 !failed.contains(clip.id) && memory.mayShow(clip.route) && !memory.seen(clip)
-                    && CinesPicks.stamps(clip).allSatisfy { !seenClips.contains($0) }
+                    && !CinesPicks.had(clip, seenClips.contains)
             }
             if fresh.isEmpty, queue.isEmpty, exhausted, channelsLeft?.isEmpty != false, channelClips.isEmpty { break }
             // With a YouTube key, YouTube says first which of them play here (1 unit a batch), and how
@@ -259,7 +275,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         let failed = Self.failed
         for other in Self.pick(data, title: title) where found.count < 6 {
             let own = CinesPicks.stamps(other)
-            guard !failed.contains(other.id), !memory.seen(other), stamps.isDisjoint(with: own), CinesPicks.isClip(other.video ?? "", seconds: nil) else { continue }
+            guard !failed.contains(other.id), !memory.seen(other), !CinesPicks.had(other, stamps.contains), CinesPicks.isClip(other.video ?? "", seconds: nil) else { continue }
             stamps.formUnion(own); found.append(other)
         }
         if let key = CinesYouTube.key, !found.isEmpty, let statuses = await CinesYouTube.statuses(found.map(\.id), key: key, region: CinesYouTube.region) {
@@ -512,9 +528,9 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         return "Clip"
     }
 
-    nonisolated private static func clip(_ id: String, kind: String, title: Candidate, short: Bool = false, video: String? = nil) -> CinesClip {
+    nonisolated private static func clip(_ id: String, kind: String, title: Candidate, short: Bool = false, video: String? = nil, published: String? = nil) -> CinesClip {
         CinesClip(id: id, kind: kind, name: title.name, year: title.year, route: title.route, anime: title.anime, genres: title.genres,
-                  poster: title.poster, backdrop: title.backdrop, short: short, video: video, why: title.why, rating: title.rating, overview: title.overview)
+                  poster: title.poster, backdrop: title.backdrop, short: short, video: video, published: published, why: title.why, rating: title.rating, overview: title.overview)
     }
 
     // MARK: Titles
@@ -671,7 +687,6 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         while !plans.isEmpty || !seen.isEmpty { own += plans.prefix(2); plans = plans.dropFirst(2); own += seen.prefix(1); seen = seen.dropFirst(1) }
         mine = Array(own.filter { memory.mayShow($0.route) }.prefix(90))
 
-        let signals = JellyTaste.build(store.workspace, now: store.now).signals
         let strong = titles.compactMap { title -> (MediaTitle, Double)? in
             guard let id = title.tmdbId, ["watching", "completed"].contains(title.status),
                   let weight = signals[JellyTaste.key(id, movie: !title.isSeries)]?.weight, weight > 0.15 else { return nil }
@@ -740,23 +755,35 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
     // MARK: Videos
 
     /// One video for each title, read side by side: one you haven't had.
-    private func videos(_ titles: [Candidate], token: String) async -> [CinesClip] {
-        let found = await withTaskGroup(of: (Int, [CinesClip]).self) { group in
+    /// Those that couldn't be asked about come back too, with why.
+    private func videos(_ titles: [Candidate], token: String) async -> (clips: [CinesClip], unread: [Candidate], problem: Error?) {
+        let answers = await withTaskGroup(of: (Int, Result<[CinesClip], Error>).self) { group in
             for (index, title) in titles.enumerated() {
                 group.addTask {
                     let path = "\(title.route.kind == .movie ? "movie" : "tv")/\(title.route.id)/videos"
-                    guard let data = try? await TMDBDirect.data(path, query: ["include_video_language": title.anime ? "en,ja" : "en"], token: token) else { return (index, []) }
-                    return (index, Self.pick(data, title: title))
+                    do { return (index, .success(Self.pick(try await TMDBDirect.data(path, query: ["include_video_language": title.anime ? "en,ja" : "en"], token: token), title: title))) }
+                    catch { return (index, .failure(error)) }
                 }
             }
-            var found: [(Int, [CinesClip])] = []
-            for await result in group { found.append(result) }
-            return found.sorted { $0.0 < $1.0 }.map(\.1)
+            var all: [(Int, Result<[CinesClip], Error>)] = []
+            for await answer in group { all.append(answer) }
+            return all.sorted { $0.0 < $1.0 }
         }
         let failed = Self.failed
-        return found.compactMap { list in
-            list.first { !failed.contains($0.id) && !memory.seen($0) && CinesPicks.stamps($0).allSatisfy { !seenClips.contains($0) } }
+        var clips: [CinesClip] = [], unread: [Candidate] = [], problem: Error?
+        for (index, answer) in answers {
+            switch answer {
+            case .success(let list):
+                if let clip = list.first(where: { !failed.contains($0.id) && !memory.seen($0) && !CinesPicks.had($0, seenClips.contains) }) { clips.append(clip) }
+            case .failure(let error):
+                if Self.passes(error) { unread.append(titles[index]); problem = error }
+            }
         }
+        return (clips, unread, problem)
+    }
+    /// A failure that may be over the next time: no connection, a busy or failing server (tried three times).
+    nonisolated static func passes(_ error: Error) -> Bool {
+        !(error is CancellationError)
     }
 
     nonisolated private static let typeRank = ["Trailer": 0, "Teaser": 1, "Clip": 2, "Featurette": 3, "Opening Credits": 4, "Behind the Scenes": 5]
@@ -785,7 +812,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         while left.contains(where: { !$0.isEmpty }) {
             for index in left.indices where !left[index].isEmpty { chosen.append(left[index].removeFirst()) }
         }
-        return chosen.map { clip($0.key, kind: $0.label, title: title, video: $0.name) }
+        return chosen.map { clip($0.key, kind: $0.label, title: title, video: $0.name, published: $0.published) }
     }
 
     /// TMDB's genre ids (the same for every language and stable for years), movie and TV together.

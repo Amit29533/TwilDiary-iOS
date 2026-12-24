@@ -746,16 +746,16 @@ import UIKit
         let app = launch(); app.tabBars.buttons["Library"].tap(); app.buttons["title-again"].waitAndTap()
         let episode = app.buttons["title-episode-9"]
         for _ in 0..<8 { if episode.isHittable { break }; app.swipeUp() }
-        XCTAssertTrue(episode.isHittable); XCTAssertEqual(episode.value as? String, "A story for later")
+        XCTAssertTrue(episode.isHittable); XCTAssertEqual((episode.value as? String)?.hasPrefix("Hidden"), true)
         // Episode tiles are taller now; nudge the lazy grid until the next one is created too.
         let tenth = app.buttons["title-episode-10"]
         if !tenth.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))) }
         XCTAssertTrue(tenth.waitForExistence(timeout: 5)); XCTAssertTrue(episode.isHittable)
         episode.tap()
-        XCTAssertEqual(episode.value as? String, "Episode 9"); capture("Title revealed episode")
+        XCTAssertEqual((episode.value as? String)?.hasPrefix("Episode 9"), true); capture("Title revealed episode")
         episode.tap()
-        XCTAssertEqual(episode.value as? String, "Episode 9", "Collapsing a revealed synopsis must not hide its title again")
-        XCTAssertEqual(app.buttons["title-episode-10"].value as? String, "A story for later", "A season metadata response must not reveal unselected rows")
+        XCTAssertEqual((episode.value as? String)?.hasPrefix("Episode 9"), true, "Collapsing a revealed synopsis must not hide its title again")
+        XCTAssertEqual((app.buttons["title-episode-10"].value as? String)?.hasPrefix("Hidden"), true, "A season metadata response must not reveal unselected rows")
         capture("Title revealed episode collapsed")
     }
 
@@ -1317,7 +1317,7 @@ import UIKit
         let empty = app.staticTexts["No mapped files"]
         XCTAssertTrue(app.navigationBars["File locations"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["No Jellyfin match"].exists)
-        XCTAssertTrue(empty.waitForExistence(timeout: 5)); XCTAssertTrue(empty.isHittable)
+        XCTAssertTrue(empty.waitForExistence(timeout: 5)); XCTAssertTrue(empty.isHittable); capture("Title without files")
         app.buttons["title-all-files"].tap()
         XCTAssertTrue(app.navigationBars.buttons.element(boundBy: 0).waitForExistence(timeout: 5)); app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["title-more"].waitForExistence(timeout: 5))
@@ -1325,6 +1325,9 @@ import UIKit
         app.buttons["title-more"].tap(); app.buttons["title-menu-files"].tap()
         let copy = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'title-copy-location-'")).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5)); XCTAssertTrue(copy.isHittable); copy.tap()
+        // The sheet ends just under its last line, with no empty half.
+        let last = app.buttons["title-all-files"]
+        XCTAssertTrue(last.isHittable); XCTAssertGreaterThan(last.frame.maxY, app.frame.maxY - 40); XCTAssertLessThan(last.frame.maxY, app.frame.maxY)
         XCTAssertEqual(copy.value as? String, "Copied"); capture("Title mapped location copied")
     }
 
@@ -1360,6 +1363,10 @@ import UIKit
         attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
     }
     private func assertEpisodePieces(_ track: XCUIElement, app: XCUIApplication) {
+        // Under the next episode's picture now, so behind the tab bar until the page is scrolled a little.
+        for _ in 0..<4 where track.frame.maxY > app.tabBars.firstMatch.frame.minY - 12 { app.swipeUp(velocity: .slow) }
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertLessThan(track.frame.maxY, app.tabBars.firstMatch.frame.minY); XCTAssertGreaterThan(track.frame.minY, app.navigationBars.firstMatch.frame.maxY)
         guard let image = XCUIScreen.main.screenshot().image.cgImage else { XCTFail("Missing episode screenshot"); return }
         let scale = CGFloat(image.width) / app.frame.width
         // Accessibility reports the visible ink bounds, excluding the SVG's outer margins.

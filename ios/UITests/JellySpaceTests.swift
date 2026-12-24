@@ -117,7 +117,8 @@ import XCTest
         XCTAssertTrue(films.waitForExistence(timeout: 5), "Films, back at the top"); XCTAssertGreaterThan(films.frame.height, 60)
         films.waitAndTap(); rest(2.5); capture("Films")
         app.swipeUp(velocity: .slow); rest(1.2); capture("Films 2")
-        let all = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-all-'")).firstMatch
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-all-'")).firstMatch.exists, "Straight to its rows")
+        let all = app.descendants(matching: .any)["jellyspace-more-Recently added"].firstMatch
         reveal(all); all.tap(); rest(2.5); capture("Films all")
         let letters = app.descendants(matching: .any)["jellyspace-letters"].firstMatch
         XCTAssertTrue(letters.waitForExistence(timeout: 5), "A–Z")
@@ -178,6 +179,41 @@ import XCTest
     }
 
     // MARK: Playing
+
+    /// An episode is downloaded, and removed again, by the button at its right; watched is in its menu.
+    func testAnEpisodesDownloadButton() throws {
+        try open()
+        let show = try id("Series", "Severance"), log = { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(self.ask("__log"))) as? [[String]]) }
+        search("Severance\n")
+        item(show).waitAndTap(); rest(3)
+        let buttons = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-episode-download-'"))
+        reveal(buttons.firstMatch)
+        let button = buttons.firstMatch, name = button.identifier
+        XCTAssertTrue(button.label.hasPrefix("Download "), button.label); XCTAssertGreaterThanOrEqual(button.frame.width, 44); capture("Episode downloads")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == 'Mark watched' OR label == 'Mark unwatched'")).allElementsBoundByIndex.contains { abs($0.frame.midX - button.frame.midX) < 30 }, "No circle beside it any more")
+        button.tap()
+        let done = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label ENDSWITH ', downloaded'", name)).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 40), "It never finished"); rest(0.6); capture("Episode downloaded")
+        XCTAssertTrue(try log().contains { $0[1].hasPrefix("Videos/") && $0[4] == "header" })
+        // A tap asks first.
+        done.tap(); app.buttons["Remove download"].firstMatch.waitAndTap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5)); XCTAssertTrue(app.buttons[name].label.hasPrefix("Download "))
+        // Watched, by holding it.
+        let row = app.buttons["jellyspace-episode-" + name.dropFirst("jellyspace-episode-download-".count)]
+        row.press(forDuration: 1.2); capture("Episode held")
+        XCTAssertTrue(app.buttons["Mark as watched"].exists || app.buttons["Mark as unwatched"].exists)
+    }
+    /// A folder of your own videos has rows of its own, named after their words.
+    func testAFolderOfYourOwnVideosHasSuggestions() throws {
+        try open(); tab("Library"); rest(3)
+        let folder = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-library-tile-' AND label BEGINSWITH 'Home Videos'")).firstMatch
+        reveal(folder); folder.waitAndTap(); rest(3); capture("Own videos")
+        let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Top picks from ' OR label BEGINSWITH 'Must watch from ' OR label BEGINSWITH 'Random suggestions from '"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 20), "Only Recently added")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' unwatched'")).firstMatch.exists)
+        let recent = app.staticTexts["Recently added"].firstMatch
+        reveal(recent); XCTAssertTrue(recent.exists); capture("Own videos 2")
+    }
 
     func testPlayingSavesYourPlaceAndTheMenusOpen() throws {
         try open()
@@ -296,6 +332,21 @@ import XCTest
             if more.exists { more.tap() }
             if quality.waitForExistence(timeout: 3) { break }
         }
+        // 1080p is more than this 720p video has: it plays on as it is, not opened again.
+        let bar = app.otherElements["Position"].firstMatch
+        func streams() throws -> Int { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(ask("__log"))) as? [[String]]).filter { $0[1].hasSuffix("PlaybackInfo") || $0[1].hasSuffix("master.m3u8") }.count }
+        let opened = try streams()
+        quality.waitAndTap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '1080p'")).firstMatch.waitAndTap(); rest(2); away.tap(); rest(1)
+        XCTAssertEqual(try streams(), opened, "Nothing was opened again")
+        // On to the middle; at 480p it goes on from there, and keeps going.
+        func up() { for _ in 0..<4 where !bar.exists || !bar.isHittable { picture.tap(); if bar.waitForExistence(timeout: 2) { break } } }
+        up(); bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))); rest(2)
+        up(); let before = seconds(bar); XCTAssertGreaterThan(before, 45)
+        for _ in 0..<5 where !quality.exists {
+            if !more.exists || !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }
+            if more.exists { more.tap() }
+            if quality.waitForExistence(timeout: 3) { break }
+        }
         quality.waitAndTap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch.waitAndTap(); rest(6)
         let stopped = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'stopped'")).firstMatch
         capture("Player at 480p"); XCTAssertFalse(stopped.exists, stopped.exists ? stopped.label : "")
@@ -307,7 +358,9 @@ import XCTest
         }
         let first = try pieces()
         XCTAssertTrue(first.contains { $0[1].hasSuffix("master.m3u8") }); XCTAssertTrue(first.contains { $0[1].contains("/hls/") }); XCTAssertTrue(first.allSatisfy { $0[4] != "none" })
-        rest(4); XCTAssertFalse(stopped.exists)
+        up(); let after = seconds(bar); XCTAssertGreaterThanOrEqual(after, before - 6, "From where it was"); XCTAssertLessThan(after, before + 40)
+        rest(5); up(); XCTAssertGreaterThan(seconds(bar), after, "And on it goes")
+        XCTAssertFalse(stopped.exists)
         for _ in 0..<4 where !pause.exists { picture.tap(); if pause.waitForExistence(timeout: 2) { break } }
         XCTAssertTrue(pause.exists, "Still playing")
     }
@@ -379,6 +432,12 @@ import XCTest
             XCTAssertTrue(control.exists, name)
             XCTAssertGreaterThanOrEqual(control.frame.minX, 0, name); XCTAssertLessThanOrEqual(control.frame.maxX, app.frame.width, name)
         }
+        // Locked upright, another quality (another size of picture) leaves it upright.
+        func menu(_ row: XCUIElement) { for _ in 0..<4 where !row.exists { if !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }; more.tap(); if row.waitForExistence(timeout: 3) { break } } }
+        let hold = app.buttons["Lock rotation"].firstMatch, quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Quality'")).firstMatch
+        menu(hold); hold.waitAndTap(); rest(1); menu(quality); quality.waitAndTap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch.waitAndTap(); rest(7)
+        XCTAssertLessThan(app.frame.width, app.frame.height, "Locked stays locked"); capture("Player locked upright")
+        menu(unlock); unlock.waitAndTap(); rest(1)
         XCUIDevice.shared.orientation = .landscapeLeft; rest(1.5)
         XCTAssertGreaterThan(app.frame.width, app.frame.height); XCTAssertEqual(tracks.frame.width, wide, accuracy: 2, "Named again"); capture("Player sideways again")
         XCUIDevice.shared.orientation = .portrait; rest(1)

@@ -250,31 +250,6 @@ enum Studio {
     }
 }
 
-/// The title page's watch button (Log a watch, Mark E3 watched): tinted, so Play stays the one
-/// filled button on the page (owner's redraw, now standard).
-struct StudioWatchButtonStyle: ViewModifier {
-    func body(content: Content) -> some View { content.buttonStyle(StudioTintedButtonStyle()) }
-}
-
-/// A tinted capsule: accent text on a faint accent fill, sinking a little when pressed.
-struct StudioTintedButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { Tinted(configuration: configuration) }
-    private struct Tinted: View {
-        let configuration: ButtonStyleConfiguration
-        @Environment(\.isEnabled) private var enabled
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        var body: some View {
-            let accent = Studio.accent
-            configuration.label.foregroundStyle(Studio.actionText)
-                .background(accent.opacity(0.18), in: Capsule())
-                .contentShape(Capsule())
-                .opacity(enabled ? 1 : 0.45)
-                .scaleEffect(configuration.isPressed && !reduceMotion ? Motion.pressScale(0.97) : 1)
-                .animation(reduceMotion ? nil : Motion.pressMotion(pressed: configuration.isPressed), value: configuration.isPressed)
-        }
-    }
-}
-
 /// The list | grid switch with "Grey" chosen: one grey capsule, the chosen side lighter (never the
 /// accent), with the light thumb sliding across.
 struct StudioLayoutSwitch: View {

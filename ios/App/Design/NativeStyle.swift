@@ -217,6 +217,40 @@ struct NativeSegmentedControl<Value: Hashable>: View {
     }
 }
 
+/// The same choices on a slim strip, 36 points tall and 44 to tap (owner's choice for Watch time and the Episodes
+/// pages, 24 Dec 2026).
+struct SlimSwitch<Value: Hashable>: View {
+    let segments: [NativeSegment<Value>]
+    @Binding var selection: Value
+    @Namespace private var thumb
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Group {
+            if size.isAccessibilitySize {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 4) { ForEach(segments) { segment($0) } }
+                    .padding(3).background { DiaryControlSurface(shape: RoundedRectangle(cornerRadius: 24), field: true) }
+            } else {
+                HStack(spacing: 0) { ForEach(segments) { segment($0) } }
+                    .padding(.horizontal, 3).background { DiaryControlSurface(shape: Capsule(), field: true).frame(height: 36) }
+            }
+        }
+        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.18), value: selection).haptic(.selection, trigger: selection)
+    }
+    private func segment(_ segment: NativeSegment<Value>) -> some View {
+        let on = selection == segment.value
+        return Button { selection = segment.value } label: {
+            Text(segment.title).font(.app(size: 13.5, weight: on ? .semibold : .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 44)
+                .background { if on { Capsule().fill(Studio.actionFill).frame(height: size.isAccessibilitySize ? nil : 30).matchedGeometryEffect(id: "thumb", in: thumb) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(on ? ThemeStore.current.accentInk : segment.dimmed ? HomeStyle.secondary : HomeStyle.primary.opacity(0.85))
+        .accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier(segment.id)
+    }
+}
+
 /// A round Liquid Glass button face (see all, layout, more): the glass circle iOS 26 uses for a
 /// bar's icon buttons, with the symbol in the primary label colour.
 struct NativeRoundGlass: View {

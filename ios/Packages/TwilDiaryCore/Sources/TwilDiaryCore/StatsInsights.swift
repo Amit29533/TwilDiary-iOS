@@ -44,6 +44,8 @@ public struct StatsInsights: Equatable, Sendable {
     /// Your ratings 1…10 (index 0 is 1).
     public let ratingCounts: [Int]
     public let movieAverage: Double?, showAverage: Double?
+    /// Movies and shows together.
+    public let average: Double?
     public let decades: [Decade]
     public let averageRuntime: Int?
     public let longestMovie: MediaTitle?
@@ -125,7 +127,7 @@ public struct StatsInsights: Equatable, Sendable {
         for title in rated { counts[min(9, max(0, Int((title.score ?? 1).rounded()) - 1))] += 1 }
         ratingCounts = counts
         func average(_ values: [MediaTitle]) -> Double? { values.isEmpty ? nil : values.reduce(0) { $0 + ($1.score ?? 0) } / Double(values.count) }
-        movieAverage = average(rated.filter { !$0.isSeries }); showAverage = average(rated.filter(\.isSeries))
+        movieAverage = average(rated.filter { !$0.isSeries }); showAverage = average(rated.filter(\.isSeries)); self.average = average(rated)
         let watchedTitles = (showIDs.union(movieIDs)).compactMap { titles[$0] }
         decades = Dictionary(grouping: watchedTitles.compactMap(\.year), by: { $0 / 10 * 10 })
             .map { Decade(decade: $0.key, count: $0.value.count) }.sorted { $0.decade < $1.decade }

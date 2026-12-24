@@ -58,6 +58,67 @@ import XCTest
         shot("swipe-let-go"); XCTAssertTrue(more.exists && more.isHittable)
     }
 
+    /// The progress card's next episode with its Mark watched under it, then the episode's own page: a hidden one
+    /// stays hidden until Reveal, a watched one says when.
+    func testTheProgressCardAndTheEpisodePage() throws {
+        launch("library")
+        let show = app.buttons["title-again"], next = app.buttons["title-up-next"], mark = app.buttons["mark-title-watch"], mine = app.buttons["title-personal-rating"], everyone = app.buttons["title-community-rating"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10)); show.tap()
+        XCTAssertTrue(next.waitForExistence(timeout: 8)); shot("title-top")
+        for _ in 0..<5 where !(mine.isHittable && mine.frame.maxY < app.frame.height * 0.8) { app.swipeUp(velocity: .slow) }
+        shot("title-card")
+        XCTAssertEqual(next.value as? String, "Hidden"); XCTAssertTrue(mark.label.contains("Mark E9 watched"), mark.label)
+        XCTAssertLessThan(next.frame.maxY, mark.frame.minY); XCTAssertLessThan(mark.frame.maxY, mine.frame.minY); XCTAssertEqual(mine.frame.midY, everyone.frame.midY, accuracy: 2); XCTAssertTrue(everyone.isHittable)
+        // The first tap shows it, the second opens it.
+        next.tap(); expectation(for: NSPredicate(format: "value != 'Hidden'"), evaluatedWith: next); waitForExpectations(timeout: 5); shot("title-card-shown"); next.tap()
+        let close = app.buttons["episode-sheet-close"], reveal = app.buttons["episode-sheet-reveal-10"], forward = app.buttons["Next episode"].firstMatch, back = app.buttons["Previous episode"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 5)); shot("episode-page"); XCTAssertTrue(close.isHittable && app.buttons["Share episode"].firstMatch.isHittable && forward.isHittable && back.isHittable)
+        // On to the tenth: still a secret, here and in the button that led to it.
+        XCTAssertEqual(forward.value as? String, "Episode 10"); forward.tap()
+        XCTAssertTrue(reveal.waitForExistence(timeout: 4)); shot("episode-hidden"); XCTAssertTrue(reveal.isHittable); reveal.tap()
+        XCTAssertTrue(reveal.waitForNonExistence(timeout: 4)); shot("episode-revealed")
+        back.tap(); Thread.sleep(forTimeInterval: 0.8); back.tap(); Thread.sleep(forTimeInterval: 0.8)
+        let watched = app.buttons.matching(identifier: "episode-sheet-watched").allElementsBoundByIndex.filter { $0.isHittable }
+        XCTAssertEqual(watched.first?.label, "Watched"); XCTAssertTrue(app.buttons.matching(identifier: "episode-sheet-history").allElementsBoundByIndex.contains { $0.isHittable }); shot("episode-watched")
+        close.tap(); XCTAssertTrue(close.waitForNonExistence(timeout: 4))
+        // The season is the heading; one button for list or cards; the way to all of them; then the tags.
+        let all = app.buttons["title-all-episodes"], season = app.buttons["title-season"], layout = app.buttons["episodes-layout"]
+        for _ in 0..<8 where !(all.isHittable && all.frame.maxY < app.frame.height * 0.82) { app.swipeUp(velocity: .slow) }
+        shot("title-episodes"); XCTAssertTrue(season.isHittable && layout.isHittable); XCTAssertEqual(season.frame.midY, layout.frame.midY, accuracy: 3)
+        XCTAssertTrue(app.buttons["title-episode-9"].isHittable); layout.tap(); XCTAssertTrue(app.buttons["episode-thumbnail-9"].waitForExistence(timeout: 4)); shot("title-episodes-cards")
+        layout.tap(); XCTAssertTrue(app.buttons["title-episode-9"].waitForExistence(timeout: 4))
+        app.swipeUp(); shot("title-after-episodes"); app.swipeUp(); shot("title-further"); app.swipeUp(); shot("title-further-2")
+    }
+
+    /// The page of a title that isn't in your diary looks the same ("both pages should look similar"): the card with
+    /// its one button and Community, the same episodes with nothing to tick, then the tags.
+    func testAPreviewLooksTheSame() throws {
+        launch("home")
+        let show = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home-recommended-' AND identifier != 'home-recommended-more'")).firstMatch
+        for _ in 0..<8 where !(show.exists && show.isHittable && show.frame.maxY < app.frame.height * 0.86) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(show.isHittable); show.tap()
+        let add = app.buttons["catalog-add"], everyone = app.buttons["title-community-rating"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10)); shot("preview-top")
+        for _ in 0..<4 where !(everyone.isHittable && everyone.frame.maxY < app.frame.height * 0.8) { app.swipeUp(velocity: .slow) }
+        XCTAssertLessThan(add.frame.maxY, everyone.frame.minY); XCTAssertFalse(app.buttons["title-personal-rating"].exists, "Your own rating is for titles in your diary"); shot("preview-card")
+        let all = app.buttons["catalog-all-episodes"], season = app.buttons["catalog-season"], layout = app.buttons["catalog-episodes-layout"], first = app.buttons["title-episode-1"]
+        // Small steps: the whole section, heading to last line, is what's checked.
+        for _ in 0..<24 where !(all.exists && all.isHittable && all.frame.maxY < app.frame.height * 0.86) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56)), withVelocity: .default, thenHoldForDuration: 0.1)
+        }
+        let tag = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'title-tag-'")).firstMatch
+        if tag.exists { XCTAssertGreaterThan(tag.frame.minY, all.frame.maxY, "The tags come after the episodes") }
+        shot("preview-episodes"); XCTAssertTrue(all.isHittable && season.isHittable && layout.isHittable); XCTAssertEqual(season.frame.midY, layout.frame.midY, accuracy: 3)
+        XCTAssertTrue(first.isHittable); XCTAssertEqual((first.value as? String)?.hasPrefix("Hidden"), true); XCTAssertFalse(app.buttons["episode-watch-1"].exists, "Nothing to tick outside your diary")
+        first.tap(); expectation(for: NSPredicate(format: "NOT (value BEGINSWITH 'Hidden')"), evaluatedWith: first); waitForExpectations(timeout: 5); first.tap()
+        let close = app.buttons["episode-sheet-close"], reveal = app.buttons["episode-sheet-reveal-2"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5)); shot("preview-episode-page"); XCTAssertFalse(app.buttons["episode-sheet-watched"].exists)
+        app.buttons["Next episode"].firstMatch.tap(); XCTAssertTrue(reveal.waitForExistence(timeout: 4)); shot("preview-episode-hidden"); reveal.tap(); XCTAssertTrue(reveal.waitForNonExistence(timeout: 5)); shot("preview-episode-revealed")
+        close.tap(); XCTAssertTrue(close.waitForNonExistence(timeout: 4))
+        layout.tap(); XCTAssertTrue(app.buttons["episode-thumbnail-1"].waitForExistence(timeout: 4)); shot("preview-episodes-cards"); layout.tap(); XCTAssertTrue(first.waitForExistence(timeout: 4))
+        all.tap(); XCTAssertTrue(app.buttons["episodes-page-season"].waitForExistence(timeout: 6)); shot("preview-all-episodes")
+    }
+
     /// From Home's cards and from a search, the same; tapping the tab again goes back to its first page.
     func testFromHomeAndSearch() throws {
         launch("home")
@@ -108,7 +169,9 @@ import XCTest
         let video = app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.17)), limit = Date.now.addingTimeInterval(40)
         while !full.exists, Date.now < limit { if !play.exists { video.tap() }; _ = full.waitForExistence(timeout: 1.5) }
         XCTAssertTrue(full.exists, "While it plays, a button for the full screen")
-        XCTAssertEqual(full.frame.midY, play.frame.midY, accuracy: 1); XCTAssertEqual(full.frame.height, play.frame.height, accuracy: 1); XCTAssertLessThan(full.frame.maxX, play.frame.minX)
+        // (Each read once: they fade as it looks.)
+        let place = full.frame, beside = play.frame, screen = app.frame, spot = CGVector(dx: place.midX / screen.width, dy: place.midY / screen.height)
+        XCTAssertEqual(place.midY, beside.midY, accuracy: 1); XCTAssertEqual(place.height, beside.height, accuracy: 1); XCTAssertLessThan(place.maxX, beside.minX)
         // Both go after a few seconds, and a tap on the video brings them back.
         XCTAssertTrue(full.waitForNonExistence(timeout: 6)); XCTAssertFalse(play.exists)
         video.tap(); shot("trailer-buttons"); XCTAssertTrue(full.waitForExistence(timeout: 3)); full.tap()
@@ -119,6 +182,19 @@ import XCTest
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap(); XCTAssertTrue(arrow.waitForExistence(timeout: 3)); arrow.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5)); XCTAssertTrue(full.waitForExistence(timeout: 4), "Back on the page, still playing"); XCTAssertLessThan(app.frame.width, app.frame.height); shot("trailer-back")
         XCTAssertTrue(app.tabBars.buttons["Home"].isHittable)
+        // Out and straight back in: it stays open (the one before was still being closed, and took this one
+        // with it). Tapped where the button is, at once: looking for it first takes a second or more.
+        // (Its arrow just brought back: tapped as it faded, that tap only brought it back.)
+        func leave() {
+            _ = arrow.waitForNonExistence(timeout: 5)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap(); XCTAssertTrue(arrow.waitForExistence(timeout: 3)); arrow.tap()
+        }
+        XCTAssertTrue(full.waitForNonExistence(timeout: 6)); video.tap(); XCTAssertTrue(full.waitForExistence(timeout: 3)); full.tap(); XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        leave()
+        var again = false
+        for _ in 0..<3 where !again { app.coordinate(withNormalizedOffset: spot).tap(); Thread.sleep(forTimeInterval: 0.4); again = heading.exists }
+        XCTAssertTrue(again); Thread.sleep(forTimeInterval: 1.6); XCTAssertTrue(heading.exists, "Still open"); XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        leave(); XCTAssertTrue(name.waitForExistence(timeout: 5))
         // The phone turned, and back.
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(heading.waitForExistence(timeout: 5)); XCTAssertGreaterThan(app.frame.width, app.frame.height); Thread.sleep(forTimeInterval: 0.8)

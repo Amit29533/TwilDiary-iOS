@@ -32,11 +32,11 @@ enum AniListSyncStorage {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(add as CFDictionary, nil)
     }
-    static func save<Value: Encodable>(_ value: Value, _ name: String) {
+    /// Whether it's safely on the iPhone.
+    @discardableResult static func save<Value: Encodable>(_ value: Value, _ name: String) -> Bool {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(value) {
-            try? data.write(to: folder.appending(path: name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        }
+        guard let data = try? JSONEncoder().encode(value) else { return false }
+        return (try? data.write(to: folder.appending(path: name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
     }
     static func load<Value: Decodable>(_ type: Value.Type, _ name: String) -> Value? {
         guard let data = try? Data(contentsOf: folder.appending(path: name)) else { return nil }
@@ -274,7 +274,11 @@ struct AniListSyncAPI: Sendable {
     struct Sent: Codable, Equatable, Sendable { let listId: Int?; let entry: AniListPlan.Entry; let key: String }
 
     /// Title keys ("tv:98123", "movie:37910") waiting to be sent, in order.
-    private(set) var waiting: [String] = AniListSyncStorage.load([String].self, "waiting.json") ?? []
+    /// (One deleted as the app was closed, between its two files being saved, is left out.)
+    private(set) var waiting: [String] = {
+        let dropped = AniListSyncStorage.load(Set<String>.self, "dropped.json") ?? []
+        return (AniListSyncStorage.load([String].self, "waiting.json") ?? []).filter { !dropped.contains($0) }
+    }()
     private(set) var notKept: [NotKept] = AniListSyncStorage.load([NotKept].self, "not-kept.json") ?? []
     private(set) var sending = false
     /// AniList asked for a pause: `sending`, but nothing is on its way.
@@ -348,24 +352,37 @@ struct AniListSyncAPI: Sendable {
             revisions[key] = UUID()
             if !waiting.contains(key) { waiting.append(key) }
         }
-        AniListSyncStorage.save(waiting, "waiting.json")
         if !dropped.isDisjoint(with: keys) { dropped.subtract(keys); AniListSyncStorage.save(dropped, "dropped.json") }
+        AniListSyncStorage.save(waiting, "waiting.json")
     }
+    #if DEBUG
+    /// Tests: a title edited, with nothing sent.
+    func waitForTesting(_ key: String) { mark([key]) }
+    #endif
+    /// Which change to a title is waiting: another one gives it a new name.
+    func revision(_ key: String) -> UUID? { revisions[key] }
     /// Titles deleted from the waiting list in Sync Centre: one never sent before would join it again by
     /// itself. A new edit to the title brings it back.
     @ObservationIgnored private var dropped = AniListSyncStorage.load(Set<String>.self, "dropped.json") ?? []
     /// Deleted in Sync Centre: a title waiting (not while titles are being sent), or a line about one
     /// AniList didn't keep.
-    func drop(waiting key: String) -> Bool {
-        guard !sending, waiting.contains(key) else { return false }
-        waiting.removeAll { $0 == key }; dropped.insert(key)
-        AniListSyncStorage.save(waiting, "waiting.json"); AniListSyncStorage.save(dropped, "dropped.json")
-        return true
+    func drop(waiting key: String, revision: UUID?) -> SyncDeletion {
+        guard waiting.contains(key) else { return .gone }
+        guard !sending else { return .sending }
+        // Edited again while you were asked: that change is still to go.
+        guard revisions[key] == revision else { return .changed }
+        let left = waiting.filter { $0 != key }, away = dropped.union([key])
+        guard AniListSyncStorage.save(away, "dropped.json") else { return .unsaved }
+        guard AniListSyncStorage.save(left, "waiting.json") else { AniListSyncStorage.save(dropped, "dropped.json"); return .unsaved }
+        waiting = left; dropped = away
+        return .deleted
     }
-    func drop(notKept id: String) -> Bool {
-        guard notKept.contains(where: { $0.id == id }) else { return false }
-        notKept.removeAll { $0.id == id }; AniListSyncStorage.save(notKept, "not-kept.json")
-        return true
+    func drop(notKept id: String) -> SyncDeletion {
+        guard notKept.contains(where: { $0.id == id }) else { return .gone }
+        let left = notKept.filter { $0.id != id }
+        guard AniListSyncStorage.save(left, "not-kept.json") else { return .unsaved }
+        notKept = left
+        return .deleted
     }
     func clearNotKept() { notKept = []; AniListSyncStorage.save(notKept, "not-kept.json") }
     /// Signed in to another AniList account: every title waits to be sent to it, and nothing read from or

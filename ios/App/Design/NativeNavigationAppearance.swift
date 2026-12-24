@@ -153,8 +153,13 @@ import OSLog
                     if context.isCancelled { if bar.layer.mask === veil { bar.layer.mask = nil }; return }
                     // Off again for the next page, once UIKit has put the bar away.
                     Task { @MainActor in
-                        for _ in 0..<20 where !navigation.isNavigationBarHidden { try? await Task.sleep(for: .milliseconds(50)) }
-                        try? await Task.sleep(for: .milliseconds(600))
+                        // (At once when a page is opened meanwhile: Settings' plainer ones had no Back button
+                        // for a second.)
+                        var away = 0
+                        for _ in 0..<32 where navigation.viewControllers.count < 2 && bar.layer.mask === veil {
+                            if navigation.isNavigationBarHidden { away += 1; if away > 12 { break } }
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
                         if bar.layer.mask === veil { bar.layer.mask = nil }
                     }
                 }

@@ -76,6 +76,8 @@ struct EdgeToEdgeScroll<Content: View>: View {
 
 /// Dim scrolled content beneath the floating tabs without intercepting taps.
 /// A keyboard or a page without tabs has a different bottom inset.
+/// Gone while the bar is the small button: the whole width stayed dark with nothing over it (owner's
+/// screenshots).
 struct FloatingTabShade: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
@@ -89,6 +91,7 @@ struct FloatingTabShade: View {
                     .frame(height: inset + 20)
                     .frame(maxHeight: .infinity, alignment: .bottom)
                     .offset(y: inset)
+                    .opacity(TabBarSize.shared.small ? 0 : 1).animation(.easeInOut(duration: 0.25), value: TabBarSize.shared.small)
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }

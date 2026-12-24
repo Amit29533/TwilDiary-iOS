@@ -64,8 +64,8 @@ enum CinesSample {
     static let page = """
     <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
     <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}canvas{width:100%;height:100%;object-fit:contain}</style></head><body><canvas id="c" width="640" height="360"></canvas><script>
-    var c=document.getElementById('c'),x=c.getContext('2d'),id='',at=0,on=false,rate=1,last=0,muted=true;
-    function send(m){window.webkit.messageHandlers.cines.postMessage(m)}
+    var c=document.getElementById('c'),x=c.getContext('2d'),id='',at=0,on=false,rate=1,last=0,muted=true,turn=0;
+    function send(m){m.n=turn;window.webkit.messageHandlers.cines.postMessage(m)}
     function draw(){var now=Date.now(),d=(now-last)/1000;last=now;if(on){at+=d*rate;if(at>=20){at=20;on=false;send({e:'state',v:0})}}
       var g=x.createLinearGradient(0,0,c.width,c.height),h=(id.charCodeAt(id.length-1)*47)%360;g.addColorStop(0,'hsl('+h+',55%,34%)');g.addColorStop(1,'hsl('+(h+60)+',60%,16%)');
       x.fillStyle=g;x.fillRect(0,0,c.width,c.height);x.fillStyle='rgba(255,255,255,.85)';x.beginPath();x.arc(c.width/2+Math.cos(at)*c.width*.3,c.height/2+Math.sin(at*2)*c.height*.2,26,0,7);x.fill();

@@ -150,36 +150,37 @@ private struct VoiceFavouriteLookup: View {
 
 struct MostWatchedShelf: View {
     let ranking: PeopleRankingRoute
-    /// Three round photos with name and count, then a round See all (Statistics' reference design).
+    /// Large round photos with name and count, side by side, then a round See all (Statistics, 24 Dec 2026).
     var round = false
     var body: some View {
         if round { roundRow } else { shelf }
     }
     private var roundRow: some View {
-        HStack(alignment: .top, spacing: 6) {
-            ForEach(Array(ranking.people.prefix(3))) { person in
-                RankedPersonLink(person: person, identifier: ranking.identifier) {
-                    VStack(spacing: 6) {
-                        Artwork(path: person.row.image, title: person.row.name, alignment: .top).frame(width: 64, height: 64).clipShape(Circle())
-                            .overlay(Circle().strokeBorder(HomeStyle.outline(0.1)))
-                        Text(person.row.name.replacingOccurrences(of: "-", with: "\u{2011}"))
-                            .font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            .multilineTextAlignment(.center).lineLimit(1)
-                            .allowsTightening(true).minimumScaleFactor(0.85).accessibilityLabel(person.row.name)
-                        Text(person.row.count).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
-                    }.frame(maxWidth: .infinity).contentShape(Rectangle()).accessibilityElement(children: .combine)
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(Array(ranking.people.prefix(8))) { person in
+                    RankedPersonLink(person: person, identifier: ranking.identifier) {
+                        VStack(spacing: 3) {
+                            Artwork(path: person.row.image, title: person.row.name, alignment: .top).frame(width: Self.face, height: Self.face).clipShape(Circle())
+                                .overlay(Circle().strokeBorder(HomeStyle.outline(0.1))).padding(.bottom, 4)
+                            Text(person.row.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                                .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
+                            Text(person.row.count).font(.app(size: 12.5)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                        }.frame(width: Self.face + 6).contentShape(Rectangle()).accessibilityElement(children: .combine)
+                    }
                 }
-            }
-            NavigationLink(value: ranking) {
-                VStack(spacing: 6) {
-                    Image(systemName: "arrow.right").font(.app(size: 18, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                        .frame(width: 64, height: 64).background(HomeStyle.round, in: Circle())
-                        .overlay(Circle().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
-                    Text("See all").font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                }.frame(maxWidth: .infinity).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("See all \(ranking.people.count)").accessibilityIdentifier(ranking.identifier + "-more")
-        }
+                NavigationLink(value: ranking) {
+                    VStack(spacing: 7) {
+                        Image(systemName: "arrow.right").font(.app(size: 20, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
+                            .frame(width: Self.face, height: Self.face).background(HomeStyle.round, in: Circle())
+                            .overlay(Circle().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
+                        Text("See all").font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
+                    }.frame(width: Self.face + 6).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("See all \(ranking.people.count)").accessibilityIdentifier(ranking.identifier + "-more")
+            }.padding(.horizontal, 18)
+        }.scrollIndicators(.hidden).padding(.horizontal, -18)
     }
+    private static let face: CGFloat = 78
     private var shelf: some View {
         return ScrollView(.horizontal) {
             LazyHStack(alignment: .top, spacing: 12) {

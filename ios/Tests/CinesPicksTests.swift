@@ -6,6 +6,9 @@ import TwilDiaryCore
 /// TMDB with more titles than anyone could swipe through, each with a trailer, two clips and a teaser,
 /// and no channels: what Cines shows is only up to Cines.
 private final class CinesStub: URLProtocol, @unchecked Sendable {
+    /// The titles' videos can't be asked for; YouTube says the clips play.
+    nonisolated(unsafe) static var offline = false
+    nonisolated(unsafe) static var plays = false
     override class func canInit(with request: URLRequest) -> Bool { ["api.themoviedb.org", "www.youtube.com", "www.googleapis.com"].contains(request.url?.host() ?? "") }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -13,6 +16,7 @@ private final class CinesStub: URLProtocol, @unchecked Sendable {
         var body: String?
         let parts = url.path().split(separator: "/").map(String.init)
         if url.host() == "api.themoviedb.org" {
+            if parts.last == "videos", Self.offline { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
             if parts.last == "videos", parts.count == 4 {
                 let id = parts[2]
                 func video(_ key: String, _ type: String, _ name: String) -> String {
@@ -31,6 +35,7 @@ private final class CinesStub: URLProtocol, @unchecked Sendable {
                 body = #"{"results":["# + items.joined(separator: ",") + "]}"
             }
         }
+        if Self.plays, parts.last == "oembed" { body = #"{"author_name":"Studio"}"# }
         guard let response = HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]) else { return }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data((body ?? "").utf8))
@@ -69,9 +74,22 @@ private final class CinesStub: URLProtocol, @unchecked Sendable {
         XCTAssertTrue(next.seen(clip("aaaaaa", video: "Season 3 | Official Trailer | Netflix")))
         XCTAssertTrue(next.seen(clip("bbbbbb", video: "Title 1: Season 3 | Official Trailer")), "the same trailer from another channel")
         XCTAssertEqual(CinesPicks.stamps(CinesClip(id: "x", kind: "Trailer", name: "3 Body Problem", year: 2024, route: CatalogRoute(kind: .tv, id: 9), anime: false, genres: [], poster: nil, backdrop: nil,
-                                                    video: "3 Body Problem: Season 2 | Official Trailer | Netflix")), ["x", "tv:9|trailer|2"])
+                                                    video: "3 Body Problem: Season 2 | Official Trailer | Netflix")), ["x", "tv:9|trailer|2", "tv:9|trailer|2@"])
         XCTAssertFalse(next.seen(clip("cccccc", video: "Season 4 | Official Trailer")), "another season's")
         XCTAssertFalse(next.seen(clip("dddddd", kind: "Clip", video: "A scene")))
+    }
+    /// A new season's trailer has no number in its name either: when it was put up tells it from the last one.
+    func testANewSeasonsUnnumberedTrailerIsNew() {
+        func trailer(_ id: String, _ day: String?, _ kind: MediaKind = .tv) -> CinesClip {
+            CinesClip(id: id, kind: "Official trailer", name: "Dark", year: 2017, route: CatalogRoute(kind: kind, id: 7), anime: false, genres: [], poster: nil, backdrop: nil, video: "Official Trailer", published: day)
+        }
+        let memory = memory()
+        memory.shown(trailer("one", "2022-02-18T10:00:00.000Z"))
+        XCTAssertTrue(memory.seen(trailer("one-again", "2022-03-02T10:00:00.000Z")), "put up again a few days on")
+        XCTAssertTrue(memory.seen(trailer("undated", nil)), "from a channel that gives no date")
+        XCTAssertFalse(memory.seen(trailer("two", "2025-01-10T10:00:00.000Z")), "the next season's")
+        memory.shown(trailer("film", "2022-02-18T10:00:00.000Z", .movie)); XCTAssertTrue(memory.seen(trailer("film-2", "2025-01-10T10:00:00.000Z", .movie)), "a film has no seasons")
+        let other = self.memory(); other.shown(trailer("channel", nil)); XCTAssertTrue(other.seen(trailer("dated", "2025-12-10T10:00:00.000Z")))
     }
     func testATitleRestsLongerEachTimeItComes() {
         let memory = memory(), route = CatalogRoute(kind: .tv, id: 1)
@@ -199,17 +217,31 @@ private final class CinesStub: URLProtocol, @unchecked Sendable {
 
     // MARK: The feed
 
+    /// The connection drops as the titles' videos are asked for: that isn't the end, and they're there after.
+    func testADroppedConnectionIsNotTheEndOfTheFeed() async throws {
+        URLProtocol.registerClass(CinesStub.self); defer { URLProtocol.unregisterClass(CinesStub.self); CinesStub.offline = false }
+        let store = DiaryStore(sessionStorage: MemorySessionStorage(), outboxStore: MemorySyncOutboxStore(), providerSettingsStore: MemoryProviderSettingsStore())
+        XCTAssertTrue(store.updateCustomTmdbToken("test"))
+        let feed = CinesFeed(tab: .movies, memory: memory())
+        CinesStub.offline = true
+        await feed.loadMore(store)
+        XCTAssertTrue(feed.clips.isEmpty); XCTAssertFalse(feed.dry, "not \u{201C}That’s everything\u{201D}"); XCTAssertNotNil(feed.failure)
+        CinesStub.offline = false
+        await feed.loadMore(store)
+        XCTAssertFalse(feed.clips.isEmpty); XCTAssertNil(feed.failure)
+    }
     /// More of the same title sits sideways: its other videos, none you've had, and not the same trailer twice.
     func testATitlesOtherClipsSitSideways() async throws {
         URLProtocol.registerClass(CinesStub.self); defer { URLProtocol.unregisterClass(CinesStub.self) }
         let store = DiaryStore(sessionStorage: MemorySessionStorage(), outboxStore: MemorySyncOutboxStore(), providerSettingsStore: MemoryProviderSettingsStore())
         XCTAssertTrue(store.updateCustomTmdbToken("test"))
+        CinesStub.plays = true; defer { CinesStub.plays = false }
         let kept = memory(), feed = CinesFeed(tab: .movies, memory: kept)
         await feed.loadMore(store)
         let first = try XCTUnwrap(feed.clips.first), id = first.route.id, movie = CatalogRoute(kind: .movie, id: id)
         kept.shown(CinesClip(id: "clipb-\(id)", kind: "Clip", name: first.name, year: nil, route: movie, anime: false, genres: [], poster: nil, backdrop: nil))
         await feed.loadSides(of: first, store)
-        // (YouTube's lookup says 404 for the pretend ones, so only what isn't refused is left.)
+        XCTAssertFalse((feed.sides[first.id] ?? []).isEmpty, "a scene and a teaser are left")
         XCTAssertTrue((feed.sides[first.id] ?? []).allSatisfy { $0.route == first.route && $0.id != first.id && !$0.id.hasPrefix("clipb-") })
         let short = CinesClip(id: "short1", kind: "Short", name: "S", year: nil, route: movie, anime: false, genres: [], poster: nil, backdrop: nil, short: true)
         await feed.loadSides(of: short, store); XCTAssertNil(feed.sides["short1"], "a Short has none")

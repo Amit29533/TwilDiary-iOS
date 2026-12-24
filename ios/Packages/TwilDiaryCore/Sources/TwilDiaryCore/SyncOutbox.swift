@@ -179,6 +179,15 @@ public struct SyncOutboxQueue: Codable, Equatable, Sendable {
         }
     }
 
+    /// Not for this provider after all (you deleted it): what the others said of it stays.
+    public mutating func withdraw(entryID: String, provider: SyncProviderKind) {
+        guard let index = entries.firstIndex(where: { $0.id == entryID }) else { return }
+        entries[index].pendingProviders.remove(provider)
+        entries[index].providerErrors?[provider.rawValue] = nil
+        entries[index].providerAttempts?[provider.rawValue] = nil
+        if entries[index].pendingProviders.isEmpty { entries.remove(at: index) }
+    }
+
     /// Phase 4c: the server keeps a read-only copy, so it no longer takes this edit. It goes to
     /// `provider` (the service holding the diary) instead, besides any it was already going to.
     public mutating func handOver(entryID: String, to provider: SyncProviderKind?) {
@@ -251,6 +260,9 @@ public final class MemorySyncOutboxStore: SyncOutboxStoring, @unchecked Sendable
 public final class FileSyncOutboxStore: SyncOutboxStoring, @unchecked Sendable {
     private let directory: URL
     private let lock = NSLock()
+    private var setAside = false
+    /// Whether a damaged queue has been set aside since this was last asked: you're told.
+    public func takeSetAside() -> Bool { lock.withLock { defer { setAside = false }; return setAside } }
     public init(directory: URL? = nil) {
         self.directory = directory ?? URL.applicationSupportDirectory.appendingPathComponent("PrivateDiaryOutbox", isDirectory: true)
     }
@@ -266,6 +278,7 @@ public final class FileSyncOutboxStore: SyncOutboxStoring, @unchecked Sendable {
                 let aside = url.appendingPathExtension("damaged")
                 try? FileManager.default.removeItem(at: aside)
                 try? FileManager.default.moveItem(at: url, to: aside)
+                setAside = true
                 return SyncOutboxQueue()
             }
             #if os(iOS)

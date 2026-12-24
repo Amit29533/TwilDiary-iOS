@@ -634,16 +634,19 @@ struct CatalogDetailView: View {
                         } else if let saved = savedTitle {
                             Button { accepted(saved.id) } label: { primaryLabel("Open in Library", icon: "books.vertical") }.buttonStyle(.springPress)
                         } else {
-                            HStack(spacing: 10) {
-                                RatingCircles(mine: nil, community: communityAverage(details.details), onRate: {}, onCommunity: { showInformation = true }, showsMine: false)
+                            // The title page's card, with what there is to do here: add it.
+                            VStack(spacing: 12) {
                                 Button { Task { if let id = await store.importTitle(details.details, category: details.details.suggestedCategory) { Haptics.play(.success); await store.waitForTitle(id); accepted(id) } } } label: {
-                                    primaryLabel(store.busy ? "Adding…" : "Add to Planned", icon: "plus")
-                                }.buttonStyle(.springPress).disabled(store.busy || !store.canMutate).accessibilityIdentifier("catalog-add")
-                            }
+                                    Label(store.busy ? "Adding…" : "Add to Planned", systemImage: "plus")
+                                }.buttonStyle(WatchCapsuleStyle(look: JellyPlayButton(route: route, titleID: details.libraryTitle?.id).shows ? .tinted : .filled))
+                                    .disabled(store.busy || !store.canMutate).accessibilityIdentifier("catalog-add")
+                                RatingPair(mine: nil, community: communityAverage(details.details), from: RatingPair.note(source: communitySource(details.details), scores: criticScores), showsMine: false, onCommunity: { showInformation = true })
+                            }.padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 10).modifier(TitleCardSurface())
                         }
                     }
-                    if let extras, !extras.keywords.isEmpty { TitleTagsSection(keywords: extras.keywords, kind: route.kind) }
-                    if route.kind == .tv { CatalogSeasonPreview(route: route, details: details.details, imdbID: details.details.imdbId ?? extras?.imdbId, store: store) }
+                    // As on the title page: a film's tags come next, a show's after its episodes.
+                    if let extras, !extras.keywords.isEmpty, route.kind == .movie { TitleTagsSection(keywords: extras.keywords, kind: .movie) }
+                    if route.kind == .tv { CatalogSeasonPreview(route: route, details: details.details, imdbID: details.details.imdbId ?? extras?.imdbId, keywords: extras?.keywords ?? [], store: store) }
                     if showsRest {
                         CastAndRelated(route: route, sourceTitle: details.details.name, awardsIMDbID: details.details.imdbId ?? extras?.imdbId,
                                        characters: animated ? (details.details.year, route.kind == .movie) : nil,
@@ -814,6 +817,8 @@ private struct CatalogSeasonPreview: View {
     let route: CatalogRoute
     let imdbID: String?
     let details: CatalogDetails
+    /// Its tags, between the episodes and the ratings chart.
+    let keywords: [TitleKeyword]
     @Environment(AppRouter.self) private var router
     @AppStorage("hideSpoilers") private var hideSpoilers = true
     @State private var controller: CatalogEpisodeController
@@ -825,8 +830,8 @@ private struct CatalogSeasonPreview: View {
     @State private var selectedEpisode: Int?
     @State private var swipeForward = true
     @State private var sheetEpisode: Int?
-    init(route: CatalogRoute, details: CatalogDetails, imdbID: String?, store: DiaryStore) {
-        self.route = route; self.details = details; self.imdbID = imdbID
+    init(route: CatalogRoute, details: CatalogDetails, imdbID: String?, keywords: [TitleKeyword], store: DiaryStore) {
+        self.route = route; self.details = details; self.imdbID = imdbID; self.keywords = keywords
         _selected = State(initialValue: details.seasons?.first(where: { $0.number > 0 })?.number ?? details.seasons?.first?.number ?? 1)
         _controller = State(initialValue: CatalogEpisodeController { season, reveal in try await store.catalogEpisodes(route, season: season, reveal: reveal) })
     }
@@ -842,83 +847,61 @@ private struct CatalogSeasonPreview: View {
     private func hidden(_ episode: CatalogEpisode) -> Bool { hideSpoilers && !revealed.contains(episode.number) }
     private func state(_ episode: CatalogEpisode) -> EpisodeRowState { aired(episode) ? .notWatched : .notAired }
     private func artwork(_ episode: CatalogEpisode) -> String? { CatalogTools.image(episode.stillPath) ?? CatalogTools.image(details.backdropPath, size: "w780") }
-    private func name(_ episode: CatalogEpisode) -> String { hidden(episode) ? "A story for later" : episode.name.isEmpty ? "Episode \(episode.number)" : episode.name }
+    private func name(_ episode: CatalogEpisode) -> String { hidden(episode) ? "Episode \(episode.number)" : episode.name.isEmpty ? "Episode \(episode.number)" : episode.name }
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.section) {
             // Seasons, as on a diary show's page; a tile picks the season shown below.
             SeasonCardsSection(preview: details, selected: $selected)
-            VStack(alignment: .leading, spacing: 12) {
-                // The title page's arrangement: the heading and count, the season and layout, then the filters.
-                HStack(spacing: 10) {
-                    Text("Episodes").shelfHeading()
-                    if !items.isEmpty { CountPill(count: items.count) }
+            // The title page's own episode section, without anything to tick: this title isn't in your diary.
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    seasonMenu
                     Spacer(minLength: 0)
+                    if !items.isEmpty { Text(items.count.counted("episode", "episodes")).font(.app(size: 14)).monospacedDigit().foregroundStyle(HomeStyle.secondary).lineLimit(1).fixedSize() }
+                    EpisodesLayoutButton(cards: episodesGrid, identifier: "catalog-episodes-layout") { episodesGrid.toggle() }
                 }
-                HStack {
-                    Menu {
-                        Picker("Season", selection: $selected) {
-                            ForEach(details.seasons ?? [], id: \.number) { season in Text(season.number == 0 ? "Specials" : "Season \(season.number)").tag(season.number) }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(selected == 0 ? "Specials" : "Season \(selected)").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            if (details.seasons ?? []).count > 1 { DiaryIcon(name: "chevron-down", size: 13).foregroundStyle(HomeStyle.secondary) }
-                        }.padding(.horizontal, 18).frame(height: 44)
-                            .pillSurface(border: HomeStyle.dateChipBorder)
-                    }.disabled((details.seasons ?? []).count < 2).accessibilityLabel("Season").accessibilityValue(selected == 0 ? "Specials" : "Season \(selected)").accessibilityIdentifier("catalog-season")
-                    Spacer(minLength: 0)
-                    layoutSwitch
-                }
-                if !items.isEmpty {
-                    let airedCount = items.filter(aired).count
-                    NativeSegmentedControl(segments: [
+                let airedCount = items.filter(aired).count
+                // As on its Episodes page: only a season still running has something to choose between.
+                if airedCount < items.count {
+                    SlimSwitch(segments: [
                         NativeSegment(value: false, title: "All \(items.count)", id: "catalog-filter-all"),
                         NativeSegment(value: true, title: "Aired \(airedCount)", id: "catalog-filter-aired", dimmed: airedCount == 0)
-                    ], selection: $airedOnly)
+                    ], selection: $airedOnly).padding(.bottom, episodesGrid ? 12 : 4)
                 }
-                if let error = controller.error(for: selected) { RetryNotice(message: error, retry: retry) }
-                switch controller.phase(for: selected) {
-                case .loading: DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 3))
-                case .empty: EpisodeListNote("No episodes yet")
-                case .loaded: if shown.isEmpty { EpisodeListNote("None aired yet") }
-                case .failed: EmptyView()
-                }
+                Group {
+                    if let error = controller.error(for: selected) { RetryNotice(message: error, retry: retry) }
+                    switch controller.phase(for: selected) {
+                    case .loading: DiaryLoadingPlaceholder(label: "Loading season", layout: .list(rows: 3))
+                    case .empty: EpisodeListNote("No episodes yet")
+                    case .loaded: if shown.isEmpty { EpisodeListNote("None aired yet") }
+                    case .failed: EmptyView()
+                    }
+                }.padding(.vertical, 8)
                 if shown.isEmpty {
                     EmptyView()
                 } else if episodesGrid {
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 12) {
-                            ForEach(shown) { episode in
-                                EpisodeGridCard(number: episode.number, name: name(episode), artwork: artwork(episode), hidden: hidden(episode),
-                                                state: state(episode), airedOn: episode.airedOn, runtime: episode.runtimeMinutes,
-                                                score: episode.communityScore, onOpen: { open(episode) }, onToggle: {}, showsTick: false)
-                                    .accessibilityIdentifier("catalog-episode-\(episode.number)")
-                            }
+                            ForEach(shown) { episode in EpisodeTile(episode: piece(episode), canToggle: false, onOpen: { open(episode) }, onToggle: nil).frame(width: 232) }
                         }
                     }.scrollIndicators(.hidden).scrollClipDisabled()
                         // A new season or filter starts at its first card, not the old row's offset.
                         .id("\(selected)-\(airedOnly)")
-                        .transition(.identity)
+                        .transition(.identity).padding(.top, airedCount < items.count ? 0 : 4).padding(.bottom, 14)
                 } else {
-                    VStack(spacing: 9) {
+                    VStack(spacing: 0) {
                         ForEach(shown) { episode in
-                            EpisodeCardRow(number: episode.number, name: name(episode), artwork: artwork(episode), hidden: hidden(episode),
-                                           state: state(episode), runtime: episode.runtimeMinutes, score: episode.communityScore, canToggle: false,
-                                           onOpen: { open(episode) }, onToggle: {}, showsTick: false)
-                                .accessibilityIdentifier("catalog-episode-\(episode.number)")
+                            EpisodeLine(episode: piece(episode), ruled: episode.id != shown.first?.id, tells: false, canToggle: false, onOpen: { open(episode) }, onToggle: nil)
                         }
                     }.transition(.identity)
                 }
                 if !items.isEmpty {
                     // As on the title page: the season's own Episodes page.
-                    Button { router.push(ShowPageRoute.catalogEpisodes(route, season: selected), tab: router.selectedTab) } label: {
-                        HStack(spacing: 6) { Text("Show all \(items.count) episodes"); DiaryIcon(name: "chevron-right", size: 14) }
-                            .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                            .frame(maxWidth: .infinity).frame(height: 48)
-                            .pillSurface(border: HomeStyle.shortcutBorder)
-                    }.buttonStyle(.springPress).accessibilityIdentifier("catalog-all-episodes")
+                    Button { router.push(ShowPageRoute.catalogEpisodes(route, season: selected), tab: router.selectedTab) } label: { EpisodesAllLine(count: items.count) }
+                        .buttonStyle(.springPress).accessibilityIdentifier("catalog-all-episodes")
                 }
             }
+            TitleTagsSection(keywords: keywords, kind: .tv)
             if route.kind == .tv {
                 SeriesRatingCard(show: route.id, imdbID: imdbID).id(route.id)
             }
@@ -938,8 +921,20 @@ private struct CatalogSeasonPreview: View {
             Task { await controller.load(selected, reveal: true) }
         } else { selectedEpisode = episode.number }
     }
-    private var layoutSwitch: some View {
-        StudioLayoutSwitch(grid: $episodesGrid, identifier: "catalog-episodes-layout", shelfIcon: true)
+    private var seasonMenu: some View {
+        let seasons = details.seasons ?? []
+        return Menu {
+            Picker("Season", selection: $selected) {
+                ForEach(seasons, id: \.number) { season in Text(EpisodesHeading.name(season.number)).tag(season.number) }
+            }
+        } label: { SeasonHeadingLabel(season: selected, choices: seasons.count) }
+            .disabled(seasons.count < 2).accessibilityLabel("Season").accessibilityValue(EpisodesHeading.name(selected)).accessibilityIdentifier("catalog-season")
+    }
+    /// One episode as the shared rows and pictures show it.
+    private func piece(_ episode: CatalogEpisode) -> EpisodeShown {
+        let concealed = hidden(episode)
+        return EpisodeShown(number: episode.number, name: concealed ? "" : name(episode), artwork: artwork(episode), hidden: concealed, state: state(episode), airedOn: episode.airedOn,
+                            runtime: episode.runtimeMinutes, score: episode.communityScore, summary: "")
     }
 
     // MARK: The title page's episode sheet
@@ -954,25 +949,24 @@ private struct CatalogSeasonPreview: View {
                                  let source = items.first { $0.number == item.number } ?? source
                                  return .init(name: source.name.isEmpty ? "Episode \(item.number)" : source.name,
                                               summary: source.overview.isEmpty ? EpisodeInfoSheet.noSummary : source.overview,
-                                              artwork: artwork(source), hidden: false, runtime: source.runtimeMinutes, tmdbScore: source.communityScore,
+                                              artwork: artwork(source), hidden: hidden(source), runtime: source.runtimeMinutes, tmdbScore: source.communityScore,
                                               traktScore: TraktTitleReads.cachedRatings(show: route.id, season: selected)[item.number], watched: false,
                                               loading: !controller.revealed && controller.loading,
                                               error: controller.revealed ? nil : controller.error, retry: retry)
                              },
                              onToggleWatched: { _ in }, onNeighbour: { showNeighbour(of: number, forward: $0) },
+                             onReveal: { item in revealed.insert(item.number); Task { await controller.load(selected, reveal: true) } },
                              onNote: {}, onClose: { selectedEpisode = nil }, inDiary: false)
                 .presentationDetents([.large]).presentationDragIndicator(.visible)
         } else {
             EpisodeSheetStatus(phase: controller.phase(for: selected), retry: retry) { selectedEpisode = nil }
         }
     }
-    /// The next or previous episode in the open sheet (a deliberate choice, so a hidden one is revealed).
+    /// The next or previous episode in the open sheet. A hidden one stays hidden there until its own Reveal is tapped.
     private func showNeighbour(of number: Int, forward: Bool) {
         guard let index = items.firstIndex(where: { $0.number == number }), items.indices.contains(index + (forward ? 1 : -1)) else { return }
         let next = items[index + (forward ? 1 : -1)]
-        revealed.insert(next.number)
         swipeForward = forward
-        Task { await controller.load(selected, reveal: true) }
         // The sheet has already slid to it; animating this too re-animated the whole page behind.
         selectedEpisode = next.number
     }

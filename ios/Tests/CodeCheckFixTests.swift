@@ -110,10 +110,13 @@ private final class LockedOutbox: SyncOutboxStoring, @unchecked Sendable {
         let outbox = LockedOutbox(SyncOutboxQueue(entries: [entry])); outbox.unlock()
         let store = DiaryStore(sessionStorage: MemorySessionStorage(), outboxStore: outbox, providerSettingsStore: MemoryProviderSettingsStore())
         store.enterPhoneOnlyForTesting(); store.loadPhoneOutbox()
-        XCTAssertTrue(store.dropMirror("edit", provider: .mdblist)); XCTAssertFalse(store.dropMirror("edit", provider: .mdblist))
+        XCTAssertEqual(store.dropMirror(entry, provider: .mdblist), .deleted); XCTAssertEqual(store.dropMirror(entry, provider: .mdblist), .gone)
+        // Another change joined it while you were asked: that one still goes.
+        var asked = entry; asked.mutation = .restoreTitle(titleId: "movie:1", expectedVersion: 9)
+        XCTAssertEqual(store.dropMirror(asked, provider: .wetrakr), .changed)
         XCTAssertTrue(store.outbox.pending(for: .mdblist).isEmpty); XCTAssertEqual(store.outbox.pending(for: .wetrakr).map(\.id), ["edit"])
         XCTAssertTrue(outbox.saved.pending(for: .mdblist).isEmpty, "Saved, so it doesn't come back")
-        XCTAssertTrue(store.dropMirror("edit", provider: .wetrakr)); XCTAssertTrue(outbox.saved.entries.isEmpty)
+        XCTAssertEqual(store.dropMirror(entry, provider: .wetrakr), .deleted); XCTAssertTrue(outbox.saved.entries.isEmpty)
     }
 
     func testAServicesCopyIsReadOnceTheIPhoneIsUnlocked() throws {

@@ -28,8 +28,14 @@ enum Motion {
 /// is what made text colours jump); longer content scrolls inside.
 enum SheetFit {
     @MainActor static var maxHeight: CGFloat {
-        ((UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.height ?? 800) * 0.88
+        // Closer to the top than about 110 points, iOS takes a sheet's glass away for one solid colour (a long
+        // Community sheet came out green while a short one was see-through: owner's screenshot).
+        let screen = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.screen.bounds.height ?? 800
+        return min(screen * 0.88, screen - 130)
     }
+    /// The room iOS adds under a sheet's asked-for height by itself (the home bar's): for a sheet whose content
+    /// runs down into it.
+    @MainActor static var foot: CGFloat { (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow?.safeAreaInsets.bottom ?? 0 }
     /// `content` is the measured scroll content; `chrome` the title bar and bottom inset around it.
     @MainActor static func detent(_ content: CGFloat, chrome: CGFloat) -> PresentationDetent {
         .height(min(max(content, 160) + chrome, maxHeight))

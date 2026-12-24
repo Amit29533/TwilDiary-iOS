@@ -90,7 +90,7 @@ private final class SimklStub: URLProtocol, @unchecked Sendable {
     func testADeletedEditIsNeverSent() async {
         save([rate(1), rate(2)]); SimklStub.state.reset { _ in .ok }
         let mirror = launch(), first = mirror.queue.jobs[0].id
-        XCTAssertTrue(mirror.drop(first)); XCTAssertFalse(mirror.drop(first)); XCTAssertFalse(mirror.drop("gone"))
+        XCTAssertEqual(mirror.drop(first), .deleted); XCTAssertEqual(mirror.drop(first), .gone); XCTAssertEqual(mirror.drop("gone"), .gone)
         let next = launch()
         XCTAssertEqual(next.queue.jobs.map(\.tmdb), [2])
         await next.resume(store: store)

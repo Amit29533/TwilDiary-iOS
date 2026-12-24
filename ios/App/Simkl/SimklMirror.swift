@@ -323,16 +323,30 @@ struct SimklPause: Codable, Equatable, Sendable {
 
     /// Deleted in Sync Centre: a change still to send (not one on its way), or a line about one Simkl
     /// didn't keep or filed as something else.
-    func drop(_ id: String) -> Bool {
+    func drop(_ id: String) -> SyncDeletion {
         if let index = queue.jobs.firstIndex(where: { $0.id == id }) {
-            guard !sending || queue.jobs[index].reserved != true else { return false }
-            queue.jobs.remove(at: index)
-            save()
-            return true
+            guard !sending || queue.jobs[index].reserved != true else { return .sending }
+            // Saved first: one that couldn't be came back at the next launch, and was sent.
+            var next = queue
+            next.jobs.remove(at: index)
+            guard SimklStorage.save(next, "queue.json") else { return .unsaved }
+            queue = next
+            countRound()
+            return .deleted
         }
-        if notKept.contains(where: { $0.id == id }) { notKept.removeAll { $0.id == id }; SimklStorage.save(notKept, "not-kept.json"); return true }
-        if filedDifferently.contains(where: { $0.id == id }) { filedDifferently.removeAll { $0.id == id }; SimklStorage.save(filedDifferently, "filed.json"); return true }
-        return false
+        if notKept.contains(where: { $0.id == id }) {
+            let next = notKept.filter { $0.id != id }
+            guard SimklStorage.save(next, "not-kept.json") else { return .unsaved }
+            notKept = next
+            return .deleted
+        }
+        if filedDifferently.contains(where: { $0.id == id }) {
+            let next = filedDifferently.filter { $0.id != id }
+            guard SimklStorage.save(next, "filed.json") else { return .unsaved }
+            filedDifferently = next
+            return .deleted
+        }
+        return .gone
     }
 
     /// `fresh`: the app was opened, the connection came back, or you asked, so a wait TwilDiary set
@@ -539,15 +553,19 @@ struct SimklPause: Codable, Equatable, Sendable {
     /// Otherwise listed as not kept and never sent again.
     private func place(_ jobs: [SimklJob], match: SimklAPI.Match?, api: SimklAPI, reply: String?) async {
         for job in jobs {
-            guard let index = queue.jobs.firstIndex(where: { $0.id == job.id }) else { continue }
             // Not taken by its TVDB episode id: TVDB's seasons next, once.
             if job.entry == nil, job.tvdbEpisode != nil {
+                guard let index = queue.jobs.firstIndex(where: { $0.id == job.id }) else { continue }
                 queue.jobs[index].tvdbEpisode = nil; queue.jobs[index].tvdbEpisodeTried = true
                 continue
             }
             // An anime episode whose date was already looked for: TVDB's place was the last try.
             let tried = job.datesChecked == true && !job.movie
-            if !job.placedByDate, !tried, let spot = await spot(for: job, match: match, api: api) {
+            let spot = job.placedByDate || tried ? nil : await spot(for: job, match: match, api: api)
+            // Its place in the queue is looked up after the wait, never kept across it: one before it deleted or
+            // undone meanwhile moved the rest up (the wrong edit was changed, or none was there at all).
+            guard let index = queue.jobs.firstIndex(where: { $0.id == job.id }) else { continue }
+            if let spot {
                 // A later part's rating would replace the whole entry's (Simkl keeps one for all parts).
                 if job.movie, job.kind == .rate || job.kind == .unrate, let part = spot.number, part >= 2 {
                     remember(job, entry: spot.entry, season: spot.season, number: spot.number)
@@ -1186,6 +1204,9 @@ struct SimklPause: Codable, Equatable, Sendable {
     }
     private func save() {
         SimklStorage.save(queue, "queue.json")
+        countRound()
+    }
+    private func countRound() {
         // This round's size: the most that were waiting since the queue was last empty.
         let next = queue.jobs.isEmpty ? 0 : max(sendTotal, queue.jobs.count)
         if next != sendTotal { sendTotal = next }

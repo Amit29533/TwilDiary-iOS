@@ -75,6 +75,9 @@ import TwilDiaryCore
         let session = store.sessionRevision
         var entry = saved ?? JellyFinish(item: id, owner: owner, at: store.now)
         entry.diary = store.onThisPhone ? "On this phone" : store.diaryService?.name
+        let going = entry
+        queue.begin(going)
+        defer { queue.end(going) }
         var video = item, lost = false
         if video == nil {
             do { video = try await client.item(id); lost = video == nil }

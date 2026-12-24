@@ -1882,7 +1882,7 @@ struct JellyEpisodeRow: View {
     }
     private var watched: Bool { played ?? (item.UserData?.Played == true) }
     /// Netflix's way: the still with a play sign (the red line as far as you've watched), the name and
-    /// length beside it, the watched tick at the right, and the story under it all.
+    /// length beside it (a green tick once watched), its download at the right, and the story under it all.
     private var row: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 12) {
@@ -1894,7 +1894,7 @@ struct JellyEpisodeRow: View {
                                 .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                 .lineLimit(2).multilineTextAlignment(.leading)
                             HStack(spacing: 5) {
-                                JellyDownloadMark(id: item.Id)
+                                if watched { Image(systemName: "checkmark").font(.app(size: 10, weight: .heavy)).foregroundStyle(Color(themed: "#3fbf6f")).transition(.scale.combined(with: .opacity)) }
                                 if !meta.isEmpty { Text(meta).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).contentTransition(.numericText()) }
                             }
                         }
@@ -1903,17 +1903,8 @@ struct JellyEpisodeRow: View {
                 }
                 .buttonStyle(.springPress).accessibilityLabel("Play " + JellySpace.name(item))
                 .accessibilityIdentifier("jellyspace-episode-" + item.Id)
-                // Watched: a tap marks it watched or not, in Jellyfin.
-                Button { toggleWatched() } label: {
-                    Image(systemName: watched ? "checkmark.circle.fill" : "circle")
-                        .font(.app(size: 22, weight: .regular))
-                        .foregroundStyle(watched ? Color(themed: "#3fbf6f") : HomeStyle.secondary)
-                        .contentTransition(.symbolEffect(.replace)).jellyHop(on: watched)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.springPress).haptic(.selection, trigger: watched)
-                .accessibilityLabel(watched ? "Mark unwatched" : "Mark watched")
-                .accessibilityIdentifier("jellyspace-episode-watched-" + item.Id)
+                // (Watched is in the menu a long press opens: owner's choice, 24 Dec 2026.)
+                JellyEpisodeDownload(item: item)
             }
             if let overview = item.Overview.map(JellySpace.plainText), !overview.isEmpty {
                 Text(overview).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(3)
@@ -1976,7 +1967,13 @@ struct JellyEpisodeRow: View {
     private var meta: String {
         var parts: [String] = []
         let minutes = item.RunTimeTicks.map { Int($0 / 600_000_000) } ?? 0
+        if watched { parts.append("Watched") }
         if minutes > 0 { parts.append(DiaryDate.duration(minutes)) }
+        // Its download, while it comes.
+        if let entry = JellyDownloads.shared.entry(item.Id), entry.state != .done {
+            parts.append(entry.state == .paused ? "Paused" : entry.state == .failed ? "Download stopped" : entry.share > 0 ? "\(Int(entry.share * 100))%" : "Waiting")
+            return parts.joined(separator: " · ")
+        }
         if !watched, let percent = item.UserData?.PlayedPercentage, percent > 0, minutes > 0 {
             parts.append(DiaryDate.duration(max(1, Int(Double(minutes) * (1 - percent / 100)))) + " left")
         } else if !watched, let aired = Self.aired(item.PremiereDate) {
@@ -2284,7 +2281,7 @@ enum JellyGridLayout: String, CaseIterable {
     static func opens(_ item: JellyfinClient.Item) -> Bool { item.IsFolder == true || ["Folder", "CollectionFolder", "Series", "Season", "BoxSet"].contains(item.kind) }
     static func playback(_ item: JellyfinClient.Item, client: JellyfinClient, source: String? = nil) -> JellyPlayback? {
         // Downloaded, it plays from the phone.
-        if let file = JellyDownloads.shared.file(item.Id, source: source) {
+        if let file = JellyDownloads.shared.file(item.Id, at: client.place, source: source) {
             return JellyPlayback(id: item.Id, url: file, title: name(item), item: item, client: client, source: source)
         }
         guard let url = client.streamURL(item.Id, source: source) else { return nil }
