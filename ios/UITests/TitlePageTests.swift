@@ -135,8 +135,10 @@ import XCTest
         XCTAssertTrue(name.waitForExistence(timeout: 6)); bar("a title from Search"); shot("title-from-search")
         // An anime character's page: its heart on the bar's own glass.
         let character = app.buttons["anime-character-2"]
-        for _ in 0..<12 where !(character.exists && character.isHittable) { app.swipeUp() }
-        character.tap(); XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 6)); bar("a character"); shot("character-heart")
+        // Clear of the tab bar: with its middle under the bar it still counts as hittable, and the tap was the bar's.
+        let foot = app.tabBars.firstMatch.frame.minY - 8
+        for _ in 0..<24 where !(character.exists && character.isHittable && character.frame.maxY < foot) { app.swipeUp(velocity: .slow) }
+        XCTAssertLessThan(character.frame.maxY, foot); character.tap(); XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 6)); bar("a character"); shot("character-heart")
         app.buttons["character-favourite"].tap(); shot("character-heart-on"); app.buttons["character-favourite"].tap()
         // (Scrolled down: the title's name is in the bar by now.)
         back(); XCTAssertTrue(character.waitForExistence(timeout: 3)); back(); XCTAssertEqual(field.value as? String, "Frieren")

@@ -526,7 +526,7 @@ struct TitleDetailView: View {
     }
     private func episodeSlider(_ title: MediaTitle, card: WatchCard) -> some View {
         let states = sliderDraft.map { draft in
-            let change = SeasonAdjustment.change(episodes: episodes, watched: watched, count: Int(draft))
+            let change = SeasonAdjustment.change(episodes: episodes, watched: watched, count: Int(draft), today: EpisodeToday.day(store.now))
             return EpisodeSegment.make(episodes: episodes, total: card.progress.total, watched: watched.subtracting(change.remove.map(\.id)).union(change.add.map(\.id)), nextID: nil)
         }
             ?? EpisodeSegment.make(episodes: episodes, total: card.progress.total, watched: watched, nextID: card.next?.id)

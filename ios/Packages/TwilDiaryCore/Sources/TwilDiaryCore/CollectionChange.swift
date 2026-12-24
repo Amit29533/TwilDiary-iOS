@@ -24,7 +24,7 @@ public enum CollectionChange: Equatable, Sendable {
         case .status("completed"): "Unwatched movies and regular episodes are marked watched. Existing watch dates are kept. Unreleased episodes cannot be completed. Undo restores the previous progress."
         case .status: "Partial progress and recorded viewings stay as they are."
         case .queue: "Only your download reminder changes. Watch status and episode history stay as they are."
-        case .favorite: "Your selection’s favorite setting will be updated."
+        case .favorite: "Your selection’s favourite setting will be updated."
         }
     }
 }

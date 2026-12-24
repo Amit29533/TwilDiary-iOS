@@ -114,7 +114,7 @@ struct EpisodeInfoSheet: View {
                 .mask { LinearGradient(stops: [.init(color: .black, location: 0.42), .init(color: .black.opacity(0.18), location: 0.84), .init(color: .clear, location: 0.98)], startPoint: .top, endPoint: .bottom) }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text("\(title.name) · S\(season) E\(item.number) of \(episodes.count)").font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText).lineLimit(2)
+                Text(title.name + " · " + Self.place(season: season, number: item.number, count: episodes.count)).font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText).lineLimit(2)
                 Text(p.hidden ? "Episode \(item.number)" : p.name).font(.app(size: 28, weight: .bold)).tracking(-0.6).foregroundStyle(HomeStyle.primary)
                     .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader).accessibilityIdentifier("episode-sheet-name").padding(.top, 4)
                 facts(item, p).padding(.top, 9)
@@ -181,6 +181,8 @@ struct EpisodeInfoSheet: View {
             }
         }.lineLimit(1).minimumScaleFactor(0.8)
     }
+    /// "S2 E3 of 10"; without the "of" where a season's numbers go on from the last ("E25 of 12").
+    static func place(season: Int, number: Int, count: Int) -> String { "S\(season) E\(number)" + (number <= count ? " of \(count)" : "") }
     /// "31 Jan 2025", or "Airs 4 Mar 2027".
     static func airDay(_ day: String?, now: Date = .now) -> String? {
         guard let day, let date = DiaryDate.parse(day + "T12:00:00Z") else { return nil }

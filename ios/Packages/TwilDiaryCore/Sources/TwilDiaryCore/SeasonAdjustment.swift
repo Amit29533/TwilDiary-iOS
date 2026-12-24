@@ -22,11 +22,19 @@ public struct SeasonAdjustment: Sendable {
     /// raising it marks the earliest unwatched episodes, lowering it unmarks the latest watched ones,
     /// and the same count changes nothing. (Reading the count as "the first N episodes" recorded E1
     /// and revoked E4 when E2 and E4 were watched and the slider was let go at 2.)
-    public static func change(episodes: [Episode], watched: Set<String>, count: Int) -> (add: [Episode], remove: [Episode]) {
+    /// With `today`, only episodes out by then are marked: Completed on a season still airing marked those to
+    /// come too. One with no date is passed over, unless none of the season has one.
+    public static func change(episodes: [Episode], watched: Set<String>, count: Int, today: String? = nil) -> (add: [Episode], remove: [Episode]) {
         let ordered = episodes.sorted { $0.number < $1.number }
         let seen = ordered.filter { watched.contains($0.id) }
         let target = max(0, min(count, ordered.count))
-        if target > seen.count { return (Array(ordered.filter { !watched.contains($0.id) }.prefix(target - seen.count)), []) }
+        if target > seen.count {
+            var left = ordered.filter { !watched.contains($0.id) }
+            if let today, ordered.contains(where: { $0.airedOn.map(validDay) ?? false }) {
+                left = left.filter { $0.airedOn.map { validDay($0) && $0 <= today } ?? false }
+            }
+            return (Array(left.prefix(target - seen.count)), [])
+        }
         if target < seen.count { return ([], Array(seen.suffix(seen.count - target))) }
         return ([], [])
     }

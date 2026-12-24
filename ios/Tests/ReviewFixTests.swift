@@ -103,6 +103,17 @@ import WebKit
         XCTAssertEqual(titles.count, 2, "a poster for each server's"); XCTAssertEqual(titles.map(\.entries.count), [1, 1]); XCTAssertEqual(Set(titles.map(\.mark)), ["show-show"])
         let saved = try JSONDecoder().decode([JellyDownload].self, from: JSONEncoder().encode(list)); XCTAssertEqual(saved.map(\.id), ["same", key])
     }
+    /// Put away as the app opened, then iOS says the same one has finished: the video stays.
+    func testAFinishedDownloadIsNotDeletedByTheSecondWordOfIt() throws {
+        let staged = folder.appending(path: "a.try.part"), video = folder.appending(path: "a.mkv")
+        try Data("new".utf8).write(to: staged); try Data("old".utf8).write(to: video)
+        try JellyDownloads.putAway(staged, at: video)
+        XCTAssertEqual(try Data(contentsOf: video), Data("new".utf8)); XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path))
+        try JellyDownloads.putAway(staged, at: video)
+        XCTAssertEqual(try Data(contentsOf: video), Data("new".utf8), "still there")
+        try FileManager.default.removeItem(at: video)
+        XCTAssertThrowsError(try JellyDownloads.putAway(staged, at: video), "neither there: it says so")
+    }
     func testATransferKnowsWhichDownloadItWasFor() throws {
         let parts = try XCTUnwrap(JellyDownloads.taskParts(JellyDownloads.taskName("a", file: "a.mkv", attempt: "try")))
         XCTAssertEqual(parts.id, "a"); XCTAssertEqual(parts.file, "a.mkv"); XCTAssertEqual(parts.attempt, "try")

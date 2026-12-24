@@ -385,7 +385,11 @@ extension DiaryStore {
         let episodes = workspace.episodes.filter { $0.titleId == title.id && $0.season == season }.sorted { $0.number < $1.number }
         let watched = Set(workspace.activeEvents.filter { $0.titleId == title.id }.compactMap(\.episodeId))
         // Changes what you have (never "the first N": that replaced E4's watch with E1's).
-        let change = SeasonAdjustment.change(episodes: episodes, watched: watched, count: count)
+        // Nor one that isn't out yet: "total" counts those too.
+        let change = SeasonAdjustment.change(episodes: episodes, watched: watched, count: count, today: DiaryDate.day(now))
+        if change.add.isEmpty, change.remove.isEmpty, count > 0, episodes.contains(where: { !watched.contains($0.id) }), count > episodes.count(where: { watched.contains($0.id) }) {
+            throw APIError.message("The rest of this season isn’t out yet.")
+        }
         if !change.add.isEmpty { try await serviceAddPlays(title, episodes: change.add.map { (season: $0.season, number: $0.number) }, at: watchedAt) }
         // Each one's latest watch, from one pass over the diary.
         let latest = Dictionary(grouping: workspace.activeEvents.filter { $0.titleId == title.id }, by: { $0.episodeId ?? "" })

@@ -223,7 +223,8 @@ struct EpisodesPage: View {
                         // Attached to the button so iOS opens it from the button, not the top of the page.
                         .confirmationDialog("Mark every aired episode of season \(season) as watched?", isPresented: $confirmSeason, titleVisibility: .visible) {
                             Button("Mark season as watched") {
-                                let count = episodes.filter(aired).count
+                                // (Those watched already count too: one with no air date left another out.)
+                                let count = episodes.filter { aired($0) || watched.contains($0.id) }.count
                                 Haptics.play(.success)
                                 Task { await store.setSeasonProgress(title, season: season, count: count, watchedAt: store.now) }
                             }

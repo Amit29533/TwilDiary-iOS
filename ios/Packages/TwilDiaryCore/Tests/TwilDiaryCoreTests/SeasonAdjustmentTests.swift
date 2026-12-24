@@ -43,6 +43,27 @@ import TwilDiaryTestSupport
     #expect(SeasonAdjustment.change(episodes: episodes, watched: watched, count: 0).remove.map(\.id) == ["e2", "e4"])
 }
 
+/// Completed on a season still airing, or a drag to the end of its line: what's out, never what's to come.
+@Test func onlyEpisodesThatAreOutAreMarked() throws {
+    let first = try #require(SampleWorkspace.make().episodes.first)
+    let template = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(first)) as? [String: Any])
+    func season(_ days: [String?]) throws -> [Episode] {
+        try days.enumerated().map { index, day in
+            var copy = template
+            copy["id"] = "e\(index + 1)"; copy["number"] = index + 1; copy["season"] = 1; copy["airedOn"] = day
+            return try JSONDecoder().decode(Episode.self, from: JSONSerialization.data(withJSONObject: copy))
+        }
+    }
+    let airing = try season(["2026-10-01", "2026-10-08", nil, "2026-10-22", "2026-10-29", "2026-11-05"]), today = "2026-10-23"
+    #expect(SeasonAdjustment.change(episodes: airing, watched: [], count: 6, today: today).add.map(\.id) == ["e1", "e2", "e4"])
+    // Three out, as "Mark season as watched" asks: the one without a date doesn't take the last one's place.
+    #expect(SeasonAdjustment.change(episodes: airing, watched: [], count: 3, today: today).add.map(\.id) == ["e1", "e2", "e4"])
+    #expect(SeasonAdjustment.change(episodes: airing, watched: ["e1", "e2", "e4"], count: 6, today: today).add.isEmpty)
+    // Taking away is as it was, one marked too early included; and a season with no dates at all can still be marked.
+    #expect(SeasonAdjustment.change(episodes: airing, watched: ["e1", "e5"], count: 1, today: today).remove.map(\.id) == ["e5"])
+    #expect(SeasonAdjustment.change(episodes: try season([nil, nil, nil]), watched: [], count: 3, today: today).add.count == 3)
+}
+
 @Test func seasonAdjustmentRejectsInvalidAndFutureEpisodesBeforePlanningAnyWrites() throws {
     let workspace = SampleWorkspace.make(), title = try #require(SampleWorkspace.make().titles.first)
     #expect(throws: SeasonAdjustment.AdjustmentError.self) {

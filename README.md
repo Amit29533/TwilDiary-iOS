@@ -12,7 +12,7 @@ No sibling checkout is required to build either the iOS client or backend.
 - Namespace builds an unsigned IPA for phone testing on a `namespace-ipa-<short sha>` tag.
   The [IPA workflow](.github/workflows/ios-namespace-ipa.yml) saves the commit, resolved
   Swift packages, toolchain and IPA checksum. Run it manually for a release candidate.
-  Manual runs require core and simulator unit tests and include the unit test result.
+  It runs no tests: they are run on a Mac before the tag is pushed.
 - A `namespace-check-<short sha>` tag runs the [app and UI checks](.github/workflows/ios-namespace-checks.yml).
   Verify that the evidence matches the candidate commit before distributing it.
 - History: the Codemagic native62–native64 candidates and earlier phone feedback are in

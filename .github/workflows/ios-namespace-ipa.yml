@@ -1,5 +1,6 @@
 # Unsigned iPhone IPA for owner phone testing, built on the Namespace Apple Silicon runner
-# (profile "mac"). All candidates require core, simulator unit and UI tests. No release or deploy. Start it by pushing a
+# (profile "mac"). It only makes the app: the tests are run on a rented Mac before the tag is pushed (owner's choice,
+# 24 December 2026; running them here again took an hour and a half). No release or deploy. Start it by pushing a
 # tag (`git tag namespace-ipa-<short sha> && git push origin namespace-ipa-<short sha>`), which works
 # from any branch, or from the Actions tab once this file is on main. The IPA is the run's artifact.
 name: iOS IPA (Namespace)
@@ -20,9 +21,8 @@ permissions:
 
 jobs:
   ipa:
-    needs: core-tests
     runs-on: namespace-profile-mac
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
     defaults:
@@ -45,22 +45,6 @@ jobs:
           mkdir -p ios/.artifacts/logs
           { sw_vers; DEVELOPER_DIR="$dev" xcodebuild -version; DEVELOPER_DIR="$dev" swift --version; } | tee ios/.artifacts/toolchain.txt
           git rev-parse HEAD > ios/.artifacts/revision.txt
-      - name: Select an available simulator for verification
-        run: |
-          set -euo pipefail
-          xcrun simctl list devices available -j > ios/.artifacts/devices.json
-          python3 - <<'PY'
-          import json, os, re
-          devices = json.load(open('ios/.artifacts/devices.json'))['devices']
-          # The runtime that matches Xcode 26's SDK: a newer one (27.x) makes the asset catalog
-          # compiler warn, and warnings fail the build.
-          options = [(runtime, d) for runtime, items in devices.items() if 'iOS-26' in runtime
-                     for d in items if d['name'].startswith('iPhone') and d.get('isAvailable', True)]
-          if not options: raise SystemExit('No iPhone simulator available')
-          runtime, device = max(options, key=lambda o: (tuple(map(int, re.findall(r'\d+', o[0]))), 'Pro' in o[1]['name']))
-          print('Simulator:', device['name'], runtime)
-          open(os.environ['GITHUB_ENV'], 'a').write('SIMULATOR_ID=' + device['udid'] + '\n')
-          PY
       - name: Cache Swift packages
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -68,15 +52,6 @@ jobs:
           key: spm-namespace-${{ runner.arch }}-${{ hashFiles('ios/**/Package.resolved', 'ios/**/Package.swift', 'ios/project.yml') }}
       - name: Generate Xcode project
         run: bash ios/scripts/xcodegen.sh
-      - name: Verify the application on the same revision before packaging
-        run: |
-          set -euo pipefail
-          xcrun simctl boot "$SIMULATOR_ID" || true
-          bash ios/scripts/ci.sh build-simulator
-          bash ios/scripts/ci.sh boot
-          bash ios/scripts/ci.sh test-unit
-          bash ios/scripts/ci.sh test
-          cp ios/TwilDiary.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ios/.artifacts/Package.resolved
       - name: Compile unsigned physical iPhone application (warnings are errors)
         env:
           # Optional repository secrets; without them the app asks for its own keys.
@@ -98,8 +73,7 @@ jobs:
       - name: Record dependencies and package unsigned IPA
         run: |
           set -euo pipefail
-          lock=ios/TwilDiary.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
-          cmp ios/.artifacts/Package.resolved "$lock"
+          cp ios/TwilDiary.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved ios/.artifacts/Package.resolved
           bash ios/scripts/ci.sh package
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -111,8 +85,6 @@ jobs:
             ios/.artifacts/toolchain.txt
             ios/.artifacts/revision.txt
             ios/.artifacts/Package.resolved
-            ios/.artifacts/UnitTests.xcresult
-            ios/.artifacts/Tests.xcresult
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
@@ -122,27 +94,4 @@ jobs:
         with:
           name: TwilDiary-namespace-logs
           path: ios/.artifacts/logs
-          retention-days: 7
-
-  core-tests:
-    runs-on: namespace-profile-mac
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Test core calculations and catalog contracts
-        run: |
-          set -euo pipefail
-          if [ -d /Applications/Xcode_26.6.app ]; then export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer; fi
-          swift test --package-path ios/Packages/TwilDiaryCore 2>&1 | tee core-tests.log
-      - name: Upload test log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: TwilDiary-namespace-core-tests
-          path: core-tests.log
           retention-days: 7

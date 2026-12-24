@@ -393,6 +393,14 @@ struct JellyDownload: Codable, Identifiable, Sendable {
         return parts.count >= 2 ? (parts[0], parts[1], parts.count > 2 ? parts[2] : nil) : nil
     }
     nonisolated static func resumeFile(_ id: String) -> URL { folder.appending(path: id + ".resume") }
+    /// A finished one, put in its place. One that's there already stays: the app puts those waiting away as it
+    /// opens, and iOS's own word of the same one can come just after (it deleted the video to make room for it).
+    nonisolated static func putAway(_ staged: URL, at target: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: staged.path) || !files.fileExists(atPath: target.path) else { return }
+        try? files.removeItem(at: target)
+        try files.moveItem(at: staged, to: target)
+    }
     /// Where a finished one waits to be put in its place.
     nonisolated static func staged(_ id: String, _ attempt: String?) -> URL { folder.appending(path: id + "." + (attempt ?? "first") + ".part") }
 
@@ -460,8 +468,7 @@ struct JellyDownload: Codable, Identifiable, Sendable {
         if let bytes, let staged {
             let target = Self.folder.appending(path: entry.file)
             do {
-                try? FileManager.default.removeItem(at: target)
-                try FileManager.default.moveItem(at: staged, to: target)
+                try Self.putAway(staged, at: target)
                 try? FileManager.default.removeItem(at: Self.resumeFile(id))
                 change(id) { $0.state = .done; $0.bytes = bytes; $0.total = bytes; $0.note = nil }
                 return

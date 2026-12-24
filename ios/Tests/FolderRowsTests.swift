@@ -87,6 +87,10 @@ final class EpisodeShownTests: XCTestCase {
         XCTAssertEqual(EpisodeInfoSheet.airDay("2025-01-31", now: now), aired); XCTAssertEqual(EpisodeInfoSheet.airDay("2027-01-14", now: now)?.hasPrefix("Airs "), true)
         XCTAssertNil(EpisodeInfoSheet.airDay(nil, now: now)); XCTAssertNil(EpisodeInfoSheet.airDay("soon", now: now))
     }
+    @MainActor func testItsPageSaysWhichOfHowMany() {
+        XCTAssertEqual(EpisodeInfoSheet.place(season: 2, number: 3, count: 10), "S2 E3 of 10")
+        XCTAssertEqual(EpisodeInfoSheet.place(season: 2, number: 25, count: 12), "S2 E25", "an anime's numbers can go on from the season before")
+    }
     func testItsLineSaysWhenHowLongAndHowGood() throws {
         let now = try XCTUnwrap(DiaryDate.parse("2026-12-24T12:00:00Z")), aired = try XCTUnwrap(DiaryDate.parse("2025-01-31T12:00:00Z")).formatted(.dateTime.day().month(.abbreviated).year())
         XCTAssertEqual(EpisodeShown.facts(state: .notWatched, airedOn: "2025-01-31", runtime: 53, now: now), aired + " · 53 min")
