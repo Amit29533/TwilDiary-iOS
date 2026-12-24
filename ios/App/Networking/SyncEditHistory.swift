@@ -115,8 +115,25 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
         next.insert(item, at: 0)
         return save(next)
     }
-    func remove(_ id: UUID) {
-        _ = save(failed.filter { $0.id != id })
+    @discardableResult func remove(_ id: UUID) -> Bool {
+        failed.contains { $0.id == id } && save(failed.filter { $0.id != id })
+    }
+    /// A successful edit's line, deleted in Sync Centre.
+    func removeReceipt(_ id: UUID) -> Bool {
+        guard receipts.contains(where: { $0.id == id }) else { return false }
+        receipts.removeAll { $0.id == id }
+        saveReceipts()
+        return true
+    }
+    /// Differences from the last comparisons deleted in Sync Centre. One stays away while it's the same
+    /// difference: the comparison finds it again at every sync.
+    private(set) var dismissed: [String] = UserDefaults.standard.stringArray(forKey: SyncActivity.dismissedKey) ?? []
+    private static let dismissedKey = "syncCentre.dismissed"
+    func dismiss(_ difference: String) -> Bool {
+        guard !dismissed.contains(difference) else { return false }
+        dismissed = Array((dismissed + [difference]).suffix(1_000))
+        UserDefaults.standard.set(dismissed, forKey: Self.dismissedKey)
+        return true
     }
     func clear(_ provider: SyncProviderKind? = nil) {
         if provider == nil { receipts = []; saveReceipts() }

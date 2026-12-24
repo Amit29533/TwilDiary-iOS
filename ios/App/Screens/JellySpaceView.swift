@@ -1779,7 +1779,8 @@ struct JellyTile: View {
                 .overlay(alignment: .topTrailing) { cornerBadge }
                 .overlay(alignment: .topLeading) {
                     if let ownRating {
-                        Text("\(Image(systemName: "star.fill")) " + ownRating.formatted(.number.precision(.fractionLength(0...1))))
+                        // (One text with the picture in it: joined with +, it printed the picture's name.)
+                        Text("\(Image(systemName: "star.fill")) \(ownRating.formatted(.number.precision(.fractionLength(0...1))))")
                             .font(.app(size: 12, weight: .bold)).foregroundStyle(Color(themed: "#f5c451"))
                             .padding(.horizontal, 6).padding(.vertical, 2).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 7)).padding(6)
                             .accessibilityLabel("You rated it " + ownRating.formatted(.number.precision(.fractionLength(0...1))))
@@ -2258,11 +2259,13 @@ enum JellyGridLayout: String, CaseIterable {
         // A user you signed in as (Settings → JellySpace) stands in for the server's API key. Both
         // are read from the Keychain once and kept (pages ask for the client on every redraw).
         guard let base = JellyfinSettings.address else { return nil }
-        if keyCache == nil { keyCache = .some(JellyAccount.token ?? JellyfinSettings.apiKey) }
-        guard let key = keyCache ?? nil else { return nil }
+        // A key that isn't there is asked for again: started on a locked iPhone, JellySpace had none
+        // until the app was closed.
+        if keyCache == nil { keyCache = JellyAccount.token ?? JellyfinSettings.apiKey }
+        guard let key = keyCache else { return nil }
         return JellyfinClient(base: base, key: key)
     }
-    private static var keyCache: String??
+    private static var keyCache: String?
     /// After the key changes: a new server key, a sign-in, a sign-out.
     static func resetKey() { keyCache = nil }
     /// Jellyseerr, when its address and key are set (Settings → JellySpace).

@@ -48,6 +48,11 @@ struct TitleHero<Ratings: View>: View {
     /// with VoiceOver. (The page's Back and ••• stay: owner's choice.)
     @State private var trailerCloseShown = true
     @State private var trailerCloseHiding: Task<Void, Never>?
+    /// The trailer sideways, over the whole screen (its button beside the X, or the phone turned).
+    @State private var turned = false
+    @State private var turn = CinesTurn()
+    @State private var trailerPlace = TrailerPlace()
+    private final class TrailerPlace { var middle: CGFloat = 0 }
     @Environment(\.openURL) private var openURL
     /// The sources with a synopsis of their own, TMDB's first.
     private var synopsisSources: [SynopsisSource] {
@@ -151,9 +156,19 @@ struct TitleHero<Ratings: View>: View {
         // button inside it sometimes never reached the button (owner's video, several taps).
         .overlay(alignment: .topTrailing) {
             if trailerKey != nil, trailerCloseVisible {
-                trailerButton.padding(.top, max(0, coverStrip - 20 - 44)).transition(.opacity)
+                HStack(spacing: 10) {
+                    if trailer?.pictureShowing == true { fullScreenButton.transition(.opacity) }
+                    trailerButton
+                }.padding(.top, max(0, coverStrip - 20 - 44)).transition(.opacity)
             }
         }
+        .steadyCover(isPresented: Binding(get: { turned }, set: { on in if !on { TitleTrailer.player.goHome() }; turned = on }), slides: false) {
+            // (At its end it's back on the page, which closes it as it always does.)
+            CinesTurned(player: TitleTrailer.player, turn: turn, tapped: { TitleTrailer.player.toggle() },
+                        hold: { on in if !on || TitleTrailer.player.playing && !TitleTrailer.player.paused { TitleTrailer.player.fast = on } },
+                        next: { turn.upright() }, close: { turn.upright() })
+        }
+        .onChange(of: turned) { _, on in if !on, trailer != nil { showTrailerClose() } }
         // The trailer's picture is up: its X goes in a few seconds.
         .onChange(of: trailer?.pictureShowing == true) { _, showing in if showing { showTrailerClose() } }
         .onChange(of: synopsisText) { _, _ in measureSynopsis() }
@@ -161,7 +176,8 @@ struct TitleHero<Ratings: View>: View {
         .onChange(of: synopsisSources.count > 1) { _, _ in measureSynopsis() }
         .task(id: tmdbID) { await loadOtherSynopses() }
         .task(id: tmdbID) { await loadTrailer() }
-        .onDisappear { stopTrailer() }
+        // (Covered by the trailer sideways, this page is still the one in use.)
+        .onDisappear { if !turned { stopTrailer() } }
         .onChange(of: trailer?.ended == true) { _, ended in if ended { stopTrailer() } }
         .onChange(of: trailerRefused) { _, refused in
             // Embedding switched off for this video: it opens on YouTube instead.
@@ -176,6 +192,13 @@ struct TitleHero<Ratings: View>: View {
         return trailer.refused.contains(id)
     }
     private func loadTrailer() async {
+        #if DEBUG
+        if CinesSample.trailer {
+            TitleTrailer.player.page = { CinesSample.longPage }; TitleTrailer.player.patience = [60]
+            trailerKey = "sample-0001"
+            return
+        }
+        #endif
         guard let tmdbID, !store.isPreview, let token = TMDBDirect.token(store) else { return }
         // Asked once a session per title (each visit asked TMDB again).
         let place = (series ? "tv:" : "movie:") + String(tmdbID)
@@ -211,6 +234,21 @@ struct TitleHero<Ratings: View>: View {
         .contentShape(Circle())
         .accessibilityLabel(trailer == nil ? "Play trailer" : "Close trailer")
         .accessibilityIdentifier("title-trailer")
+    }
+    /// Beside the X, of its size and glass, and gone and back with it (owner's drawing, 24 Dec 2026).
+    private var fullScreenButton: some View {
+        Button { goFullScreen() } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.app(size: 17, weight: .semibold)).foregroundStyle(.white).frame(width: 30, height: 30)
+        }
+        .buttonStyle(.glass).buttonBorderShape(.circle).contentShape(Circle())
+        .accessibilityLabel("Full screen").accessibilityIdentifier("title-trailer-full")
+    }
+    private func goFullScreen() {
+        guard let trailer, trailer.pictureShowing, !turned, let key = trailer.current else { return }
+        turn.open(centre: trailerPlace.middle)
+        turn.source = "Trailer"
+        turn.clip = CinesClip(id: key, kind: "Trailer", name: name, year: year, route: CatalogRoute(kind: series ? .tv : .movie, id: tmdbID ?? 0), anime: false, genres: [], poster: poster, backdrop: backdrop)
+        turned = true
     }
     private func startTrailer() {
         guard let trailerKey else { return }
@@ -281,7 +319,7 @@ struct TitleHero<Ratings: View>: View {
             let height = (width * 9 / 16).rounded()
             ZStack {
                 // Shown once its picture is up: the cover stays meanwhile (YouTube's first moments are black).
-                CinesPlayerHost(player: player).opacity(player.pictureShowing ? 1 : 0)
+                CinesPlayerHost(player: player, holds: !turned).opacity(player.pictureShowing ? 1 : 0)
                 if !player.pictureShowing && !player.paused { ProgressView().tint(.white) }
                 if player.paused {
                     Image(systemName: "play.fill").font(.system(size: 24, weight: .semibold)).foregroundStyle(.white)
@@ -293,8 +331,13 @@ struct TitleHero<Ratings: View>: View {
             // No fade or shade over the picture, its foot included (owner's request).
             .contentShape(Rectangle())
             .onTapGesture { trailerTapped(player) }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).midY } action: { trailerPlace.middle = $0 }
             .offset(x: -inset, y: coverStrip - 6 - height)
         }
+        // The phone turned sideways while it plays, and back.
+        .modifier(CinesTurnWatch { way in
+            if turned { turn.phone(way) } else if way.isLandscape { goFullScreen() }
+        })
         .frame(height: coverStrip)
         .transition(.opacity)
         .accessibilityElement().accessibilityLabel("Trailer").accessibilityAddTraits(.startsMediaSession)

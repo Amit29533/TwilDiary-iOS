@@ -302,6 +302,13 @@ import XCTest
         XCTAssertEqual(home.place, away.place)
         XCTAssertNotEqual(JellyfinClient(base: try XCTUnwrap(URL(string: "https://other.example")), key: "k").place, home.place)
     }
+    /// Metacritic's users came as "METACRITICUSER", a word that filled its box.
+    func testARatingSourceHasAShortMark() {
+        XCTAssertEqual(RatingsStrip<EmptyView>.canonical("metacriticuser"), "metacriticuser"); XCTAssertEqual(RatingsStrip<EmptyView>.name("metacriticuser"), "Metacritic users")
+        XCTAssertEqual(BrandLogo.service(forRatingSource: "metacriticuser"), .metacritic); XCTAssertEqual(RatingBoxes.text(source: "metacriticuser", value: 7.5, score: 75), "7.5")
+        XCTAssertTrue(RatingsStrip<EmptyView>.isExtra("metacriticuser", among: ["imdb", "metacritic", "metacriticuser"])); XCTAssertFalse(RatingsStrip<EmptyView>.isExtra("metacriticuser", among: ["imdb", "metacriticuser"]))
+        for source in ["metacriticuser", "somethingnew", "imdb"] { XCTAssertTrue(BrandLogo.service(forRatingSource: source) != nil || RatingBoxes.label(source).count <= 6, source) }
+    }
     func testLowerQualityOnlyWhenItHelps() throws {
         XCTAssertFalse(JellyQuality.original.helps(height: 2160, bitrate: 80_000_000)); XCTAssertTrue(JellyQuality.p720.helps(height: 1080, bitrate: 12_000_000))
         XCTAssertFalse(JellyQuality.p720.helps(height: 1080, bitrate: 3_000_000), "Already small"); XCTAssertTrue(JellyQuality.p480.helps(height: 720, bitrate: nil)); XCTAssertFalse(JellyQuality.p1080.helps(height: 720, bitrate: nil))
@@ -310,6 +317,12 @@ import XCTest
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         XCTAssertEqual(url.path(), "/Videos/film/master.m3u8"); XCTAssertEqual(query["MaxHeight"], "720"); XCTAssertEqual(query["AudioStreamIndex"], "2"); XCTAssertEqual(query["PlaySessionId"], "s1"); XCTAssertEqual(query["MediaSourceId"], "src")
         XCTAssertEqual((Int(query["VideoBitrate"] ?? "") ?? 0) + (Int(query["AudioBitrate"] ?? "") ?? 0), 4_000_000)
+        // The key under the name new Jellyfins take: as api_key, the smaller versions were refused (-1013).
+        for address in [url, client.streamURL("film"), client.subtitleURL("film", source: "src", index: 1, format: "srt"), client.attachmentURL("film", source: "src", index: 2),
+                        client.trickplayURL("film", width: 320, sheet: 0, source: "src")] {
+            let items = URLComponents(url: try XCTUnwrap(address), resolvingAgainstBaseURL: false)?.queryItems ?? []
+            XCTAssertEqual(items.first { $0.name == "ApiKey" }?.value, "k", address?.path() ?? ""); XCTAssertFalse(items.contains { $0.name == "api_key" })
+        }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "quality-test")); defer { defaults.removePersistentDomain(forName: "quality-test") }
         XCTAssertEqual(JellyQuality.chosen(metered: true, defaults: defaults), .original); defaults.set("p480", forKey: JellyQuality.cellularKey)
         XCTAssertEqual(JellyQuality.chosen(metered: true, defaults: defaults), .p480); XCTAssertEqual(JellyQuality.chosen(metered: false, defaults: defaults), .original)
@@ -369,6 +382,35 @@ import XCTest
                     try entry(["Id": "2", "Type": "Episode", "SeriesName": "Dark", "ParentIndexNumber": 1, "IndexNumber": 10]), try entry(["Id": "1", "Type": "Episode", "SeriesName": "Dark", "ParentIndexNumber": 1, "IndexNumber": 2])]
         XCTAssertEqual(JellyDownloadsPage.ordered(list).map(\.id), ["1", "2", "3", "4"])
         XCTAssertEqual(JellyDownloadsPage.summary([], used: 0), "None"); XCTAssertTrue(JellyDownloadsPage.summary(list, used: 4_000_000).hasPrefix("4 videos · "))
+    }
+    /// My List's Downloads row: one poster a title, what's under it, and what ▶ plays.
+    func testDownloadsAsPosters() throws {
+        func entry(_ fields: [String: Any], _ state: JellyDownload.State = .done, _ bytes: Int64 = 1_330_000_000, of total: Int64 = 1_330_000_000, added: TimeInterval = 0) throws -> JellyDownload {
+            var entry = JellyDownload(item: try item(fields), place: "", file: ""); entry.state = state; entry.bytes = bytes; entry.total = total; entry.added = Date(timeIntervalSince1970: added)
+            return entry
+        }
+        func episode(_ number: Int, season: Int = 1, _ state: JellyDownload.State = .done, seen: Bool = false, added: TimeInterval = 0) throws -> JellyDownload {
+            try entry(["Id": "e\(season)\(number)", "Type": "Episode", "Name": "Part \(number)", "SeriesName": "Dark", "SeriesId": "dark", "ParentIndexNumber": season, "IndexNumber": number, "UserData": ["Played": seen]], state, state == .done ? 1_000_000_000 : 0, of: 1_000_000_000, added: added)
+        }
+        let film = try entry(["Id": "heat", "Type": "Movie", "Name": "Heat"], added: 5)
+        let titles = JellyDownloadTitle.all([film, try episode(2, seen: false, added: 9), try episode(1, seen: true, added: 1)])
+        XCTAssertEqual(titles.map(\.name), ["Dark", "Heat"], "the newest first"); XCTAssertEqual(titles[0].entries.map(\.id), ["e11", "e12"]); XCTAssertEqual(Set(titles.map(\.id)).count, 2)
+        XCTAssertTrue(titles[0].line.hasPrefix("2 episodes · 2")); XCTAssertEqual(titles[0].shortLine, "2 episodes"); XCTAssertEqual(titles[1].shortLine, titles[1].line); XCTAssertEqual(titles[0].next?.id, "e12", "the one not seen yet"); XCTAssertTrue(titles[0].show)
+        XCTAssertFalse(titles[1].show); XCTAssertTrue(titles[1].line.hasPrefix("1.33")); XCTAssertEqual(titles[1].next?.id, "heat")
+        // One episode, and one of a later season.
+        XCTAssertTrue(JellyDownloadTitle(id: "a", entries: [try episode(3)]).line.hasPrefix("Episode 3 · ")); XCTAssertTrue(JellyDownloadTitle(id: "a", entries: [try episode(3, season: 2)]).line.hasPrefix("S2 E3 · "))
+        // On their way.
+        let half = JellyDownloadTitle(id: "a", entries: [try entry(["Id": "a", "Type": "Movie", "Name": "Dune"], .loading, 1_900_000_000, of: 4_860_000_000)])
+        XCTAssertEqual(half.line, "\(1.9.formatted()) of \(4.9.formatted()) GB"); XCTAssertEqual(half.share, 0.391, accuracy: 0.001); XCTAssertNil(half.next)
+        XCTAssertEqual(JellyDownloadTitle.part(120_000_000, of: 740_000_000), "120 of 740 MB"); XCTAssertNil(JellyDownloadTitle.part(5, of: 0))
+        let season = JellyDownloadTitle(id: "a", entries: [try episode(1), try episode(2, .loading), try episode(3, .waiting)])
+        XCTAssertEqual(season.state, .loading); XCTAssertEqual(season.line, "1 of 3 episodes"); XCTAssertEqual(season.share, 1.0 / 3, accuracy: 0.001); XCTAssertEqual(season.next?.id, "e11")
+        XCTAssertEqual(JellyDownloadTitle(id: "a", entries: [try episode(1), try episode(2, .paused)]).line, "Paused · 1 of 2")
+        // Seen since it came; a list saved before that was kept still opens.
+        var seen = try episode(1); seen.seen = true
+        XCTAssertEqual(JellyDownloadTitle(id: "a", entries: [seen, try episode(2)]).next?.id, "e12")
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(film)) as? [String: Any]); old["seen"] = nil
+        XCTAssertFalse(try JSONDecoder().decode(JellyDownload.self, from: JSONSerialization.data(withJSONObject: old)).watched)
     }
     func testAnAnswerThatNeverComesIsLeft() async {
         let clock = ContinuousClock(), began = clock.now

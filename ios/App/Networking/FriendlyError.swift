@@ -31,6 +31,7 @@ enum FriendlyError {
         case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid,
              .serverCertificateHasUnknownRoot, .clientCertificateRejected, .clientCertificateRequired:
             "A secure connection couldn’t be made."
+        case .appTransportSecurityRequiresSecureConnection: "This address needs https."
         case .userAuthenticationRequired, .userCancelledAuthentication: "Sign in again."
         case .badServerResponse, .cannotParseResponse, .zeroByteResource, .cannotDecodeContentData, .cannotDecodeRawData:
             "The server sent something unexpected. Try again."

@@ -490,7 +490,7 @@ private struct AwardNomineeRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).shelfNameLines().padding(.top, 8)
             Text(subtitle ?? nominee.note ?? (winner ? "Winner" : "Nominee"))
-                .font(.app(size: 12, weight: winner ? .semibold : .regular)).foregroundStyle(winner ? Color(themed: "#e7ca90") : .secondary)
+                .font(.app(size: 14, weight: winner ? .semibold : .regular)).foregroundStyle(winner ? Color(themed: "#e7ca90") : .secondary)
                 .lineLimit(1).frame(height: 18).padding(.top, 4)
         }.contentShape(Rectangle()).accessibilityElement(children: .combine).accessibilityLabel(title + (winner ? ", winner" : ", nominee"))
     }

@@ -23,23 +23,6 @@ extension SavedTitleRoute: PosterValue { var posterDestination: PosterDestinatio
 extension CatalogRoute: PosterValue { var posterDestination: PosterDestination { .catalog(self) } }
 extension JellyDetailRoute: PosterValue { var posterDestination: PosterDestination { .jelly(self) } }
 
-/// One presentation per visit. Nested links use its own stack, so a swipe
-/// back never mutates the path of the shelf underneath the cover.
-@MainActor @Observable final class TitlePresentation: Identifiable {
-    let tab: AppTab
-    let source: Namespace.ID
-    var root: PosterDestination
-    var fromRandomPick = false
-    var returningToSearch = false
-    var path = NavigationPath()
-
-    init(tab: AppTab, opening: PosterOpening) {
-        self.tab = tab
-        source = opening.source
-        root = opening.destination
-    }
-}
-
 private enum ZoomPart: Hashable { case artwork, unused }
 
 extension EnvironmentValues {

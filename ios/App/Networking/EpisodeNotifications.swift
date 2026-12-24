@@ -55,7 +55,8 @@ import TwilDiaryCore
     /// Brings the scheduled alerts up to the current next two weeks. One at a time: asked while it's at
     /// it, it goes again after (once, however many ask).
     static func reschedule(store: DiaryStore) async {
-        guard enabled, !store.isPreview, store.hasLoadedWorkspace else { return }
+        // With no diary to go by, the alerts set before stay (an empty one took them all off).
+        guard enabled, !store.isPreview, store.hasLoadedWorkspace, store.diaryIsHere else { return }
         let ticket = revision
         if work != nil {
             guard !waiting else { return }

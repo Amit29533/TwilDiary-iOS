@@ -57,7 +57,11 @@ import UIKit
             let entering = tabs.first?.inJellySpace == true, leaving = coordinator.tabs.first?.inJellySpace == true
             coordinator.tabs = tabs
             let change = {
-                controller.setViewControllers(tabs.map { coordinator.host(for: $0, key: pageKey, page: page) }, animated: false)
+                // (Its names change with its icons: "Glance" was still fading out under My List's icon.)
+                UIView.performWithoutAnimation {
+                    controller.setViewControllers(tabs.map { coordinator.host(for: $0, key: pageKey, page: page) }, animated: false)
+                    controller.tabBar.layoutIfNeeded()
+                }
                 if !tabs.contains(selection), let first = tabs.first { Task { @MainActor in coordinator.selection.wrappedValue = first } }
                 controller.selectedIndex = tabs.firstIndex(of: selection) ?? 0
             }
@@ -425,9 +429,13 @@ import UIKit
 @MainActor final class TabBarScrollUpRestorer: NSObject, UIGestureRecognizerDelegate {
     private weak var controller: UITabBarController?
     private var restored = false
-    /// The bar shrinks only after a scroll down (finger moving up); until then it's full size and a
-    /// scroll up has nothing to bring back. Without this, every drag up pumped the bar.
-    private var shrunk = false
+    /// Whether the bar is the small pill now: what shows of it is far narrower than the bar's own strip.
+    /// (It was guessed from the finger having moved up. A page too short to scroll, another tab or a page
+    /// opened in between left the guess wrong, and the full-size bar dipped and popped for nothing.)
+    static func isSmall(_ bar: UITabBar) -> Bool {
+        isSmall(widths: bar.subviews.filter { !$0.isHidden && $0.alpha > 0.01 }.map(\.bounds.width), strip: bar.bounds.width)
+    }
+    static func isSmall(widths: [CGFloat], strip: CGFloat) -> Bool { widths.max().map { $0 > 0 && $0 < strip * 0.5 } ?? false }
     private lazy var watcher: UIPanGestureRecognizer = {
         let gesture = UIPanGestureRecognizer(target: self, action: #selector(track(_:)))
         gesture.cancelsTouchesInView = false
@@ -441,34 +449,33 @@ import UIKit
         controller.view.addGestureRecognizer(watcher)
     }
     func detach(from controller: UITabBarController) { controller.view.removeGestureRecognizer(watcher) }
+    /// The small bar whole again, growing from where it is, as when it's tapped. There's no "expand" call:
+    /// switching shrinking off expands the bar, and it's back on at once for the next scroll down. (It used to
+    /// be moved, made smaller and dimmed first: it jumped aside before it grew.)
+    static func bringBack(in controller: UITabBarController) {
+        let bar = controller.tabBar
+        guard controller.tabBarMinimizeBehavior == .onScrollDown, isSmall(bar) else { return }
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.2 : 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            controller.tabBarMinimizeBehavior = .never
+            // Only the bar is laid out here: laying out the controller's whole view did every page
+            // under it at once (all of Explore's rows), mid-drag, and froze the scroll for 70-150 ms
+            // at each turn near the bottom of a page.
+            bar.layoutIfNeeded()
+        } completion: { [weak controller] _ in
+            controller?.tabBarMinimizeBehavior = .onScrollDown
+        }
+    }
     @objc private func track(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began: restored = false
         case .changed:
             guard !restored, let controller, controller.tabBarMinimizeBehavior == .onScrollDown else { return }
             let moved = gesture.translation(in: controller.view)
-            // A finger moving up scrolls the page down: the system shrinks the bar.
-            if moved.y < -24, -moved.y > abs(moved.x) * 1.5 { shrunk = true; return }
-            // A finger moving down the screen scrolls the page up: bring the bar back, once.
-            guard shrunk, moved.y > 24, moved.y > abs(moved.x) * 1.5 else { return }
-            restored = true; shrunk = false
-            // There's no "expand" call: switching shrinking off expands the bar; it's back on at once
-            // for the next scroll down. The switch runs inside a spring, and the bar grows in from
-            // slightly smaller and dimmer, so it eases back instead of popping.
-            let bar = controller.tabBar
-            let reduceMotion = UIAccessibility.isReduceMotionEnabled
-            if !reduceMotion { bar.transform = CGAffineTransform(scaleX: 0.8, y: 0.8).translatedBy(x: 0, y: 18); bar.alpha = 0.4 }
-            UIView.animate(withDuration: reduceMotion ? 0.2 : 0.55, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.2,
-                           options: [.allowUserInteraction, .beginFromCurrentState]) {
-                controller.tabBarMinimizeBehavior = .never
-                bar.transform = .identity; bar.alpha = 1
-                // Only the bar is laid out here: laying out the controller's whole view did every page
-                // under it at once (all of Explore's rows), mid-drag, and froze the scroll for 70-150 ms
-                // at each turn near the bottom of a page.
-                bar.layoutIfNeeded()
-            } completion: { [weak controller] _ in
-                controller?.tabBarMinimizeBehavior = .onScrollDown
-            }
+            // A finger moving down the screen scrolls the page up: a small bar comes back, once.
+            guard moved.y > 24, moved.y > abs(moved.x) * 1.5, Self.isSmall(controller.tabBar) else { return }
+            restored = true
+            Self.bringBack(in: controller)
         default: break
         }
     }

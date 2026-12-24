@@ -156,7 +156,7 @@ extension JellyfinClient {
     /// A song as it is.
     func audioURL(_ id: String) -> URL? {
         var components = URLComponents(url: base.appending(path: "Audio/\(id)/stream"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "static", value: "true"), URLQueryItem(name: "api_key", value: key)]
+        components?.queryItems = [URLQueryItem(name: "static", value: "true"), URLQueryItem(name: JellyfinClient.keyName, value: key)]
         return components?.url
     }
 }

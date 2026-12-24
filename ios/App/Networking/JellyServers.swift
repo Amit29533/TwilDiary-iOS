@@ -150,7 +150,7 @@ struct JellyServer: Codable, Identifiable, Equatable, Sendable {
         if let name, !name.isEmpty { server.name = name }
         let account = JellyAccount.kept
         server.userID = account?.user; server.userName = account?.name
-        JellySecrets.write("server-key-" + server.id, JellyfinSettings.apiKey)
+        if let key = JellyfinSettings.apiKey { JellySecrets.write("server-key-" + server.id, key) }
         JellySecrets.write("server-token-" + server.id, account?.token)
         if let place { list[place] = server } else { list.append(server) }
         active = server.id
@@ -158,7 +158,11 @@ struct JellyServer: Codable, Identifiable, Equatable, Sendable {
     }
     /// Another server's details in use from now on.
     func use(_ server: JellyServer) throws {
-        guard server.id != active, let home = JellyfinSettings.normalized(server.address), let key = JellySecrets.read("server-key-" + server.id) else { return }
+        guard server.id != active else { return }
+        // Nothing happened before, with the buzz of a switch that worked.
+        guard let home = JellyfinSettings.normalized(server.address), let key = JellySecrets.read("server-key-" + server.id) else {
+            throw APIError.message("The key for \(server.name) isn’t on this iPhone any more. Add the server again.")
+        }
         note()
         try put(home, key: key, server: server)
     }
@@ -166,15 +170,17 @@ struct JellyServer: Codable, Identifiable, Equatable, Sendable {
     func add(_ home: URL, key: String, name: String, serverID: String?) throws {
         note()
         if let same = list.first(where: { $0.address == home.absoluteString }) {
-            JellySecrets.write("server-key-" + same.id, key)
+            guard JellySecrets.write("server-key-" + same.id, key) else { throw APIError.message(Self.unsaved) }
             if same.id == active { try JellyfinSettings.save(address: home, apiKey: key); note(name: name) } else { try use(same) }
             return
         }
         let server = JellyServer(name: name, address: home.absoluteString, serverID: serverID)
-        JellySecrets.write("server-key-" + server.id, key)
+        guard JellySecrets.write("server-key-" + server.id, key) else { throw APIError.message(Self.unsaved) }
         list.append(server)
-        try put(home, key: key, server: server)
+        // Not added after all: it doesn't stay in the list.
+        do { try put(home, key: key, server: server) } catch { drop(server.id); throw error }
     }
+    private static let unsaved = "Could not save the Jellyfin key securely."
     /// A server that isn't the one in use, by its address (a download can be from any of them).
     func other(_ place: String) -> JellyServer? { list.first { $0.id != active && $0.address == place } }
     /// The way to the server at an address: the one in use, or another in the list.

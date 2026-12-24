@@ -10,6 +10,7 @@ import Foundation
         "library.list", "library.genreRows", "library.sort", "textScale.followsSystem", "textScale.custom",
         "designLab.on", "designLab.badge", "designLab.corners", "designLab.match",
         "designLab.saved.on", "designLab.saved.badge", "designLab.saved.corners", "designLab.saved.match",
+        "designLab.cinemind.icon",
     ]
     nonisolated private static let families = ["jellyspace.", "customise."]
     /// Kept under JellySpace's names but not settings: who's signed in, this install's id, what you've

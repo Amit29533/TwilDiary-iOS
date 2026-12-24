@@ -12,7 +12,30 @@ import TwilDiaryCore
     static let fileName = "twildiary_backup_v1.json.zlib"
     private static let scope = "https://www.googleapis.com/auth/drive.appdata"
     private static let refreshAccount = "google.drive.refresh"
-    static let connectedKey = "googleDrive.connected", lastKey = "googleDrive.last", attemptKey = "googleDrive.attempt"
+    static let connectedKey = "googleDrive.connected", lastKey = "googleDrive.last", attemptKey = "googleDrive.attempt", heldKey = "googleDrive.held"
+    /// Why the automatic backup leaves the one in Drive as it is.
+    enum Hold: String { case notChosen, newer, smaller, failed
+        /// Under Google Drive in Sync & backup.
+        var line: String {
+            switch self {
+            case .notChosen: "Not backing up yet. Restore the backup in Drive, or back up now."
+            case .newer: "Paused. Drive has a newer backup: restore it, or back up now."
+            case .smaller: "Paused. This diary is much smaller than the backup in Drive."
+            case .failed: "The last backup didn’t finish. It’s tried again later."
+            }
+        }
+    }
+    private static func hold(_ reason: Hold?) { UserDefaults.standard.set(reason?.rawValue, forKey: heldKey) }
+    /// An automatic backup never replaces one from before this iPhone was connected, another iPhone's
+    /// newer one, or one more than twice its size (after a reinstall, or a read that came back short, the
+    /// diary may not be all here). It stopped for good without a word, even once the backup was restored.
+    nonisolated static func held(_ size: Int, last: Date?, there: Int?, modified: Date?) -> Hold? {
+        guard let last else { return .notChosen }
+        // Drive's clock and the iPhone's can differ a little.
+        guard let modified, modified <= last.addingTimeInterval(120) else { return .newer }
+        guard let there, size * 2 >= there else { return .smaller }
+        return nil
+    }
     private static var access: (token: String, until: Date)?
 
     static var clientID: String? {
@@ -65,6 +88,7 @@ import TwilDiaryCore
         guard let refresh = reply.refresh else { throw APIError.message("Google didn’t allow TwilDiary to stay signed in. Try again.") }
         guard KeychainProviderSecretStore().writeSecret(refresh, for: refreshAccount) else { throw APIError.message("The Google sign-in couldn’t be saved securely.") }
         UserDefaults.standard.removeObject(forKey: lastKey)
+        hold(nil)
         access = (reply.access, reply.until)
         UserDefaults.standard.set(true, forKey: connectedKey)
         return true
@@ -99,6 +123,7 @@ import TwilDiaryCore
         access = nil
         UserDefaults.standard.set(false, forKey: connectedKey)
         UserDefaults.standard.removeObject(forKey: lastKey)
+        hold(nil)
     }
     private static func token(_ fields: [String: String]) async throws -> (access: String, refresh: String?, until: Date) {
         var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!, timeoutInterval: 20)
@@ -197,16 +222,15 @@ import TwilDiaryCore
         let json = try JSONSerialization.data(withJSONObject: body)
         let packed = try (json as NSData).compressed(using: .zlib) as Data
         let file = try await latest()
-        // An automatic backup never replaces one more than twice its size: after a reinstall (or a
-        // read that came back short) the diary on the phone may not be all there yet.
-        if automatic, let file {
-            guard let last, let modified = file.modified, modified <= last,
-                  let size = file.size, packed.count * 2 >= size else { return 0 }
+        if automatic, let file, let reason = held(packed.count, last: last, there: file.size, modified: file.modified) {
+            hold(reason)
+            return 0
         }
         // The one it replaces is kept beside it (a failure there never holds up the backup itself).
         if let file { try? await keepCopy(of: file) }
         try await put(packed, name: fileName, file: file)
         UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: lastKey)
+        hold(nil)
         return packed.count
     }
     /// Saves a file in the app folder, replacing the copy there (`file`, when already looked up).
@@ -301,7 +325,11 @@ import TwilDiaryCore
         let json = try (packed as NSData).decompressed(using: .zlib) as Data
         struct Snapshot: Decodable { let diary: DiaryExport; let phone: PhoneExtras.Backup? }
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: json)
-        return try await ServerBackups.restore(snapshot.diary, phone: snapshot.phone, store: store)
+        let note = try await ServerBackups.restore(snapshot.diary, phone: snapshot.phone, store: store)
+        // It's in this diary now, so the next automatic backup may replace it.
+        UserDefaults.standard.set((file.modified ?? .now).timeIntervalSince1970, forKey: lastKey)
+        hold(nil)
+        return note
     }
     /// An automatic Drive backup when one is due (the same schedule as server backups).
     static func runIfDue(store: DiaryStore, now: Date = .now) async {
@@ -312,7 +340,7 @@ import TwilDiaryCore
         // backup carries them.
         guard !store.phoneOnly || !ExtrasStorage.drive || PhoneDriveSync.synced else { return }
         UserDefaults.standard.set(now.timeIntervalSince1970, forKey: attemptKey)
-        _ = try? await backUp(store: store, automatic: true)
+        do { _ = try await backUp(store: store, automatic: true) } catch { hold(.failed) }
     }
     private static func base64URL(_ data: Data) -> String {
         data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -324,6 +352,7 @@ struct GoogleDriveRow: View {
     @Environment(DiaryStore.self) private var store
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @AppStorage(GoogleDrive.connectedKey) private var connected = false
+    @AppStorage(GoogleDrive.heldKey) private var held = ""
     @State private var working: String?
     @State private var notice: String?
     @State private var confirmRestore = false
@@ -389,6 +418,7 @@ struct GoogleDriveRow: View {
     }
     private var subtitle: String {
         guard connected else { return store.phoneOnly ? "Backups and extras sync" : "A private copy in your own Drive" }
+        if let held = GoogleDrive.Hold(rawValue: held) { return held.line }
         guard let last = GoogleDrive.last else { return "Connected. Backs up on your schedule" }
         return "Last: " + last.formatted(.dateTime.day().month(.abbreviated).hour().minute().locale(.diaryClock))
     }

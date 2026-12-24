@@ -221,7 +221,7 @@ import UIKit
         wait(for: [dismissed], timeout: 5)
         XCTAssertTrue(more.waitForExistence(timeout: 5)); XCTAssertTrue(more.isHittable)
         XCTAssertEqual(app.sliders["episode-progress"].value as? String, "8 of 16 episodes watched")
-        app.buttons["title-cover-back"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         openUnmatchedMovie(app)
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         app.buttons["title-more"].tap(); app.buttons["title-information"].tap()
@@ -940,13 +940,13 @@ import UIKit
         capture("Anime character page")
         heart.tap()
         XCTAssertEqual(heart.label, "Remove from favourites")
-        // Detail pages hide the tab bar: back to the Library list first.
-        // The tab controller can remain in the accessibility tree underneath
-        // a full-screen cover. Leave the character and its title before switching.
+        // The tab bar is there on both pages (owner: "available everywhere"); back through them to the list.
+        XCTAssertTrue(app.tabBars.buttons["Home"].isHittable, "On a character's page")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let back = app.buttons["title-cover-back"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
-        back.tap()
+        // (Back where it was scrolled to: at the characters, its name out of sight.)
+        XCTAssertTrue(character.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(app.tabBars.buttons["Home"].isHittable, "And on its title's")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(show.waitForExistence(timeout: 5))
         app.tabBars.buttons["Home"].tap()
         let all = app.buttons["home-favourites"]
@@ -1201,19 +1201,20 @@ import UIKit
         XCTAssertTrue(app.navigationBars["Files & drives"].waitForExistence(timeout: 5))
         capture("Universal Search preserves the previous Profile destination")
     }
-    func testProfileRepairsKeepNativeLinksWatchedRatingsAndHiddenTabs() {
+    func testProfileRepairsKeepNativeLinksWatchedRatingsAndTheTabs() {
         executionTimeAllowance = 240
         let app = launch(animeNavigation: true, profileRepairs: true)
         func reveal(_ element: XCUIElement, down: Bool = false) {
             for _ in 0..<14 { if element.exists && element.isHittable { return }; if down { app.swipeDown() } else { app.swipeUp() } }
             XCTAssertTrue(element.isHittable, element.identifier)
         }
-        func assertDetailTabsHidden() { XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "The title cover owns nested navigation") }
+        // (Owner, 24 Dec 2026: "nav bar to be available everywhere like before".)
+        func assertTabsStay() { XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 3) && app.tabBars.buttons["Home"].isHittable, "The tab bar stays on every page") }
         app.tabBars.buttons["Library"].tap(); app.buttons["title-frieren"].tap()
         let rating = app.buttons["title-personal-rating"]
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         // Title redesign: your rating sits in the rating circles (community scores in the logo boxes),
-        // reachable and inside the full-screen title cover’s page margins.
+        // reachable and inside the page margins.
         reveal(rating)
         XCTAssertGreaterThanOrEqual(rating.frame.minX, 12); XCTAssertLessThanOrEqual(rating.frame.maxX, app.frame.width - 12)
         capture("Saved title ratings strip and personal rating")
@@ -1229,23 +1230,23 @@ import UIKit
         XCTAssertEqual(posters[0].frame.minY, posters[1].frame.minY, accuracy: 2)
         capture("Recommendations use one horizontal poster shelf")
         let fern = app.buttons["anime-character-2"]; reveal(fern, down: true); fern.tap()
-        XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 5)); assertDetailTabsHidden()
+        XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 5)); assertTabsStay()
         let watched = app.buttons["profile-watched-frieren"]; reveal(watched)
         XCTAssertTrue(watched.label.contains("Frieren"))
-        app.swipeUp(); assertDetailTabsHidden()
-        capture("Character Watched titles and toolbar without root tabs")
+        app.swipeUp(); assertTabsStay()
+        capture("Character Watched titles and toolbar with the tabs")
         let voice = app.buttons["voice-actor-12"]; reveal(voice, down: true)
         XCTAssertEqual(voice.frame.width, 96, accuracy: 2); voice.tap()
-        XCTAssertTrue(app.buttons["voice-actor-favourite"].waitForExistence(timeout: 5)); assertDetailTabsHidden()
+        XCTAssertTrue(app.buttons["voice-actor-favourite"].waitForExistence(timeout: 5)); assertTabsStay()
         capture("Voice actor initial transparent toolbar and accent heart")
-        app.swipeUp(); app.swipeDown(); assertDetailTabsHidden()
+        app.swipeUp(); app.swipeDown(); assertTabsStay()
         let characterLink = app.buttons["profile-reference-https://anilist.co/character/2"]
         reveal(characterLink); characterLink.tap()
-        XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 5)); assertDetailTabsHidden()
+        XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 5)); assertTabsStay()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let animeLink = app.buttons["profile-reference-https://anilist.co/anime/154587"]
         reveal(animeLink, down: true); animeLink.tap()
-        XCTAssertTrue(app.buttons["title-personal-rating"].waitForExistence(timeout: 10)); assertDetailTabsHidden()
+        XCTAssertTrue(app.buttons["title-personal-rating"].waitForExistence(timeout: 10)); assertTabsStay()
         XCTAssertFalse(app.navigationBars["Find anime"].exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         // The voice actor's TMDB credits live on the same merged page, behind each shelf's >.
@@ -1255,7 +1256,7 @@ import UIKit
         XCTAssertTrue(app.staticTexts["person-filmography-heading"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.webViews.count, 0)
         capture("Cast TMDB action stays inside native credits")
-        app.navigationBars.buttons.element(boundBy: 0).tap(); assertDetailTabsHidden()
+        app.navigationBars.buttons.element(boundBy: 0).tap(); assertTabsStay()
     }
     func testPersonShelvesOpenFilmographyLayoutsAndPreserveReturnNavigation() {
         let app = launch(); app.tabBars.buttons["Home"].tap(); app.tabBars.buttons["Search"].tap()
@@ -1504,8 +1505,7 @@ import UIKit
             result.tap()
             XCTAssertTrue(app.buttons["title-personal-rating"].waitForExistence(timeout: 5))
             XCTAssertFalse(app.keyboards.firstMatch.exists)
-            XCTAssertTrue(app.buttons["title-cover-back"].exists)
-            XCTAssertFalse(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable, "The title covers the search tab")
+            XCTAssertTrue(app.tabBars.buttons["Home"].isHittable, "The tab bar stays on a title opened from its poster")
             // The plain synopsis is below the poster and has no horizontal
             // control. A long content stroke here avoids depending on velocity
             // to finish a shorter pan across the hero's artwork hit region.

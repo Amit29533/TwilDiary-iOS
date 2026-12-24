@@ -1,8 +1,8 @@
 import SwiftUI
 import TwilDiaryCore
 
-/// Canvas (owner's design): Movies · Shows · Lists as a lilac segmented pill in the top bar, a
-/// row of filter pills, then an artwork mosaic for titles or poster-collage cards for Trakt lists.
+/// Canvas (owner's design): Movies · Shows · Lists on a switch under the title, a row of filter pills,
+/// then an artwork mosaic for titles or poster-collage cards for Trakt lists.
 struct CanvasView: View {
     @Environment(DiaryStore.self) private var store
     @AppStorage("canvasTab") private var tab = CanvasTab.movies.rawValue
@@ -35,7 +35,6 @@ private struct CanvasContent: View {
     @State private var anime = false
     @State private var showGenres = false
     @State private var pageWidth: CGFloat = 390
-    /// The big Movies · Shows · Lists words have scrolled under the top bar: it shows the chosen one.
     @State private var network: Int?
     @State private var year = ""
     @State private var minimum = "0"
@@ -80,7 +79,7 @@ private struct CanvasContent: View {
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                tabs.frame(maxWidth: .infinity)
+                tabs.padding(.horizontal, 4)
                 pills
                 Group { if tab == .lists { listsContent } else { titlesContent } }
                     .smoothChange(of: [tab == .lists, titles.isEmpty, lists.lists.isEmpty])
@@ -101,22 +100,17 @@ private struct CanvasContent: View {
             .task(id: [tab.rawValue, listSort, listKind]) { if tab == .lists { await lists.load(sort: listSort, kind: listKind) } }
     }
     private struct CanvasRecommendationKey: Hashable { let enabled: Bool; let revision: UUID }
-    /// Movies · Shows · Lists on a Liquid Glass track; the chosen one is a lilac pill that slides across.
-    private var tabs: some View {
-        // Centred, the same space between each.
-        HStack(alignment: .firstTextBaseline, spacing: 20) {
-            ForEach(CanvasTab.allCases, id: \.self) { item in
-                let on = tab == item
-                // The page swaps at once (no cross-fade flash); only the words change weight.
-                Button { tab = item; if item == .movies { network = nil } } label: {
-                    Text(item.label).font(.app(size: 24, weight: .bold)).tracking(-0.4).lineLimit(1)
-                        .foregroundStyle(on ? HomeStyle.ink : Color(themed: "#8a8794"))
-                        .animation(.snappy(duration: 0.2), value: on)
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("canvas-tab-" + item.rawValue)
-            }
-        }.fixedSize().haptic(.selection, trigger: tab)
+    /// Movies · Shows · Lists on Library's switch, under the page's one title (owner, 24 Dec 2026: as large
+    /// words they looked as important as "Canvas"). The page swaps at once, with no cross-fade flash.
+    @ViewBuilder private var tabs: some View {
+        if ThemeStore.current.native {
+            PageSwitch(items: CanvasTab.allCases.map { .init(value: $0, label: $0.label, id: "canvas-tab-" + $0.rawValue) }, selection: tab, choose: choose)
+        } else {
+            NativeSegmentedControl(segments: CanvasTab.allCases.map { NativeSegment(value: $0, title: $0.label, id: "canvas-tab-" + $0.rawValue) },
+                                   selection: Binding(get: { tab }, set: { choose($0) }))
+        }
     }
+    private func choose(_ item: CanvasTab) { tab = item; if item == .movies { network = nil } }
     private var pills: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {

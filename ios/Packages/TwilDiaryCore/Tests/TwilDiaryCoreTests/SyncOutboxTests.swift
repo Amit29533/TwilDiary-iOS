@@ -168,8 +168,30 @@ import TwilDiaryTestSupport
         mutation: .trashTitle(titleId: movie.id, expectedVersion: movie.version ?? 1, deletedAt: "2026-10-23T12:00:00Z")
     ))
     try store.save(queue, scope: "test")
-    let reloaded = store.load(scope: "test")
+    let reloaded = try store.load(scope: "test")
     #expect(reloaded == queue)
+}
+
+/// Started on a locked iPhone, the app couldn't read the edits still waiting: that was taken for none,
+/// and the next edit was saved over them all.
+@Test func editsThatCannotBeReadAreNotAnEmptyQueue() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = FileSyncOutboxStore(directory: folder)
+    #expect(try store.load(scope: "phone").isEmpty, "none saved yet")
+    var queue = SyncOutboxQueue()
+    queue.enqueue(SyncOutboxEntry(id: "a", operationId: "a", createdAt: "2026-12-24T09:00:00Z",
+                                  mutation: .trashTitle(titleId: "movie:1", expectedVersion: 1, deletedAt: "2026-12-24T09:00:00Z"), pendingProviders: [.trakt]))
+    try store.save(queue, scope: "phone")
+    let file = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+    #expect(throws: (any Error).self) { try store.load(scope: "phone") }
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    #expect(try store.load(scope: "phone") == queue, "still there once it can be read")
+
+    try Data("not json".utf8).write(to: file)
+    #expect(try store.load(scope: "phone").isEmpty)
+    #expect(try Data(contentsOf: file.appendingPathExtension("damaged")) == Data("not json".utf8), "a damaged file is set aside")
 }
 
 @Test func dynamicIslandLiveActivityStates() throws {

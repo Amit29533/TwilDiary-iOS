@@ -4,13 +4,16 @@ import OSLog
 
 /// SwiftUI onAppear can run during an interactive transition. Publish shell
 /// visibility only once UIKit finishes presenting the owning destination.
-@MainActor private struct NativeNavigationAppearance: UIViewControllerRepresentable {
+@MainActor struct NativeNavigationAppearance: UIViewControllerRepresentable {
     let onPresented: @MainActor () -> Void
     let detail: Bool
+    /// The tab's first page has no navigation bar (all but JellySpace's).
+    let bareRoot: Bool
     func makeUIViewController(context: Context) -> Controller {
         let controller = Controller()
         controller.onPresented = onPresented
         controller.detail = detail
+        controller.bareRoot = bareRoot
         return controller
     }
     func updateUIViewController(_ controller: Controller, context: Context) {
@@ -21,6 +24,7 @@ import OSLog
     final class Controller: UIViewController {
         var onPresented: (@MainActor () -> Void)?
         var detail = false
+        var bareRoot = true
         /// The tab bar stays on every page, title and profile pages included (owner's request:
         /// one navigation everywhere). `detail` now only fades the navigation bar in and out.
         private let hidesTabBar = false
@@ -44,6 +48,9 @@ import OSLog
         }
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
+            // A page opened just as another closed: the bar is wanted again at once.
+            if let navigation = owningNavigation(), navigation.navigationBar.layer.mask != nil,
+               navigation.transitionCoordinator?.viewController(forKey: .to) !== navigation.viewControllers.first { navigation.navigationBar.layer.mask = nil }
             if animated, !detail, !UIAccessibility.isReduceMotionEnabled,
                let navigation = owningNavigation(), let coordinator = navigation.transitionCoordinator,
                !coordinator.isInteractive, let root = navigation.viewControllers.first,
@@ -62,6 +69,26 @@ import OSLog
             // viewIsAppearing has the attached view and still runs alongside the
             // native push/pop, including a cancelled interactive Back.
             applyTabBarVisibility(animated: animated)
+            wholeTabBar()
+        }
+        /// A page shown from its top has the whole tab bar: one just opened, or gone back to that isn't
+        /// scrolled down (it stayed the small pill there, with nothing to scroll to bring it back).
+        private func wholeTabBar() {
+            guard let tabs = tabBarController ?? owningNavigation()?.tabBarController, let navigation = owningNavigation(),
+                  let coordinator = navigation.transitionCoordinator, let from = coordinator.viewController(forKey: .from) else { return }
+            let opened = navigation.viewControllers.contains(from)
+            guard opened || coordinator.viewController(forKey: .to).map({ Self.atTop($0.view) }) ?? false else { return }
+            TabBarScrollUpRestorer.bringBack(in: tabs)
+        }
+        /// Whether the page's own list (its largest that scrolls up and down) is at its start.
+        static func atTop(_ page: UIView) -> Bool {
+            var lists: [UIScrollView] = [], next = [page]
+            while let view = next.popLast() {
+                if let list = view as? UIScrollView, list.bounds.height > page.bounds.height * 0.6, list.bounds.width > page.bounds.width * 0.6 { lists.append(list); continue }
+                next.append(contentsOf: view.subviews)
+            }
+            guard let list = lists.max(by: { $0.bounds.height < $1.bounds.height }) else { return true }
+            return list.contentOffset.y + list.adjustedContentInset.top < 24
         }
         private func applyTabBarVisibility(animated: Bool) {
             // The cheap check first: the bar is almost always already right, and walking the view
@@ -81,36 +108,57 @@ import OSLog
             fadeNavigationBar(appearing: false)
         }
         /// Main tabs hide the navigation bar and title pages show it, but UIKit shows it before the
-        /// zoom in and hides it only after the zoom out, so a title page's back, info, heart and
-        /// menu buttons sat over the Glance header. Between a main tab and a title page, the bar
-        /// now fades with the transition itself (and comes back if the swipe back is cancelled).
+        /// zoom in and hides it only after the zoom out, so a title page's buttons sat over the main
+        /// tab's header. In, the bar fades with the transition. Out, its buttons go as the page starts to
+        /// shrink: UIKit slides the bar away to the right meanwhile, at an opacity of its own, and the
+        /// Back arrow drifted across the header (a mask, which UIKit leaves alone; it comes off if the
+        /// swipe back is cancelled). JellySpace's first pages have a bar themselves: UIKit changes one into
+        /// the other.
         private func fadeNavigationBar(appearing: Bool) {
-            guard detail, let navigation = owningNavigation(), let coordinator = navigation.transitionCoordinator,
+            guard detail, bareRoot, let navigation = owningNavigation(), let coordinator = navigation.transitionCoordinator,
                   let root = navigation.viewControllers.first,
                   coordinator.viewController(forKey: appearing ? .from : .to) === root else { return }
             let bar = navigation.navigationBar
-            if appearing { bar.alpha = 0 }
             #if DEBUG
             if appearing { NavigationTiming.pushStarted() } else { NavigationTiming.popStarted() }
             #endif
-            coordinator.animate(alongsideTransition: { _ in
-                MainActor.assumeIsolated { bar.alpha = appearing ? 1 : 0 }
-            }, completion: { context in
-                MainActor.assumeIsolated {
-                    #if DEBUG
-                    if appearing { NavigationTiming.pushEnded() } else { NavigationTiming.popEnded(cancelled: context.isCancelled) }
-                    #endif
-                    if appearing || context.isCancelled { bar.alpha = 1; return }
-                    // Back on the main tab: keep the bar invisible until UIKit has hidden it, then
-                    // restore it for the next page (at most a second later).
-                    Task { @MainActor in
-                        for _ in 0..<20 where !navigation.isNavigationBarHidden {
-                            try? await Task.sleep(for: .milliseconds(50))
-                        }
+            if appearing {
+                bar.layer.mask = nil
+                bar.alpha = 0
+                coordinator.animate(alongsideTransition: { _ in
+                    MainActor.assumeIsolated { bar.alpha = 1 }
+                }, completion: { _ in
+                    MainActor.assumeIsolated {
+                        #if DEBUG
+                        NavigationTiming.pushEnded()
+                        #endif
                         bar.alpha = 1
                     }
+                })
+                return
+            }
+            let veil = CALayer()
+            veil.backgroundColor = UIColor.black.cgColor
+            veil.frame = bar.bounds.insetBy(dx: -bar.bounds.width, dy: -300)
+            veil.opacity = 0
+            bar.layer.mask = veil
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1; fade.toValue = 0; fade.duration = 0.1
+            veil.add(fade, forKey: "fade")
+            coordinator.animate(alongsideTransition: nil) { context in
+                MainActor.assumeIsolated {
+                    #if DEBUG
+                    NavigationTiming.popEnded(cancelled: context.isCancelled)
+                    #endif
+                    if context.isCancelled { if bar.layer.mask === veil { bar.layer.mask = nil }; return }
+                    // Off again for the next page, once UIKit has put the bar away.
+                    Task { @MainActor in
+                        for _ in 0..<20 where !navigation.isNavigationBarHidden { try? await Task.sleep(for: .milliseconds(50)) }
+                        try? await Task.sleep(for: .milliseconds(600))
+                        if bar.layer.mask === veil { bar.layer.mask = nil }
+                    }
                 }
-            })
+            }
         }
         private func owningNavigation() -> UINavigationController? {
             if let navigationController { return navigationController }
@@ -199,6 +247,6 @@ import OSLog
 
 extension View {
     @MainActor func diaryNavigationAppearance(tab: AppTab, detail: Bool, router: AppRouter) -> some View {
-        background(NativeNavigationAppearance(onPresented: { router.setDetailVisibility(detail, tab: tab) }, detail: detail).frame(width: 0, height: 0))
+        background(NativeNavigationAppearance(onPresented: { router.setDetailVisibility(detail, tab: tab) }, detail: detail, bareRoot: !tab.inJellySpace).frame(width: 0, height: 0))
     }
 }

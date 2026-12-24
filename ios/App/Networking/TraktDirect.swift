@@ -251,7 +251,11 @@ enum PendingMerge {
     private static let unreadable = "Your diary on this phone couldn’t be read, so it’s been left as it was. Nothing new is saved over it; try again after updating the app."
     private enum Saved { case found(TraktLibrary), absent, unreadable }
     private static func read(_ url: URL) -> Saved {
-        do { return .found(try JSONDecoder().decode(TraktLibrary.self, from: Data(contentsOf: url))) }
+        do {
+            let library = try JSONDecoder().decode(TraktLibrary.self, from: Data(contentsOf: url))
+            BackgroundFiles.openWhenLocked(url)
+            return .found(library)
+        }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return .absent }
         catch { return .unreadable }
     }
@@ -262,10 +266,10 @@ enum PendingMerge {
         try? FileManager.default.copyItem(at: url, to: copy)
     }
     /// Read again when it couldn't be before: the app started in the background while the phone was
-    /// locked (the file is protected until it's unlocked), or the file was unreadable then. True when
-    /// it was read now.
+    /// locked, or the file was unreadable then. Trakt's copy too: with no connection it was the only
+    /// diary there was, and the app stayed empty. True when it was read now.
     @discardableResult func reloadIfUnread() -> Bool {
-        guard library == nil, localOnly, case .found = Self.read(file) else { return false }
+        guard library == nil, case .found = Self.read(file) else { return false }
         load()
         return true
     }
@@ -685,6 +689,14 @@ enum PendingMerge {
         } catch { if session == generation { store.error = FriendlyError.message(error) } }
     }
 
+    /// Deleted in Sync Centre: never sent. Not the one on its way (it may be on Trakt already).
+    func drop(_ write: PendingWrite) -> Bool {
+        guard let index = pending.firstIndex(of: write), !(index == 0 && (flushing || sending)), write.id == nil || write.id != inFlight else { return false }
+        pending.remove(at: index)
+        // Your diary shows it already: read whole next time, so that goes too where Trakt holds the diary.
+        library?.activities = nil
+        return true
+    }
     func flush(store: DiaryStore) {
         guard !flushing, !localOnly, !store.isPreview, !pending.isEmpty else { return }
         flushing = true

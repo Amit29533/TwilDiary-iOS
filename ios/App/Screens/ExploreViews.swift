@@ -137,7 +137,8 @@ private struct ExploreContent: View {
         case .ratedShows: DiscoveryShelfView(section: .ratedShows, service: service)
         case .ratedMovies: DiscoveryShelfView(section: .ratedMovies, service: service)
         default:
-            if !store.isPreview {
+            // (CineMind's own screen tests show its first row, which needs nothing.)
+            if !store.isPreview || row == .askCineMind && CineMindView.uiTestKey {
                 switch row {
                 case .askCineMind: ExploreAIPrompts()
                 case .cineMovies: CineMindRow(movies: true)

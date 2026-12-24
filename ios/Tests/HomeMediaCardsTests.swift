@@ -24,34 +24,38 @@ final class HomeMediaCardsTests: XCTestCase {
         return try XCTUnwrap(result)
     }
 
-    @MainActor func testPosterCoverPreservesShelfAndNestedHistory() throws {
+    /// A poster opens its title inside its tab, so the tab bar stays and each tab keeps its place.
+    @MainActor func testAPosterOpensInsideItsTab() throws {
         let router = AppRouter()
         router.selectedTab = .home
         router.paths[.home] = NavigationPath([AppDestination.explore])
-        let source = try sourceID()
+        let source = try sourceID(), first = PosterOpening(destination: .saved("first"), source: source)
         router.openFromPoster("first", source: source)
-        XCTAssertEqual(router.titlePresentation?.root, .saved("first"))
-        XCTAssertEqual(router.titlePresentation?.source, source)
+        XCTAssertEqual(router.paths[.home], { var path = NavigationPath([AppDestination.explore]); path.append(first); return path }())
+        router.openFromPoster("first", source: source)
+        XCTAssertEqual(router.paths[.home]?.count, 2, "a second tap on the way in isn't another page")
         router.openFromPoster(SavedTitleRoute(id: "second", season: 2), source: try sourceID())
-        XCTAssertEqual(router.titlePresentation?.path.count, 1)
-        XCTAssertTrue(router.goBack())
-        XCTAssertEqual(router.titlePresentation?.root, .saved("first"))
-        XCTAssertTrue(router.goBack())
-        XCTAssertNil(router.titlePresentation)
-        XCTAssertEqual(router.paths[.home]?.count, 1)
+        XCTAssertEqual(router.paths[.home]?.count, 3)
+        // Another tab and back: still there.
+        router.selectedTab = .library; XCTAssertNil(router.paths[.library]); router.selectedTab = .home
+        XCTAssertEqual(router.paths[.home]?.count, 3)
+        XCTAssertTrue(router.goBack()); XCTAssertTrue(router.goBack())
+        XCTAssertEqual(router.paths[.home], NavigationPath([AppDestination.explore]))
+        router.select(.home); XCTAssertEqual(router.paths[.home]?.isEmpty, true); XCTAssertFalse(router.goBack())
     }
 
-    @MainActor func testImportKeepsPosterSourceAndTabChangeClearsCover() throws {
+    /// A title added from its page is that page, and goes back into the same poster.
+    @MainActor func testAnAddedTitleKeepsItsPoster() throws {
         let router = AppRouter()
         router.selectedTab = .search
         let source = try sourceID()
         router.openFromPoster(CatalogRoute(kind: .movie, id: 25), source: source)
         router.replaceTitle("imported", tab: .search)
-        XCTAssertEqual(router.titlePresentation?.source, source)
-        XCTAssertEqual(router.titlePresentation?.root, .saved("imported"))
-        XCTAssertTrue(router.titlePresentation?.path.isEmpty == true)
-        router.selectedTab = .home
-        XCTAssertNil(router.titlePresentation)
+        XCTAssertEqual(router.paths[.search], NavigationPath([PosterOpening(destination: .saved("imported"), source: source)]))
+        // One further in, opened another way, is replaced as it was.
+        router.push(CatalogRoute(kind: .movie, id: 26), tab: .search)
+        router.replaceTitle("other", tab: .search)
+        XCTAssertEqual(router.paths[.search], { var path = NavigationPath([PosterOpening(destination: .saved("imported"), source: source)]); path.append("other"); return path }())
     }
 
     @MainActor func testPhotoPullDistinguishesPagingZoomAndDismissal() {

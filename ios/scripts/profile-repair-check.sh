@@ -42,7 +42,7 @@ xcodebuild test-without-building -project ios/TwilDiary.xcodeproj -scheme TwilDi
   -only-testing:TwilDiaryTests/ProfileFormattingTests \
   -only-testing:TwilDiaryUITests/ProfileFormattingUITests \
   -only-testing:TwilDiaryTests/HomeMediaCardsTests \
-  -only-testing:TwilDiaryUITests/NativeScreensTests/testProfileRepairsKeepNativeLinksWatchedRatingsAndHiddenTabs \
+  -only-testing:TwilDiaryUITests/NativeScreensTests/testProfileRepairsKeepNativeLinksWatchedRatingsAndTheTabs \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testHistoryGridReusesCompactWatchedCardsAndKeepsTitleNavigation \
   -only-testing:TwilDiaryUITests/NativeScreensTests/testHistoryUnknownDatesSearchPagingAndReturnKeepTheSourceFilters \
@@ -85,7 +85,7 @@ smoke = (root / 'logs/profile-header-smoke.log').read_text(errors='replace')
 if not re.search(r'Test Case .*testPortraitStaysClearBehindPinnedControlsBeforeTheNameCollapses.* passed', smoke):
     raise SystemExit('Early portrait sharpness check did not pass.')
 tests = (root / 'logs/profile-repair-tests.log').read_text(errors='replace')
-for case in ['testProfileRepairsKeepNativeLinksWatchedRatingsAndHiddenTabs', 'testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts', 'testHistoryGridReusesCompactWatchedCardsAndKeepsTitleNavigation', 'testHistoryUnknownDatesSearchPagingAndReturnKeepTheSourceFilters', 'testCharacterAppearancesAndVoiceActorAnimeOpenTheirTitleAndKeepCharacterLinks', 'testAnimeExactMatchesSkipTheSearchPageWithUnrelatedDiaryResults',
+for case in ['testProfileRepairsKeepNativeLinksWatchedRatingsAndTheTabs', 'testHomeMediaShelvesAndListCardsKeepRoutesAndIndependentSavedLayouts', 'testHistoryGridReusesCompactWatchedCardsAndKeepsTitleNavigation', 'testHistoryUnknownDatesSearchPagingAndReturnKeepTheSourceFilters', 'testCharacterAppearancesAndVoiceActorAnimeOpenTheirTitleAndKeepCharacterLinks', 'testAnimeExactMatchesSkipTheSearchPageWithUnrelatedDiaryResults',
              'testPersonShelvesOpenFilmographyLayoutsAndPreserveReturnNavigation',
              'testAnimeCharactersOpenTheirPageAndHeartsCollectInFavourites',
              'testFavouritesShelvesViewAllAndIndependentLayoutsKeepProfileNavigation']:

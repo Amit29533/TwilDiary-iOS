@@ -86,6 +86,16 @@ private final class SimklStub: URLProtocol, @unchecked Sendable {
         await mirror.resume(store: store)
         XCTAssertEqual(SimklStub.state.sent.count, 1); XCTAssertTrue(mirror.queue.jobs.isEmpty); XCTAssertNil(mirror.nextTry)
     }
+    /// Swiped out of Sync Centre: never sent, and still gone at the next launch.
+    func testADeletedEditIsNeverSent() async {
+        save([rate(1), rate(2)]); SimklStub.state.reset { _ in .ok }
+        let mirror = launch(), first = mirror.queue.jobs[0].id
+        XCTAssertTrue(mirror.drop(first)); XCTAssertFalse(mirror.drop(first)); XCTAssertFalse(mirror.drop("gone"))
+        let next = launch()
+        XCTAssertEqual(next.queue.jobs.map(\.tmdb), [2])
+        await next.resume(store: store)
+        XCTAssertEqual(SimklStub.state.sent.count, 1); XCTAssertTrue(next.queue.jobs.isEmpty)
+    }
     func testLongWaitsAreStillKeptAndLookedAtInSlices() {
         XCTAssertEqual(SimklMirror.nap(until: now.addingTimeInterval(6 * 3_600), now: now), 900)
         XCTAssertEqual(SimklMirror.nap(until: now.addingTimeInterval(40), now: now), 40)

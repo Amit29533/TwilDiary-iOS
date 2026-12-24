@@ -65,6 +65,47 @@ import TwilDiaryCore
         XCTAssertEqual(remaining.providerAttempts, ["mdblist": 1])
     }
 
+    // MARK: Swiped away
+
+    func testLettingGoOfACard() {
+        XCTAssertEqual(SwipeAway.end(offset: -20, velocity: 0, width: 370), .close)
+        XCTAssertEqual(SwipeAway.end(offset: 60, velocity: 0, width: 370), .rest); XCTAssertEqual(SwipeAway.end(offset: -84, velocity: 0, width: 370), .rest)
+        XCTAssertEqual(SwipeAway.end(offset: 130, velocity: 0, width: 370), .delete); XCTAssertEqual(SwipeAway.end(offset: -130, velocity: 0, width: 370), .delete)
+        XCTAssertEqual(SwipeAway.end(offset: -60, velocity: -1_400, width: 370), .delete, "a flick")
+        XCTAssertEqual(SwipeAway.end(offset: -60, velocity: 1_400, width: 370), .close, "flicked back")
+        XCTAssertEqual(SwipeAway.end(offset: -20, velocity: -1_400, width: 370), .close, "a brush of the finger deletes nothing")
+    }
+    func testOnlyWhatStopsAnEditAsksFirst() {
+        func row(_ removal: SyncCentreItem.Removal, _ state: EditState = .pending, action: String = "Rate") -> SyncCentreItem {
+            SyncCentreItem(id: "a", service: "Simkl", title: "Severance", action: action, state: state, removal: removal)
+        }
+        let entry = SyncOutboxEntry(createdAt: "2026-12-24T09:00:00Z", mutation: .restoreTitle(titleId: "one", expectedVersion: 1), pendingProviders: [.mdblist])
+        XCTAssertTrue(row(.write(.mdblist, .mirror(entry), failure: nil)).unsent); XCTAssertTrue(row(.write(.mdblist, .mirror(entry), failure: UUID()), .failed).unsent)
+        XCTAssertTrue(row(.simkl("a")).unsent); XCTAssertTrue(row(.waitingAnime("a")).unsent)
+        for item in [row(.receipt(UUID()), .successful), row(.difference("a"), .conflict), row(.summary(.trakt, "a"), .failed), row(.notKeptAnime("a"), .failed), row(.simkl("a"), .conflict, action: "Check match")] { XCTAssertFalse(item.unsent, item.action) }
+    }
+    func testAReceiptAndADifferenceStayDeleted() {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file); try? FileManager.default.removeItem(at: file.appendingPathExtension("receipts")) }
+        let activity = SyncActivity(file: file)
+        activity.completed("Trakt", "One", "Watch"); activity.completed("Trakt", "Two", "Watch")
+        let two = activity.receipts[0].id
+        XCTAssertTrue(activity.removeReceipt(two)); XCTAssertFalse(activity.removeReceipt(two))
+        XCTAssertEqual(SyncActivity(file: file).receipts.map(\.title), ["One"])
+        let before = UserDefaults.standard.stringArray(forKey: "syncCentre.dismissed")
+        defer { UserDefaults.standard.set(before, forKey: "syncCentre.dismissed") }
+        let difference = "simkl|Rating|" + UUID().uuidString
+        XCTAssertTrue(activity.dismiss(difference)); XCTAssertFalse(activity.dismiss(difference))
+        XCTAssertTrue(SyncActivity(file: file).dismissed.contains(difference), "The next comparison finds it again")
+    }
+    func testAnOldSummaryIsDeletedByItself() {
+        let key = "deadLetters.mdblist", before = UserDefaults.standard.stringArray(forKey: key)
+        defer { UserDefaults.standard.set(before, forKey: key) }
+        UserDefaults.standard.set(["one", "two"], forKey: key)
+        XCTAssertTrue(DeadLetters.remove(.mdblist, legacy: "one")); XCTAssertFalse(DeadLetters.remove(.mdblist, legacy: "one"))
+        XCTAssertEqual(DeadLetters.legacy(.mdblist), ["two"])
+    }
+
     func testSingleSimklRetryHonoursEarlierJobsAndBackoff() {
         let now = Date()
         var first = SimklJob(kind: .watch, tmdb: 1, movie: false, name: "First")

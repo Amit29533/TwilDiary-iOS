@@ -9,7 +9,7 @@ import QuartzCore
 /// element ("nav-timing"), so the test asks nothing of the app while it measures.
 @MainActor enum NavigationTiming {
     static let enabled = ProcessInfo.processInfo.arguments.contains("--ui-nav-timing")
-    /// Compare the same full-screen cover with and without the native zoom.
+    /// Compare the same page with and without the native zoom.
     static let cardAnimationsOff = ProcessInfo.processInfo.arguments.contains("--ui-card-animations-off")
     private static var backAt: CFTimeInterval = 0
     private static var popMS: Int?

@@ -84,6 +84,8 @@ def state(i):
     return d
 def out(i, detail=False):
     d = {k:v for k,v in i.items() if not k.startswith("_")}; d["UserData"] = state(i); d["ServerId"] = SID
+    # (Jellyfin's lists leave the picture's size out unless it's asked for.)
+    if not detail: d.pop("Width", None); d.pop("Height", None)
     if i["Type"]=="Series": d["RecursiveItemCount"] = len(kids(i))
     if "RunTimeTicks" in i and i["Type"] in ("Movie","Episode","Video"):
         if detail:
@@ -199,10 +201,13 @@ class H(BaseHTTPRequestHandler):
         if p=="__reset": fill(); return self.send({})
         if p=="__state": return self.send({items[x]["Name"]+("" if items[x]["Type"]!="Episode" else f" {items[x]['SeriesName']} {items[x]['ParentIndexNumber']}x{items[x]['IndexNumber']}"):items[x]["_marks"] for x in order if items[x]["_marks"]})
         auth = self.headers.get("Authorization","") + self.headers.get("X-Emby-Token","")
-        if p!="System/Info/Public" and not p.startswith("Items/"+(w[1] if len(w)>1 else "")+"/Images"): log.append([self.command,p,u.query.replace(KEY,"KEY")[:400],body.decode("utf8","replace")[:300],"header" if KEY in auth else "url" if q.get("api_key")==KEY else "none"])
+        if p!="System/Info/Public" and not p.startswith("Items/"+(w[1] if len(w)>1 else "")+"/Images"): log.append([self.command,p,u.query.replace(KEY,"KEY")[:400],body.decode("utf8","replace")[:300],"header" if KEY in auth else "url" if q.get("apikey")==KEY else "none"])
         if p=="System/Info/Public": return self.send({"Id":SID,"ServerName":NAME,"Version":"10.10.7","ProductName":"Jellyfin Server","StartupWizardCompleted":True})
         if len(w)>3 and w[0]=="Items" and w[2]=="Images": return self.image(w[1],w[3],q)
-        if KEY not in auth and q.get("api_key")!=KEY: return self.send({},code=401)
+        # As a new Jellyfin: the key in an address only as ApiKey (the old api_key is off), and asked for by
+        # everything but the file itself, its subtitles and its fonts.
+        free = w[0]=="Videos" and len(w)>2 and (w[2]=="stream" or len(w)>3 and w[3] in ("Subtitles","Attachments"))
+        if KEY not in auth and q.get("apikey")!=KEY and not free: return self.send({},code=401)
         pool = [items[x] for x in order]
         if p=="System/Info": return self.send({"Id":SID,"ServerName":NAME,"Version":"10.10.7","OperatingSystem":"Linux","HasUpdateAvailable":False})
         if p in ("Users","Users/Me") or w[0]=="Users":
@@ -251,7 +256,7 @@ class H(BaseHTTPRequestHandler):
         if w[0]=="Videos":
             if p=="Videos/ActiveEncodings": return self.send({})
             if w[2]=="stream": return self.file("film.mkv","video/x-matroska",slow=float(os.environ.get("SLOW","0")) if KEY in auth else 0)
-            if w[2]=="master.m3u8": return self.send(open("hls/index.m3u8","rb").read().replace(b"seg",f"/Videos/{w[1]}/hls/seg".encode()).replace(b".ts",f".ts?api_key={KEY}".encode()),"application/vnd.apple.mpegurl")
+            if w[2]=="master.m3u8": return self.send(open("hls/index.m3u8","rb").read().replace(b"seg",f"/Videos/{w[1]}/hls/seg".encode()).replace(b".ts",f".ts?ApiKey={KEY}".encode()),"application/vnd.apple.mpegurl")
             if w[2]=="hls": return self.file("hls/"+os.path.basename(w[3]),"video/mp2t")
             if len(w)>4 and w[3]=="Subtitles": return self.send(srt(SRT["es" if w[4]=="4" else "en"]).encode(),"application/x-subrip")
             return self.send({},code=404)

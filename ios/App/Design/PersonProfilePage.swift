@@ -207,10 +207,10 @@ private struct ProfileFavourite: View {
             FavouritesStore.shared.toggle(kind, ref: ref, name: name, image: image, subtitle: subtitle, store: store)
             feedback += 1
         } label: {
-            // The bar's own Liquid Glass (same as the back button beside it).
+            // The bar's own Liquid Glass (same as the back button beside it): no face of its own, which
+            // showed as a black disc inside the glass.
             Image(systemName: saved ? "heart.fill" : "heart").contentTransition(.symbolEffect(.replace)).symbolEffect(.bounce, value: saved).font(.app(size: 17, weight: .semibold)).foregroundStyle(theme.accent)
-                .frame(width: 40, height: 40).background(.black.opacity(0.72), in: Circle())
-        }.buttonStyle(.plain).accessibilityLabel(saved ? "Remove from favourites" : "Add to favourites")
+        }.accessibilityLabel(saved ? "Remove from favourites" : "Add to favourites")
             .accessibilityValue(saved ? "Saved" : "Not saved").accessibilityIdentifier(identifier)
             .haptic(.selection, trigger: feedback)
     }

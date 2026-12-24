@@ -12,8 +12,13 @@ import TwilDiaryCore
     }
     var titles: [MediaTitle] { archived.filter { !PhoneExtras.shared.isPurged($0) } }
     nonisolated private static let file = URL.applicationSupportDirectory.appending(path: "Local/trash.json")
-    nonisolated private static func load() -> [MediaTitle] {
-        (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([MediaTitle].self, from: $0) } ?? []
+    private static func load(unlocked: Bool = false) -> [MediaTitle] { BackgroundFiles.load([MediaTitle].self, from: file, unlocked: unlocked) ?? [] }
+    /// Read again when it couldn't be as the app started (see PhoneExtras.reloadIfUnread).
+    @discardableResult func reloadIfUnread() -> Bool {
+        guard BackgroundFiles.isUnread(Self.file) else { return false }
+        let meanwhile = archived, saved = Self.load(unlocked: true), known = Set(meanwhile.map(PhoneExtras.key))
+        archived = meanwhile + saved.filter { !known.contains(PhoneExtras.key($0)) }
+        return !saved.isEmpty
     }
     func contains(_ id: String) -> Bool { titles.contains { $0.id == id } }
     func add(_ title: MediaTitle) throws {

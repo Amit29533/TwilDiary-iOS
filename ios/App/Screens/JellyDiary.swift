@@ -193,8 +193,15 @@ import TwilDiaryCore
             guard let tmdb = ids?["Tmdb"].flatMap(Int.init), tmdb > 0 else {
                 return .unmatched("No TMDB match in Jellyfin. Identify it there, then retry.")
             }
-            guard let titleID = store.libraryIdentity(CatalogItem(id: tmdb, mediaType: episode ? .tv : .movie, name: item.SeriesName ?? item.Name ?? "")),
-                  let title = store.title(titleID), title.tmdbId == tmdb, title.isSeries == episode else { return .skipped("Not in your diary, so not marked") }
+            // One the diary hasn't got is added first: its watch was left out, and rating it as it ended
+            // put it in as Planned.
+            let route = CatalogRoute(kind: episode ? .tv : .movie, id: tmdb), name = item.SeriesName ?? item.Name ?? ""
+            let known = JellyTitleDiary.title(route, name: name, store: store)
+            var title = known
+            if title == nil { title = try? await JellyTitleDiary.ensure(route, name: name, store: store) }
+            guard active() else { return .cancelled }
+            guard let title, title.tmdbId == tmdb, title.isSeries == episode else { continue }
+            if episode { await prepare(item, title: title, store: store) }
             let found = episode ? await diaryEpisodes(item, title: title, client: client, store: store) : []
             guard active() else { return .cancelled }
             if episode, found.isEmpty {
@@ -220,10 +227,24 @@ import TwilDiaryCore
             }
             guard active() else { return .cancelled }
             logged[owner + "|" + item.Id] = (title.id, when)
-            guard let first = fresh.first, let end = fresh.last else { return .done("Marked in your diary") }
-            return .done("Marked S\(first.season) E\(first.number)" + (fresh.count > 1 ? "–E\(end.number)" : "") + " in your diary")
+            let marked = known == nil ? "Added and marked" : "Marked"
+            guard let first = fresh.first, let end = fresh.last else { return .done(marked + " in your diary") }
+            return .done(marked + " S\(first.season) E\(first.number)" + (fresh.count > 1 ? "–E\(end.number)" : "") + " in your diary")
         }
         return .retry("Couldn’t mark it in your diary")
+    }
+
+    /// The season's episodes, read first when the diary hasn't got them (a show just added has none yet).
+    private static func prepare(_ item: JellyfinClient.Item, title: MediaTitle, store: DiaryStore) async {
+        guard let season = item.ParentIndexNumber, store.episodesForSeason(title.id, season: season).isEmpty else { return }
+        // (TMDB may split the seasons differently: with some episodes here, only a season it lists is read.)
+        let none = store.titleEpisodes(title.id).isEmpty
+        guard none || title.seasons?.contains(where: { $0.number == season }) == true else { return }
+        try? await store.prepareSavedSeason(title, number: season, force: none)
+        // They reach the diary on screen a moment after they're read.
+        for _ in 0..<20 where (none ? store.titleEpisodes(title.id) : store.episodesForSeason(title.id, season: season)).isEmpty && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// Un-marked: the watch JellySpace logged for it comes off the diary and its services again. A watch

@@ -123,6 +123,7 @@ enum DesignLabKeys {
     /// Your Custom mix while Original is chosen.
     static let savedOn = "designLab.saved.on", savedBadge = "designLab.saved.badge"
     static let savedCorners = "designLab.saved.corners", savedMatch = "designLab.saved.match"
+    static let cineIcon = "designLab.cinemind.icon"
 }
 
 /// Studio was a theme for one build (Nov 2026). Anyone on it moves to Native with every choice
@@ -150,6 +151,8 @@ enum DesignLabMigration {
     private(set) var badge: DesignBadge = .original
     private(set) var corners: DesignCorners = .standard
     private(set) var match: DesignMatch = .onPoster
+    /// CineMind's icon has a choice of its own: Original and Custom leave it alone.
+    private(set) var cineIcon: CineMindIcon = .spark
 
     /// Original (every choice as it was) or Custom (your own mix). Owner's request: no Studio preset.
     enum Preset: String, CaseIterable, Identifiable {
@@ -169,6 +172,7 @@ enum DesignLabMigration {
         badge = DesignBadge(rawValue: defaults.string(forKey: DesignLabKeys.badge) ?? "") ?? .original
         corners = DesignCorners(rawValue: defaults.string(forKey: DesignLabKeys.corners) ?? "") ?? .standard
         match = DesignMatch(rawValue: defaults.string(forKey: DesignLabKeys.match) ?? "") ?? .onPoster
+        cineIcon = CineMindIcon(rawValue: defaults.string(forKey: DesignLabKeys.cineIcon) ?? "") ?? .spark
     }
 
     func isOn(_ change: StudioChange) -> Bool { on.contains(change.rawValue) }
@@ -180,6 +184,7 @@ enum DesignLabMigration {
     func setBadge(_ value: DesignBadge) { badge = value; UserDefaults.standard.set(value.rawValue, forKey: DesignLabKeys.badge) }
     func setCorners(_ value: DesignCorners) { corners = value; UserDefaults.standard.set(value.rawValue, forKey: DesignLabKeys.corners) }
     func setMatch(_ value: DesignMatch) { match = value; UserDefaults.standard.set(value.rawValue, forKey: DesignLabKeys.match) }
+    func setCineIcon(_ value: CineMindIcon) { cineIcon = value; UserDefaults.standard.set(value.rawValue, forKey: DesignLabKeys.cineIcon) }
 
     /// How many of an area's pieces are redrawn.
     func count(_ area: StudioChange.Area) -> (on: Int, of: Int) {
@@ -438,6 +443,7 @@ struct DesignLabView: View {
                         }.buttonStyle(.plain).accessibilityIdentifier("design-lab-area-" + area.rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))
                     }
                 }
+                SettingsGroup(label: "CineMind") { DesignLabIcons(lab: lab) }
                 SettingsGroup(label: "Feel") {
                     DesignLabChoice(title: "Rating badge", note: "As is keeps each screen’s badge position.",
                                     segments: DesignBadge.allCases.map { NativeSegment(value: $0, title: $0.title, id: "design-lab-badge-" + $0.rawValue) },
@@ -520,6 +526,35 @@ private struct DesignLabChoice<Value: Hashable>: View {
             Text(title).font(.app(size: 16)).foregroundStyle(HomeStyle.primary)
             NativeSegmentedControl(segments: segments, selection: $selection)
             if let note { Text(note).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true) }
+        }.padding(.horizontal, 14).padding(.vertical, 12)
+    }
+}
+
+/// CineMind's icons, each moving as it does in the app.
+private struct DesignLabIcons: View {
+    let lab: StudioLab
+    @Environment(\.dynamicTypeSize) private var size
+    var body: some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: size.isAccessibilitySize ? 2 : 4)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Icon").font(.app(size: 16)).foregroundStyle(HomeStyle.primary)
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(CineMindIcon.allCases) { icon in
+                    let on = icon == lab.cineIcon
+                    Button { withAnimation(.snappy(duration: 0.2)) { lab.setCineIcon(icon) } } label: {
+                        VStack(spacing: 9) {
+                            CineMindOrb(size: 40, icon: icon)
+                            Text(icon.title).font(.app(size: 12, weight: on ? .semibold : .medium)).foregroundStyle(on ? HomeStyle.primary : HomeStyle.secondary)
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 11).padding(.horizontal, 2)
+                        .background(on ? Color(uiColor: .tertiarySystemFill) : .clear, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.springPress).accessibilityLabel(icon.title).accessibilityAddTraits(on ? .isSelected : [])
+                    .accessibilityIdentifier("design-lab-cinemind-" + icon.rawValue)
+                }
+            }.haptic(.selection, trigger: lab.cineIcon)
         }.padding(.horizontal, 14).padding(.vertical, 12)
     }
 }

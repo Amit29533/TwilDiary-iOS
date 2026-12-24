@@ -9,11 +9,31 @@ import UIKit
     private static var writers: [URL: OSAllocatedUnfairLock<Int>] = [:]
     /// The newest save of each file, still under way (for `finish`).
     private static var inFlight: [URL: Task<Void, Never>] = [:]
+    /// Files that are there but couldn't be read (iOS started the app before the iPhone was unlocked):
+    /// nothing is saved over them until they've been read.
+    private static var unread: Set<URL> = []
+    static func isUnread(_ url: URL) -> Bool { unread.contains(url) }
+
+    /// What a file holds; nil when there's none, or it can't be read. Trash, tags and notes, and the
+    /// downloads took that for empty, and their next save replaced what was there with nothing. A damaged
+    /// one is set aside first. `unlocked`: the app is open, so one that still can't be read is damaged.
+    static func load<Value: Decodable>(_ type: Value.Type, from url: URL, unlocked: Bool = false) -> Value? {
+        guard FileManager.default.fileExists(atPath: url.path) else { unread.remove(url); return nil }
+        let data = try? Data(contentsOf: url)
+        if data == nil, !unlocked { unread.insert(url); return nil }
+        unread.remove(url)
+        if let data, let value = try? JSONDecoder().decode(type, from: data) { return value }
+        let aside = url.appendingPathExtension("damaged")
+        try? FileManager.default.removeItem(at: aside)
+        try? FileManager.default.moveItem(at: url, to: aside)
+        return nil
+    }
 
     /// `delay`: how long a run of edits is gathered before one write (none for a file that is the only
     /// copy of what it holds). `failed` hears of a write that didn't happen.
     static func save<Value: Encodable & Sendable>(_ value: Value, to url: URL, protected: Bool = false, excludeFolderFromBackup: Bool = false,
                                                   delay: Duration = .milliseconds(300), failed: (@MainActor @Sendable (Error) -> Void)? = nil) {
+        guard !unread.contains(url) else { failed?(CocoaError(.fileReadNoPermission)); return }
         let writer = writer(for: url)
         let ticket = writer.withLock { revision in
             revision += 1
@@ -62,6 +82,7 @@ import UIKit
     }
     /// Commits a deletion before reporting success and prevents older saves replacing it.
     static func saveImmediately<Value: Encodable>(_ value: Value, to url: URL, protected: Bool = false) throws {
+        guard !unread.contains(url) else { throw CocoaError(.fileReadNoPermission) }
         let data = try JSONEncoder().encode(value)
         try writer(for: url).withLock { revision in
             try write(data, to: url, protected: protected)
@@ -85,7 +106,7 @@ import UIKit
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let staged = folder.appending(path: "." + url.lastPathComponent + "." + UUID().uuidString + ".tmp")
-        try data.write(to: staged, options: protected ? [.completeFileProtection] : [])
+        try data.write(to: staged, options: protected ? [protection] : [])
         return staged
     }
     /// The staged file takes the target's place in one step.
@@ -102,13 +123,21 @@ import UIKit
     private nonisolated static func write(_ data: Data, to url: URL, protected: Bool = false, excludeFolderFromBackup: Bool = false) throws {
         let folder = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try data.write(to: url, options: protected ? [.atomic, .completeFileProtection] : [.atomic])
+        try data.write(to: url, options: protected ? [.atomic, protection] : [.atomic])
         if excludeFolderFromBackup {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var target = folder
             try target.setResourceValues(values)
         }
+    }
+    /// How `protected` files are kept: encrypted until the phone is first unlocked after it's turned on.
+    /// They were hidden whenever it was locked, which is when iOS starts the app to sync: the diary was
+    /// empty then, its new-episode alerts were taken off, and what was read couldn't be saved.
+    private nonisolated static let protection = Data.WritingOptions.completeFileProtectionUntilFirstUserAuthentication
+    /// A file an older build hid from a locked phone, opened up the first time it's read.
+    nonisolated static func openWhenLocked(_ url: URL) {
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
     }
     /// Drops a save still waiting (sign-out deletes the file; it mustn't come back).
     static func cancel(_ url: URL) {

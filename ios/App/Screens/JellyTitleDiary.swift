@@ -36,19 +36,42 @@ import TwilDiaryCore
         let style = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
         return date.formatted(sameYear ? style.day().month(.abbreviated) : style.day().month(.abbreviated).year())
     }
+    /// Titles on their way into the diary. The stars and the watch itself both ask as a film ends, and
+    /// adding it a second time put it back to Planned, its watch gone.
+    private static var adding: [CatalogRoute: Task<String?, any Error>] = [:]
     /// The diary's copy, added first when it has none (as + Add does in Search).
-    private static func ensure(_ route: CatalogRoute, name: String, store: DiaryStore) async throws -> MediaTitle? {
+    static func ensure(_ route: CatalogRoute, name: String, store: DiaryStore) async throws -> MediaTitle? {
         if let title = title(route, name: name, store: store) { return title }
-        let found = try await store.browse(route)
-        guard let id = await store.importTitle(found.details, category: found.details.suggestedCategory) else { return nil }
+        let work: Task<String?, any Error>
+        if let under = adding[route] { work = under } else {
+            work = Task {
+                defer { adding[route] = nil }
+                let found = try await store.browse(route)
+                // Added by hand while it was looked up.
+                if let title = title(route, name: name, store: store) { return title.id }
+                return await add(found.details, store: store)
+            }
+            adding[route] = work
+        }
+        guard let id = try await work.value else { return nil }
         return store.title(id)
+    }
+    /// Added, and in the diary on screen: that's rebuilt in the background, so asking for the title at
+    /// once found nothing, and a first rating said it couldn't be added.
+    static func add(_ details: CatalogDetails, store: DiaryStore) async -> String? {
+        guard let id = await store.importTitle(details, category: details.suggestedCategory) else { return nil }
+        await store.waitForTitle(id)
+        return id
     }
     /// Your rating, 1–10 whole (nil clears it). Says why when it couldn't be saved.
     static func rate(_ route: CatalogRoute, name: String, _ value: Int?, store: DiaryStore) async -> String? {
         do {
             // Nothing to clear on a title the diary hasn't got.
             if value == nil, title(route, name: name, store: store) == nil { return nil }
-            guard let title = try await ensure(route, name: name, store: store) else { return store.error ?? "Couldn’t add it to your diary." }
+            guard let added = try await ensure(route, name: name, store: store) else { return store.error ?? "Couldn’t add it to your diary." }
+            // The watch itself can be on its way in as the film ends: the rating waits its turn.
+            if store.busy { _ = await store.readyToRecord() }
+            let title = store.title(added.id) ?? added
             let score: Any = value.map { Double(min(10, max(1, $0))) } ?? NSNull()
             return await store.patch(title, values: ["score": score], expectedVersion: title.version) ? nil : store.error ?? "Couldn’t save your rating."
         } catch { return FriendlyError.message(error) }
@@ -322,14 +345,15 @@ struct JellyScoresLine: View {
     private struct Entry: Identifiable { let id: String; let text: String }
     private var entries: [Entry] {
         var seen = Set<String>()
+        let all = scores.map { RatingsStrip<EmptyView>.canonical($0.source) }
         return scores.compactMap { score in
             let key = RatingsStrip<EmptyView>.canonical(score.source)
-            guard let text = RatingsStrip<EmptyView>.text(source: key, value: score.value, score: score.score), seen.insert(key).inserted else { return nil }
+            guard !RatingsStrip<EmptyView>.isExtra(key, among: all), let text = RatingsStrip<EmptyView>.text(source: key, value: score.value, score: score.score), seen.insert(key).inserted else { return nil }
             return Entry(id: key, text: text)
         }.sorted { Self.order($0.id) < Self.order($1.id) }
     }
     private static func order(_ source: String) -> Int {
-        ["imdb", "tomatoes", "popcorn", "metacritic", "letterboxd", "trakt", "tmdb", "myanimelist", "rogerebert"].firstIndex(of: source) ?? 99
+        ["imdb", "tomatoes", "popcorn", "metacritic", "metacriticuser", "letterboxd", "trakt", "tmdb", "myanimelist", "rogerebert"].firstIndex(of: source) ?? 99
     }
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {

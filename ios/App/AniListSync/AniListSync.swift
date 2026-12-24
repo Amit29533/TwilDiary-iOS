@@ -349,6 +349,23 @@ struct AniListSyncAPI: Sendable {
             if !waiting.contains(key) { waiting.append(key) }
         }
         AniListSyncStorage.save(waiting, "waiting.json")
+        if !dropped.isDisjoint(with: keys) { dropped.subtract(keys); AniListSyncStorage.save(dropped, "dropped.json") }
+    }
+    /// Titles deleted from the waiting list in Sync Centre: one never sent before would join it again by
+    /// itself. A new edit to the title brings it back.
+    @ObservationIgnored private var dropped = AniListSyncStorage.load(Set<String>.self, "dropped.json") ?? []
+    /// Deleted in Sync Centre: a title waiting (not while titles are being sent), or a line about one
+    /// AniList didn't keep.
+    func drop(waiting key: String) -> Bool {
+        guard !sending, waiting.contains(key) else { return false }
+        waiting.removeAll { $0 == key }; dropped.insert(key)
+        AniListSyncStorage.save(waiting, "waiting.json"); AniListSyncStorage.save(dropped, "dropped.json")
+        return true
+    }
+    func drop(notKept id: String) -> Bool {
+        guard notKept.contains(where: { $0.id == id }) else { return false }
+        notKept.removeAll { $0.id == id }; AniListSyncStorage.save(notKept, "not-kept.json")
+        return true
     }
     func clearNotKept() { notKept = []; AniListSyncStorage.save(notKept, "not-kept.json") }
     /// Signed in to another AniList account: every title waits to be sent to it, and nothing read from or
@@ -361,7 +378,7 @@ struct AniListSyncAPI: Sendable {
         mark(diary.activeTitles.filter(Self.counts).compactMap(Self.key))
     }
     func forget() {
-        waiting = []; notKept = []; chains = [:]; sent = [:]; days = [:]; lastProblem = nil; progress = nil; comparison = nil; checkedAt = nil
+        waiting = []; notKept = []; dropped = []; chains = [:]; sent = [:]; days = [:]; lastProblem = nil; progress = nil; comparison = nil; checkedAt = nil
         readStats = nil; adoptions = [:]; lastResult = nil
     }
 
@@ -384,7 +401,7 @@ struct AniListSyncAPI: Sendable {
         }
         // Every anime not sent yet goes on its own: the first full sync, and titles added since.
         if only == nil, !sending, AniListSyncAccount.shared.canSend, let diary = self.store?.workspace {
-            mark(diary.activeTitles.filter(Self.counts).compactMap(Self.key).filter { chains[$0] == nil })
+            mark(diary.activeTitles.filter(Self.counts).compactMap(Self.key).filter { chains[$0] == nil && !dropped.contains($0) })
         }
         guard !sending, AniListSyncAccount.shared.canSend, self.store != nil, !waiting.isEmpty else { return }
         sending = true

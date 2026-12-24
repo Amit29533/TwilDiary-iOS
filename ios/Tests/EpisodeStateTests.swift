@@ -11,11 +11,11 @@ import TwilDiaryCore
         let ahead = SeasonWait(airDays: ["2026-10-25", "2026-10-24", nil], watched: 0, today: "2026-10-23")
         XCTAssertEqual(ahead.button, "Not out yet"); XCTAssertEqual(ahead.line(calendar: calendar, locale: us), "Starts Oct 24, 2026.")
         XCTAssertEqual(SeasonWait(airDays: [nil, "soon"], watched: 0, today: "2026-10-23").line(calendar: calendar, locale: us), "No air date yet.")
-        // Out today, or some of it seen: caught up, as before.
+        // Out today, or some of it seen: caught up, which the button says (no line under it repeating it).
         for wait in [SeasonWait(airDays: ["2026-10-23", "2026-10-30"], watched: 0, today: "2026-10-23"),
                      SeasonWait(airDays: ["2026-10-30"], watched: 1, today: "2026-10-23")] {
             XCTAssertFalse(wait.notOut); XCTAssertEqual(wait.button, "Season caught up")
-            XCTAssertEqual(wait.line(calendar: calendar, locale: us), "You’re caught up with available episodes.")
+            XCTAssertNil(wait.line(calendar: calendar, locale: us))
         }
     }
     private func page(_ numbers: ClosedRange<Int> = 1...3, named: Bool = true) -> CatalogEpisodesPage {

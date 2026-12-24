@@ -46,7 +46,7 @@ struct TitleAwardsSection: View {
                     .accessibilityElement(children: .ignore).accessibilityLabel("Loading awards")
             } else if rows.isEmpty {
                 NavigationLink(value: destination) {
-                    Label("View award history", systemImage: "trophy").font(.subheadline).foregroundStyle(.secondary)
+                    Label("View award history", systemImage: "trophy").font(.app(size: 17)).foregroundStyle(.secondary)
                 }.buttonStyle(.plain)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
@@ -55,10 +55,10 @@ struct TitleAwardsSection: View {
                         NavigationLink(value: ShowPageRoute.titleAwards(route, title: title, imdbID: imdbID, ceremony: row.ceremony)) {
                             HStack(spacing: 8) {
                                 // The row's place, as the ranked lists elsewhere.
-                                Text("\(index + 1).").font(.app(size: 15, weight: .bold)).monospacedDigit()
+                                Text("\(index + 1).").font(.app(size: 17, weight: .bold)).monospacedDigit()
                                     .foregroundStyle(index < 3 ? HomeStyle.chipText : HomeStyle.secondary)
-                                    .frame(width: 22, alignment: .leading)
-                                Text(row.ceremony).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                                    .frame(width: 24, alignment: .leading)
+                                Text(row.ceremony).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                     .lineLimit(1).truncationMode(.tail)
                                 Spacer(minLength: 8)
                                 if row.wins > 0 { counter("trophy.fill", row.wins, tint: Color(themed: "#e7ca90")) }
@@ -93,9 +93,9 @@ struct TitleAwardsSection: View {
 /// A small counter: the icon and the number in a soft capsule.
 private func counter(_ symbol: String, _ count: Int, tint: Color) -> some View {
     HStack(spacing: 4) {
-        Image(systemName: symbol).font(.app(size: 11, weight: .semibold)).foregroundStyle(tint)
-        Text(count.formatted()).font(.app(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
-    }.padding(.horizontal, 8).frame(height: 24).background(tint.opacity(0.14), in: Capsule())
+        Image(systemName: symbol).font(.app(size: 13, weight: .semibold)).foregroundStyle(tint)
+        Text(count.formatted()).font(.app(size: 15, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
+    }.padding(.horizontal, 9).frame(height: 28).background(tint.opacity(0.14), in: Capsule())
 }
 
 /// A count beside its icon: "🏆 2", "🎖 3".
@@ -226,7 +226,7 @@ struct TitleAwardsPage: View {
                     ForEach(groups) { ceremony in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
-                                Text(ceremony.name).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary).fixedSize(horizontal: false, vertical: true)
+                                Text(ceremony.name).font(.app(size: 20, weight: .bold)).foregroundStyle(HomeStyle.primary).fixedSize(horizontal: false, vertical: true)
                                     .accessibilityAddTraits(.isHeader)
                                 Spacer(minLength: 8)
                                 // Wins and the other nominations, each with its own icon (as the title page's card).
@@ -269,7 +269,7 @@ struct TitleAwardsPage: View {
                 }
                 if !records.isEmpty {
                     Text("TMDB Awards · Wikidata")
-                        .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                        .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                 }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 32)
         }
@@ -279,23 +279,23 @@ struct TitleAwardsPage: View {
 
     private func summaryChip(_ symbol: String, _ count: Int, _ singular: String, _ plural: String, tint: Color) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol).font(.app(size: 13, weight: .semibold)).foregroundStyle(tint)
-            Text(count.formatted()).font(.app(size: 15, weight: .bold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
-            Text(count == 1 ? singular : plural).font(.app(size: 13)).foregroundStyle(.secondary)
-        }.padding(.horizontal, 12).frame(height: 34).background(HomeStyle.card, in: Capsule())
+            Image(systemName: symbol).font(.app(size: 14, weight: .semibold)).foregroundStyle(tint)
+            Text(count.formatted()).font(.app(size: 17, weight: .bold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
+            Text(count == 1 ? singular : plural).font(.app(size: 15)).foregroundStyle(.secondary)
+        }.padding(.horizontal, 12).frame(height: 38).background(HomeStyle.card, in: Capsule())
             .overlay(Capsule().strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
             .accessibilityElement(children: .combine)
     }
 
     /// One award: its year, the category and who it went to, and a trophy (won) or medal.
     private func result(_ row: TitleAwardRecord) -> some View {
-        let year = Text(row.year.map(String.init) ?? "—").font(.app(size: 13, weight: .semibold))
+        let year = Text(row.year.map(String.init) ?? "—").font(.app(size: 15, weight: .semibold))
             .monospacedDigit().foregroundStyle(.secondary).fixedSize()
-        let outcome = Image(systemName: row.won ? "trophy.fill" : "medal").font(.app(size: 14, weight: .semibold))
+        let outcome = Image(systemName: row.won ? "trophy.fill" : "medal").font(.app(size: 17, weight: .semibold))
             .foregroundStyle(row.won ? Color(themed: "#e7ca90") : Color.secondary)
         let details = VStack(alignment: .leading, spacing: 3) {
-            Text(row.category).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-            if let recipient = row.recipient { Text(recipient).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary) }
+            Text(row.category).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+            if let recipient = row.recipient { Text(recipient).font(.app(size: 15)).foregroundStyle(HomeStyle.secondary) }
         }.fixedSize(horizontal: false, vertical: true)
         return Group {
             if textSize >= .xxxLarge {

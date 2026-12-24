@@ -561,8 +561,8 @@ struct JellyPlayerView: View {
                 ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false)
             }
             JellyVolumeView(volume: volume).frame(width: 1, height: 1).opacity(0.01).allowsHitTesting(false)
-            // With the controls up, the brightness bar at the left already shows a brightness swipe.
-            if let level, !(showsControls && level.symbol == "sun.max.fill") {
+            // With the controls up, the bars at the edges already show a swipe, and the volume buttons.
+            if let level, !(showsControls && failure == nil && panel == nil) {
                 levelHUD(level).transition(.opacity).allowsHitTesting(false)
             }
             if showsInfo, !usesMPV, let engine, failure == nil, !screenLocked {
@@ -590,10 +590,9 @@ struct JellyPlayerView: View {
                 // The controls stay built and only fade: building them again on every tap (their glass
                 // included) held up the picture for a moment as they came back.
                 let controlsUp = (showsControls || failure != nil) && panel != .advanced
-                let barUp = showsControls && failure == nil && panel == nil
                 Group { AnyView(controls); AnyView(centerControls) }
                     .opacity(controlsUp ? 1 : 0).allowsHitTesting(controlsUp || controlsFading).accessibilityHidden(!controlsUp)
-                AnyView(brightnessBar).opacity(barUp ? 1 : 0).allowsHitTesting(barUp).accessibilityHidden(!barUp)
+                AnyView(levelBars)
             }
             if let segment = activeSegment, panel == nil, countdown == nil, failure == nil, !screenLocked {
                 if skipMode(segment.kind) == .button { AnyView(skipButton(segment)).transition(.opacity) }
@@ -625,9 +624,8 @@ struct JellyPlayerView: View {
         .onAppear {
             if Haptics.enabled { holdTap.prepare() }
             brightnessLevel = Double(JellyScreen.brightness)
-            if let width = current.item.Width, let height = current.item.Height, width > 0, height > 0 {
-                turnToPicture(CGSize(width: width, height: height))
-            }
+            // Turned as it opens, not once the video has loaded (lists come without the picture's size).
+            turnToPicture(Self.expectedSize(current.item))
         }
         .onChange(of: videoSize) { _, size in turnToPicture(size) }
         .onDisappear {
@@ -1016,7 +1014,7 @@ struct JellyPlayerView: View {
                 scrub = min(max(0, start + Double(move.x) * 180 / Double(max(1, swipeArea.width))), duration)
             } else {
                 let value = min(1, max(0, start - Double(move.y / max(1, swipeArea.height * 0.85))))
-                if kind == .brightness { JellyScreen.brightness = CGFloat(value); brightnessLevel = value } else { volume.set(Float(value)) }
+                if kind == .brightness { JellyScreen.brightness = CGFloat(value); brightnessLevel = value } else { volume.set(Float(value)); heavy.volumeLevel = value; heavy.volumeSetAt = .now }
                 levelTask?.cancel()
                 level = (kind == .brightness ? "sun.max.fill" : Self.speaker(value), value)
             }
@@ -1071,6 +1069,8 @@ struct JellyPlayerView: View {
     private func volumeChanged(_ value: Float) {
         let before = heavy.volumeSeen
         heavy.volumeSeen = value
+        // (Not the phone's echo of a drag, a step behind the finger.)
+        if heavy.volumeSetAt.map({ $0.duration(to: .now) > .milliseconds(300) }) ?? true { heavy.volumeLevel = Double(value) }
         // Not as the video opens (the phone says its volume again as the sound starts), nor a swipe's own.
         guard let before, abs(before - value) > 0.001, swipeKind != .volume, openedID == current.id, state == .playing || state == .paused else { return }
         level = (Self.speaker(Double(value)), Double(value))
@@ -1099,6 +1099,12 @@ struct JellyPlayerView: View {
         dismiss()
     }
 
+    /// The picture's size before the video has loaded. Jellyfin's lists leave it out: films, episodes and
+    /// trailers are taken as wide (a tall one turns upright once it's known), anything else waits for its own.
+    static func expectedSize(_ item: JellyfinClient.Item) -> CGSize {
+        if let width = item.Width, let height = item.Height, width > 0, height > 0 { return CGSize(width: width, height: height) }
+        return ["Movie", "Episode", "Trailer"].contains(item.kind) ? CGSize(width: 16, height: 9) : .zero
+    }
     /// With rotation locked, the picture's own way up: upright for a tall video, sideways otherwise.
     private func turnToPicture(_ size: CGSize) {
         guard rotationLocked, size.width > 0, size.height > 0 else { return }
@@ -1134,36 +1140,56 @@ struct JellyPlayerView: View {
         }
     }
 
-    /// Brightness, as Netflix has it: the sun over a thin upright bar at the left; drag it, or swipe up
-    /// and down on the left half as before.
-    private var brightnessBar: some View {
-        let compact = verticalSizeClass == .compact
-        let length: CGFloat = compact ? 130 : 180
+    /// Brightness in the middle of the left edge, volume in the middle of the right (owner's idea and drawing,
+    /// 24 December 2026): drag either, or swipe up and down on its half as before. Upright they stand on the
+    /// picture, between the edge and the skip buttons; sideways a little above the middle, clear of Skip Intro.
+    private var levelBars: some View {
+        let compact = verticalSizeClass == .compact, barUp = showsControls && failure == nil && panel == nil
+        // Not under what else comes up at the right.
+        let volumeUp = barUp && !showsInfo && countdown == nil && heavy.endCard == nil && stillWatching == nil
+        let loud = heavy.volumeLevel
+        return ZStack {
+            levelBar(loud: false, symbol: "sun.max", value: brightnessLevel) { setBrightness($0) }
+                .accessibilityLabel("Brightness").accessibilityIdentifier("jellyspace-brightness")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            levelBar(loud: true, symbol: loud <= 0 ? "speaker.slash.fill" : loud < 0.5 ? "speaker.wave.1.fill" : "speaker.wave.2.fill", value: loud) { setVolume($0) }
+                .accessibilityLabel("Volume").accessibilityIdentifier("jellyspace-volume")
+                .opacity(volumeUp ? 1 : 0).allowsHitTesting(volumeUp).accessibilityHidden(!volumeUp)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, compact ? 30 : 0).offset(y: compact ? -28 : 0)
+        .ignoresSafeArea(edges: .vertical)
+        .opacity(barUp ? 1 : 0).allowsHitTesting(barUp).accessibilityHidden(!barUp)
+    }
+    private func levelBar(loud: Bool, symbol: String, value: Double, set: @escaping (Double) -> Void) -> some View {
+        let length: CGFloat = verticalSizeClass == .compact ? 110 : 130
         return VStack(spacing: 10) {
-            Image(systemName: "sun.max").font(.system(size: 18, weight: .medium))
+            Image(systemName: symbol).font(.system(size: loud ? 14 : 18, weight: .medium)).contentTransition(.symbolEffect(.replace)).frame(width: 26, height: 20)
             ZStack(alignment: .bottom) {
                 Capsule().fill(.white.opacity(0.3)).frame(width: 4)
-                Capsule().fill(.white).frame(width: 4, height: length * brightnessLevel)
+                Capsule().fill(.white).frame(width: 4, height: length * min(1, max(0, value)))
             }
-            .frame(width: 40, height: length)
+            .frame(width: 36, height: length)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { drag in setBrightness(1 - Double(drag.location.y / length)) }
+                    .onChanged { drag in set(1 - Double(drag.location.y / length)) }
                     .onEnded { _ in scheduleHide() }
             )
         }
         .foregroundStyle(.white).shadow(color: .black.opacity(0.45), radius: 6)
-        .accessibilityElement().accessibilityLabel("Brightness").accessibilityValue("\(Int(brightnessLevel * 100)) percent")
+        .accessibilityElement().accessibilityValue("\(Int((value * 100).rounded())) percent")
         .accessibilityAdjustableAction { direction in
-            if direction == .increment { setBrightness(brightnessLevel + 0.1) } else if direction == .decrement { setBrightness(brightnessLevel - 0.1) }
+            if direction == .increment { set(value + 0.1) } else if direction == .decrement { set(value - 0.1) }
             scheduleHide()
         }
-        .accessibilityIdentifier("jellyspace-brightness")
-        // Sideways it's centred on the left; upright that's where back sits, so it goes up under the
-        // top row instead.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: compact ? .leading : .topLeading)
-        .padding(.leading, compact ? 30 : 14).padding(.top, compact ? 0 : 100)
+    }
+    private func setVolume(_ value: Double) {
+        let level = min(1, max(0, value))
+        heavy.volumeLevel = level; heavy.volumeSetAt = .now
+        volume.set(Float(level))
+        touched()
+        scheduleHide()
     }
     private func setBrightness(_ value: Double) {
         let level = min(1, max(0, value))
@@ -2465,19 +2491,29 @@ struct JellyPlayerView: View {
         let menus = openMenus ?? menuState, form = rowForm
         // Always the one row, only drawn wider or narrower. (As three rows to choose from, what changed while
         // one was away never reached its menus: Audio & Subtitles opened without the video's own.)
-        return bottomButtons(menus, labelled: form.labelled, spacing: form.spacing)
-            .frame(maxWidth: .infinity)
+        // The strip is as wide as the screen gives it, whatever the buttons need: measured by the buttons
+        // themselves, names too long for an upright screen counted as fitting, and pushed every control off
+        // both sides (owner's screenshot, 24 Dec 2026).
+        return Color.clear.frame(maxWidth: .infinity).frame(height: 44)
+            .overlay { bottomButtons(menus, labelled: form.labelled, spacing: form.spacing) }
             .background {
                 let titles = bottomTitles(menus)
-                ViewThatFits(in: .horizontal) {
+                ZStack {
                     ForEach(JellyRowForm.allCases, id: \.self) { form in
                         HStack(spacing: form.spacing) {
                             ForEach(titles, id: \.title) { JellyMenuParts.label($0.symbol, $0.title, labelled: form.labelled) }
-                        }.fixedSize().preference(key: JellyRowForm.Fitting.self, value: form)
+                        }.fixedSize().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { heavy.rowNeeds[form] = $0; fitRow() }
                     }
                 }.hidden().accessibilityHidden(true).allowsHitTesting(false)
             }
-            .onPreferenceChange(JellyRowForm.Fitting.self) { rowForm = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { heavy.rowSpace = $0; fitRow() }
+    }
+    /// The widest form there's room for. (Asked of ViewThatFits through a preference, the answer never came:
+    /// the row stayed named on an upright screen.)
+    private func fitRow() {
+        guard heavy.rowSpace > 0 else { return }
+        let form = JellyRowForm.allCases.first { (heavy.rowNeeds[$0] ?? 0) <= heavy.rowSpace } ?? .symbols
+        if form != rowForm { rowForm = form }
     }
     /// The buttons as they look, for trying what fits.
     private func bottomTitles(_ menus: JellyMenuState) -> [(symbol: String, title: String)] {
@@ -4011,6 +4047,8 @@ private struct JellyAirPlayButton: UIViewRepresentable {
     var openMenus: JellyMenuState?
     /// How the bottom row is drawn: what fits.
     var rowForm = JellyRowForm.wide
+    @ObservationIgnored var rowNeeds: [JellyRowForm: CGFloat] = [:]
+    @ObservationIgnored var rowSpace: CGFloat = 0
     /// Where AetherEngine holds an episode's last picture while the next one loads.
     let outgoingStill = AetherStillView(frame: .zero)
     /// A held picture waits for the next episode's first frame (seen reset by its load first).
@@ -4045,6 +4083,9 @@ private struct JellyAirPlayButton: UIViewRepresentable {
     @ObservationIgnored var dimmedAway = false
     /// The phone's volume as last heard of.
     @ObservationIgnored var volumeSeen: Float?
+    /// What the volume bar shows, and when a finger last set it.
+    var volumeLevel = 0.5
+    @ObservationIgnored var volumeSetAt: ContinuousClock.Instant?
     /// mpv's lock-screen card and buttons, calls, headphones and the screen kept on.
     let system = JellyMPVSystem()
     /// AI motion and HDR boost, and the glow around the picture.
@@ -4582,10 +4623,6 @@ private enum JellyRowForm: CaseIterable {
     case wide, close, symbols
     var labelled: Bool { self != .symbols }
     var spacing: CGFloat { switch self { case .wide: 28; case .close: 14; case .symbols: 4 } }
-    struct Fitting: PreferenceKey {
-        static let defaultValue = JellyRowForm.wide
-        static func reduce(value: inout JellyRowForm, nextValue: () -> JellyRowForm) { value = nextValue() }
-    }
 }
 
 @MainActor private enum JellyMenuParts {

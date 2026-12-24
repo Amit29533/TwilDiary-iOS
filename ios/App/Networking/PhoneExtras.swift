@@ -73,13 +73,29 @@ import TwilDiaryCore
     nonisolated private static let file = URL.applicationSupportDirectory.appending(path: "Local/extras.json")
 
     private init() {
-        let saved = (try? Data(contentsOf: Self.file)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
+        let saved = BackgroundFiles.load(Saved.self, from: Self.file)
         entries = saved?.entries ?? [:]; locations = saved?.locations ?? []; changed = saved?.changed ?? [:]
+        guard !BackgroundFiles.isUnread(Self.file) else { return }
+        noteCopies(saved != nil)
+    }
+    private func noteCopies(_ saved: Bool) {
         // Decided once: a phone already in step with a copy counts as merged with it, a fresh install not.
         let defaults = UserDefaults.standard
         for (copy, inUse) in [(Copy.drive, GoogleDrive.connected), (Copy.server, ExtrasStorage.server)] where defaults.object(forKey: copy.key) == nil {
-            defaults.set(saved != nil && inUse, forKey: copy.key)
+            defaults.set(saved && inUse, forKey: copy.key)
         }
+    }
+    /// Read again when it couldn't be as the app started (the iPhone hadn't been unlocked yet). What came
+    /// in meanwhile stays where it's newer. True when it was read now.
+    @discardableResult func reloadIfUnread() -> Bool {
+        guard BackgroundFiles.isUnread(Self.file) else { return false }
+        let saved = BackgroundFiles.load(Saved.self, from: Self.file, unlocked: true)
+        noteCopies(saved != nil)
+        guard let saved else { return false }
+        entries = saved.entries.merging(entries) { ($1.at ?? .distantPast) > ($0.at ?? .distantPast) ? $1 : $0 }
+        if changed[Part.locations.rawValue] ?? .distantPast <= saved.changed?[Part.locations.rawValue] ?? .distantPast { locations = saved.locations }
+        changed = (saved.changed ?? [:]).merging(changed) { max($0, $1) }
+        return true
     }
     /// Where a copy of these is kept, and whether this install has merged with it yet (see merge).
     enum Copy: String {

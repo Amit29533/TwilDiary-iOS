@@ -29,7 +29,11 @@ struct Favourite: Codable, Hashable, Sendable, Identifiable {
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        items = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode([Favourite].self, from: $0) } ?? []
+        let saved = defaults.data(forKey: Self.storageKey)
+        let read = saved.flatMap { try? JSONDecoder().decode([Favourite].self, from: $0) }
+        items = read ?? []
+        // Kept aside when it can't be read: the next heart would have replaced it with a list of one.
+        if let saved, read == nil { defaults.set(saved, forKey: Self.storageKey + ".damaged") }
     }
     #if DEBUG
     /// Design screenshots only: three hearted characters, as in the Home design.

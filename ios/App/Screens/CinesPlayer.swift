@@ -21,6 +21,8 @@ import WebKit
     /// The video playing (or about to).
     private(set) var current: String?
     private(set) var progress: Double = 0
+    /// How much of the clip has been watched, 0 to 1, and more once it goes round again.
+    private(set) var watched: Double = 0
     /// The clip's length in seconds (0 until YouTube says).
     private(set) var duration: Double = 0
     private(set) var playing = false
@@ -33,6 +35,8 @@ import WebKit
     var loops = true
     /// Played to its end (with `loops` off).
     private(set) var ended = false
+    /// Twice as fast, while a finger holds the video.
+    var fast = false { didSet { if fast != oldValue { run("player.setPlaybackRate(\(fast ? 2 : 1))") } } }
     /// Sound on as soon as it plays (YouTube's player often won't start unmuted on its own, so it
     /// starts muted and turns the sound on once it's playing).
     var unmutesOnStart = false
@@ -46,6 +50,8 @@ import WebKit
     @ObservationIgnored private lazy var watcher = CinesPageWatcher(owner: self)
     @ObservationIgnored private var away = false
     @ObservationIgnored private var made: WKWebView?
+    /// Where the player belongs while a page over that one has it.
+    @ObservationIgnored fileprivate(set) weak var home: UIView?
     /// Loads the page again when it doesn't get ready (see waitForPage).
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var tries = 0
@@ -66,6 +72,13 @@ import WebKit
         return web
     }
 
+    /// Back into its own page, a moment before the one over it goes (the page itself hears of it only then).
+    func goHome() {
+        guard let home, let made, made.superview !== home else { return }
+        home.addSubview(made)
+        home.setNeedsLayout()
+    }
+
     static var origin: String { "https://" + (Bundle.main.bundleIdentifier?.lowercased() ?? "twildiary") }
 
     /// Plays a clip (muted until Sound is turned on).
@@ -74,10 +87,12 @@ import WebKit
     var pictureShowing: Bool { playing && progress * duration > 0.3 }
     func play(_ id: String) {
         guard id != current else { if !away { resume() }; return }
+        fast = false
         current = id
         stuck = 0
         resumeAt = 0
         progress = 0
+        watched = 0
         duration = 0
         playing = false
         paused = false
@@ -106,6 +121,12 @@ import WebKit
         progress = value
         run("player.seekTo(\(value * duration), true)")
     }
+    /// Once more from the start (a clip that played to its end).
+    func replay() {
+        guard current != nil else { return }
+        ended = false; paused = false
+        run("player.seekTo(0, true);player.playVideo()")
+    }
     func toggle() {
         guard current != nil else { return }
         if paused { resume() } else { paused = true; run("player.pauseVideo()") }
@@ -116,6 +137,7 @@ import WebKit
         run("player.pauseVideo()")
     }
     func back() {
+        guard away else { return }
         away = false
         resume()
     }
@@ -194,6 +216,7 @@ import WebKit
             if keepsStarting, state == -1 || state == 5, current != nil, !away { run("player.playVideo()") }
             if state == 0 {
                 // Ended: again from the start, as a reel does; a trailer just ends.
+                watched = max(1, watched.rounded(.down) + 1)
                 if loops { run("player.seekTo(0, true);player.playVideo()") } else { ended = true; playing = false }
             }
         case "time":
@@ -201,6 +224,7 @@ import WebKit
             if self.duration != duration { self.duration = duration }
             let value = min(1, max(0, time / duration))
             if abs(value - progress) > 0.002 { progress = value }
+            watched = max(watched, watched.rounded(.down) + value)
         case "error":
             if let current { refused.insert(current); CinesFeed.markFailed(current) }
         case "apiFailed":
@@ -228,6 +252,9 @@ import WebKit
         web.scrollView.backgroundColor = .clear
         web.scrollView.isScrollEnabled = false
         web.scrollView.bounces = false
+        // To the screen's edges: it kept clear of the notch and the home bar, and a clip turned
+        // sideways came out smaller than the screen.
+        web.scrollView.contentInsetAdjustmentBehavior = .never
         web.allowsLinkPreview = false
         web.allowsBackForwardNavigationGestures = false
         // Taps and swipes belong to the feed (a tap pauses), not to YouTube's player.
@@ -293,7 +320,7 @@ import WebKit
     /// loaded behind every title page).
     private static var html: String {
         """
-        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
         <style>html,body{margin:0;padding:0;background:transparent;width:100%;height:100%;overflow:hidden}#player{position:absolute;top:0;left:0;width:100%;height:100%}</style>
         </head><body><div id="player"></div><script>
         var player,ready=false,tick=null;
@@ -328,11 +355,15 @@ import WebKit
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { owner?.pageClosed() }
 }
 
-/// Where the player shows: the page on screen holds the one web view.
+/// Where the player shows: the page on screen holds the one web view. `holds`: false while another page
+/// over this one has it (it stays here until that one takes it, so the video is never missing between).
+/// `visits`: that other page, which gives it back as it closes (`goHome`).
 struct CinesPlayerHost: UIViewRepresentable {
     let player: CinesPlayer
+    var holds = true
+    var visits = false
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = Place()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         attach(to: view)
@@ -340,11 +371,20 @@ struct CinesPlayerHost: UIViewRepresentable {
     }
     func updateUIView(_ view: UIView, context: Context) { attach(to: view) }
     private func attach(to view: UIView) {
+        guard holds else { return }
+        if !visits { player.home = view }
         let web = player.web
         guard web.superview !== view else { return }
-        web.removeFromSuperview()
-        web.frame = view.bounds
-        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(web)
+        view.setNeedsLayout()
+    }
+    /// Fits the player once it has a size of its own. (A new place has none yet: the player, made that
+    /// small for a moment, was black until it had drawn itself again.)
+    private final class Place: UIView {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard !bounds.isEmpty else { return }
+            for web in subviews where web.frame != bounds { web.frame = bounds }
+        }
     }
 }

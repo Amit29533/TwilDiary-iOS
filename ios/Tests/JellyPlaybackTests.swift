@@ -134,6 +134,18 @@ import XCTest
         XCTAssertEqual(session.resumePosition(350, duration: 1000), 350)
     }
 
+    /// Lists leave the picture's size out: the player still opens sideways for what's wide.
+    func testThePlayerKnowsWhichWayToOpen() throws {
+        func size(_ json: String) throws -> CGSize { JellyPlayerView.expectedSize(try JSONDecoder().decode(JellyfinClient.Item.self, from: Data(json.utf8))) }
+        for kind in ["Movie", "Episode", "Trailer"] {
+            let guess = try size(#"{"Id":"a","Type":"\#(kind)"}"#)
+            XCTAssertGreaterThan(guess.width, guess.height, kind)
+        }
+        XCTAssertEqual(try size(#"{"Id":"a","Type":"Video"}"#), .zero, "a home video may be tall: its own size decides")
+        XCTAssertEqual(try size(#"{"Id":"a","Type":"Movie","Width":1080,"Height":1920}"#), CGSize(width: 1080, height: 1920))
+        XCTAssertGreaterThan(try size(#"{"Id":"a","Type":"Episode","Width":0,"Height":0}"#).width, 0)
+    }
+
     func testAutoplayRejectsOldSeasonAndOtherSeries() throws {
         func episode(_ series: String, _ season: String, _ number: Int) throws -> JellyfinClient.Item {
             let data = try JSONSerialization.data(withJSONObject: [

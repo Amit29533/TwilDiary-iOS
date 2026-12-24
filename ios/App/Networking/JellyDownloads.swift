@@ -39,7 +39,7 @@ extension JellyfinClient {
     func transcodeURL(_ id: String, source: String?, quality: JellyQuality, audio: Int?, session: String) -> URL? {
         var components = URLComponents(url: base.appending(path: "Videos/\(id)/master.m3u8"), resolvingAgainstBaseURL: false)
         let sound = quality == .p480 ? 128_000 : 192_000
-        var query = [("MediaSourceId", source ?? id), ("DeviceId", JellyDevice.id), ("PlaySessionId", session), ("api_key", key), ("VideoCodec", "h264"),
+        var query = [("MediaSourceId", source ?? id), ("DeviceId", JellyDevice.id), ("PlaySessionId", session), (Self.keyName, key), ("VideoCodec", "h264"),
                      ("AudioCodec", "aac"), ("VideoBitrate", String(quality.bitrate - sound)), ("AudioBitrate", String(sound)),
                      ("MaxHeight", String(quality.height)), ("TranscodingMaxAudioChannels", "2"), ("SegmentContainer", "ts"), ("MinSegments", "1"),
                      ("BreakOnNonKeyFrames", "true"), ("RequireAvc", "true"), ("SubtitleMethod", "External"), ("TranscodeReasons", "ContainerBitrateExceedsLimit")]
@@ -73,6 +73,9 @@ struct JellyDownload: Codable, Identifiable, Sendable {
     var added = Date.now
     var note: String?
     var subtitles: [Subtitle] = []
+    /// Watched to the end from here (the saved item is as it was when it was downloaded).
+    var seen: Bool?
+    var watched: Bool { seen == true || item.UserData?.Played == true }
 
     var share: Double { total > 0 ? min(1, Double(bytes) / Double(total)) : 0 }
     /// "1.2 GB", "340 MB of 1.2 GB", "Paused · 340 MB of 1.2 GB".
@@ -82,7 +85,7 @@ struct JellyDownload: Codable, Identifiable, Sendable {
         switch state {
         case .done: return size(max(bytes, total))
         case .loading: return so ?? "Starting"
-        case .waiting: return "Waiting"
+        case .waiting: return note ?? "Waiting"
         case .paused: return ["Paused", so].compactMap { $0 }.joined(separator: " · ")
         case .failed: return note ?? "Couldn’t download"
         }
@@ -115,12 +118,16 @@ struct JellyDownload: Codable, Identifiable, Sendable {
     /// Whose details are being asked for now.
     @ObservationIgnored private var preparing: Set<String> = []
 
-    private init() {
-        list = (try? Data(contentsOf: Self.listFile)).flatMap { try? JSONDecoder().decode([JellyDownload].self, from: $0) } ?? []
-    }
+    private init() { list = BackgroundFiles.load([JellyDownload].self, from: Self.listFile) ?? [] }
     /// Back to what was under way as the app opens (nothing is made when nothing was ever downloaded).
-    func begin() {
-        guard !begun, !list.isEmpty else { return }
+    /// `opened`: on screen, rather than woken by iOS.
+    func begin(opened: Bool = false) {
+        // Started before the iPhone was unlocked: the list couldn't be read, and it's kept from being saved over.
+        if opened, BackgroundFiles.isUnread(Self.listFile) {
+            list = (BackgroundFiles.load([JellyDownload].self, from: Self.listFile, unlocked: true) ?? []).filter { entry($0.id) == nil } + list
+        }
+        guard !begun else { if opened { carryOn() }; return }
+        guard !list.isEmpty else { return }
         begun = true
         Task {
             for task in await urls.allTasks {
@@ -138,7 +145,7 @@ struct JellyDownload: Codable, Identifiable, Sendable {
 
     /// Those left waiting, on the server now in use.
     func carryOn() {
-        for entry in list where entry.state == .waiting && tasks[entry.id] == nil { load(entry.id) }
+        for entry in list where entry.state == .waiting && tasks[entry.id] == nil && !preparing.contains(entry.id) { load(entry.id) }
     }
     /// Woken by iOS for a finished download: joined again, and given a moment to put it away.
     func woken() async {
@@ -168,6 +175,41 @@ struct JellyDownload: Codable, Identifiable, Sendable {
     static func downloadable(_ item: JellyfinClient.Item) -> Bool { ["Movie", "Episode", "Video", "MusicVideo"].contains(item.kind) }
     /// Room for it, with half a gigabyte to spare.
     nonisolated static func fits(_ size: Int64, free: Int64) -> Bool { size + 500_000_000 < free }
+    /// What the others still coming will take: a season was let start when there was room for one episode
+    /// of it, and it stopped part way with the iPhone full.
+    nonisolated static func promised(_ list: [JellyDownload], besides id: String) -> Int64 {
+        list.filter { $0.id != id && ($0.state == .waiting || $0.state == .loading) }.reduce(0) { $0 + max(0, $1.total - $1.bytes) }
+    }
+    /// Why what came isn't the video (nil: it is). A sign-in page or a proxy's error page answers 200 too,
+    /// and it was kept as a finished download.
+    nonisolated static func refused(status: Int, type: String?, bytes: Int64, expected: Int64) -> String? {
+        switch status {
+        case 200..<300: break
+        case 404: return "The server no longer has it."
+        case 401, 403: return "The server refused the download."
+        default: return "The server answered \(status)."
+        }
+        let kind = type?.lowercased() ?? ""
+        if bytes == 0 || kind.hasPrefix("text/") || kind.contains("json") || kind.contains("xml") { return "The server didn’t send the video." }
+        // (The size is the server's own note of the file, so a file it changed since isn't turned away.)
+        return expected > 0 && bytes < expected / 2 ? "Only part of the video came." : nil
+    }
+    /// Why it stopped. A full iPhone read as "Couldn't reach the server".
+    nonisolated static func reason(_ error: NSError) -> String {
+        let under = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        if [error, under].contains(where: { $0?.domain == NSPOSIXErrorDomain && $0?.code == Int(ENOSPC) || $0?.domain == NSCocoaErrorDomain && $0?.code == NSFileWriteOutOfSpaceError }) {
+            return "Your iPhone is out of space."
+        }
+        guard error.domain == NSURLErrorDomain else { return "Couldn’t save the file." }
+        switch error.code {
+        case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost: return "The connection was lost."
+        case NSURLErrorCannotCreateFile, NSURLErrorCannotOpenFile, NSURLErrorCannotWriteToFile, NSURLErrorCannotCloseFile, NSURLErrorCannotMoveFile:
+            return "Couldn’t save the file. Check the space on your iPhone."
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection: return "This address needs https."
+        default: return "Couldn’t reach the server."
+        }
+    }
+    private static let noServer = "Waiting for its server. Connect it again."
 
     func add(_ item: JellyfinClient.Item, client: JellyfinClient) {
         guard Self.downloadable(item), entry(item.Id) == nil else { return }
@@ -194,7 +236,7 @@ struct JellyDownload: Codable, Identifiable, Sendable {
             let kind = (source?.Container ?? "mkv").split(separator: ",").first.map(String.init) ?? "mkv"
             let size = source?.Size ?? 0
             let free = (try? URL.homeDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage ?? .max
-            guard Self.fits(size, free: free) else {
+            guard Self.fits(size, free: free - Self.promised(list, besides: id)) else {
                 change(id) { $0.state = .failed; $0.note = "Not enough space on this iPhone." }
                 return
             }
@@ -225,6 +267,7 @@ struct JellyDownload: Codable, Identifiable, Sendable {
         // Its details never came (the app closed first): from the start.
         guard entry.info != nil else {
             if let client = JellyServers.shared.client(entry.place) { Task { await prepare(entry.item, client: client) } }
+            else { change(id) { $0.state = .waiting; $0.note = Self.noServer } }
             return
         }
         let task: URLSessionDownloadTask
@@ -233,7 +276,10 @@ struct JellyDownload: Codable, Identifiable, Sendable {
             task = urls.downloadTask(withResumeData: data)
             try? FileManager.default.removeItem(at: kept)
         } else {
-            guard let client = JellyServers.shared.client(entry.place) else { return }
+            guard let client = JellyServers.shared.client(entry.place) else {
+                change(id) { $0.state = .waiting; $0.note = Self.noServer }
+                return
+            }
             // The key goes in a header: the address is written down by iOS while it downloads.
             var parts = URLComponents(url: client.base.appending(path: "Videos/\(id)/stream"), resolvingAgainstBaseURL: false)
             parts?.queryItems = [URLQueryItem(name: "static", value: "true")] + (entry.source.map { [URLQueryItem(name: "mediaSourceId", value: $0)] } ?? [])
@@ -269,9 +315,9 @@ struct JellyDownload: Codable, Identifiable, Sendable {
         keep()
     }
     func removeAll() { for entry in list { remove(entry.id) } }
-    /// Watched to the end: gone, when Settings says so.
+    /// Watched to the end: gone, when Settings says so; else a show's ▶ goes on to the next one.
     func watched(_ id: String) {
-        if UserDefaults.standard.bool(forKey: Self.tidyKey), entry(id)?.state == .done { remove(id) }
+        if UserDefaults.standard.bool(forKey: Self.tidyKey), entry(id)?.state == .done { remove(id) } else { change(id) { $0.seen = true } }
     }
 
     // Watched with no connection
@@ -370,16 +416,18 @@ private final class JellyDownloadLink: NSObject, URLSessionDownloadDelegate, @un
     }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let parts = downloadTask.taskDescription.flatMap(Self.parts) else { return }
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        let answer = downloadTask.response as? HTTPURLResponse
+        let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? 0
         let target = JellyDownloads.folder.appending(path: parts.file)
-        var bytes: Int64?, problem: String?
-        if (200..<300).contains(status) {
+        var bytes: Int64?
+        var problem = JellyDownloads.refused(status: answer?.statusCode ?? 0, type: answer?.mimeType, bytes: size, expected: downloadTask.countOfBytesClientExpectsToReceive)
+        if problem == nil {
             do {
                 try? FileManager.default.removeItem(at: target)
                 try FileManager.default.moveItem(at: location, to: target)
-                bytes = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int64) ?? 0
-            } catch { problem = "Couldn’t save the file." }
-        } else { problem = status == 404 ? "The server no longer has it." : status == 401 || status == 403 ? "The server refused the download." : "The server answered \(status)." }
+                bytes = size
+            } catch { problem = JellyDownloads.reason(error as NSError) }
+        }
         let done = bytes, why = problem
         Task { @MainActor in JellyDownloads.shared.ended(parts.id, file: parts.file, bytes: done, problem: why) }
     }
@@ -390,7 +438,7 @@ private final class JellyDownloadLink: NSObject, URLSessionDownloadDelegate, @un
         if let data = reason.userInfo[NSURLSessionDownloadTaskResumeData] as? Data { Self.keep(data, for: id) }
         guard reason.code != NSURLErrorCancelled else { return }
         JellyDownloads.log.notice("a download stopped: \(reason.code)")
-        let why = reason.code == NSURLErrorNotConnectedToInternet || reason.code == NSURLErrorNetworkConnectionLost ? "The connection was lost." : "Couldn’t reach the server."
+        let why = JellyDownloads.reason(reason)
         Task { @MainActor in JellyDownloads.shared.ended(id, file: parts.file, bytes: nil, problem: why) }
     }
 }

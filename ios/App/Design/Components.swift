@@ -303,7 +303,7 @@ struct BrandLogo: View {
         case "trakt": .trakt
         case "imdb": .imdb
         case "myanimelist", "mal": .myanimelist
-        case "metacritic": .metacritic
+        case "metacritic", "metacriticuser": .metacritic
         case "tomatoes", "popcorn": .rottenTomatoes
         case "letterboxd": .letterboxd
         case "simkl": .simkl
@@ -700,6 +700,51 @@ struct PosterCard: View {
     }
 }
 
+/// The switch under a page's title (Library's categories, Canvas's Movies, Shows and Lists): the choices
+/// share one track and the chosen one sits on a raised thumb that slides across (as iOS 26's own).
+struct PageSwitch<Value: Hashable>: View {
+    struct Item: Identifiable {
+        let value: Value
+        let label: String
+        let id: String
+        var count: Int? = nil
+        var dimmed = false
+    }
+    let items: [Item]
+    let selection: Value
+    let choose: (Value) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var pill
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items) { item in
+                let selected = item.value == selection
+                Button { choose(item.value) } label: {
+                    HStack(spacing: 5) {
+                        Text(item.label)
+                        if let count = item.count {
+                            Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit()
+                                .contentTransition(.numericText())
+                        }
+                    }.font(.app(size: 13, weight: selected ? .semibold : .medium)).foregroundStyle(item.dimmed && !selected ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .label))
+                        .lineLimit(1).fixedSize().padding(.horizontal, 4)
+                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                        .background {
+                            if selected {
+                                Capsule().fill(ThemePalette.adaptive(dark: 0.4, light: 1))
+                                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                                    .matchedGeometryEffect(id: "category-pill", in: pill)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier(item.id).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }.padding(3).frame(maxWidth: .infinity).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.22), value: selection)
+            .haptic(.selection, trigger: selection)
+    }
+}
+
 /// All · Movies · Shows · Anime as pills: the selected one is filled with the theme accent.
 /// Shared by Glance and Library so both read and behave the same.
 struct CategoryPicker: View {
@@ -715,39 +760,12 @@ struct CategoryPicker: View {
     var body: some View {
         if ThemeStore.current.native { native } else { classic }
     }
-    /// Native: a segmented control on Liquid Glass. The categories share one glass track and the
-    /// chosen one sits on a raised thumb that slides under the finger's choice (as iOS 26's own).
     private var native: some View {
-        let shown = selection
-        return HStack(spacing: 0) {
-            ForEach(LibraryCategory.allCases) { category in
-                let selected = shown == category
-                // A category with nothing in it reads dimmer before you tap it (it still opens).
-                let empty = !selected && counts?[category] == 0
-                Button { choose(category) } label: {
-                    HStack(spacing: 5) {
-                        Text(category.rawValue)
-                        if let count = counts?[category] {
-                            Text(count.formatted()).foregroundStyle(.secondary).monospacedDigit()
-                                .contentTransition(.numericText())
-                        }
-                    }.font(.app(size: 13, weight: selected ? .semibold : .medium)).foregroundStyle(empty ? Color(uiColor: .tertiaryLabel) : Color(uiColor: .label))
-                        .lineLimit(1).fixedSize().padding(.horizontal, 4)
-                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
-                        .background {
-                            if selected {
-                                Capsule().fill(ThemePalette.adaptive(dark: 0.4, light: 1))
-                                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-                                    .matchedGeometryEffect(id: "category-pill", in: pill)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("category-" + category.rawValue.lowercased()).accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }.padding(3).frame(maxWidth: .infinity).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        PageSwitch(items: LibraryCategory.allCases.map { category in
+            // A category with nothing in it reads dimmer before you tap it (it still opens).
+            PageSwitch.Item(value: category, label: category.rawValue, id: "category-" + category.rawValue.lowercased(), count: counts?[category], dimmed: counts?[category] == 0)
+        }, selection: selection, choose: choose)
             .padding(.horizontal, 16).padding(.vertical, 4)
-            .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.22), value: selection)
-            .haptic(.selection, trigger: shown)
     }
     private var classic: some View {
         let shown = selection

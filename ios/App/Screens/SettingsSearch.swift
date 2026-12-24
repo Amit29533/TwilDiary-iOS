@@ -127,6 +127,7 @@ struct SettingMatch: Identifiable {
         for row in ExploreRow.allCases { entries.append(Self(row.title, "Layout > Explore", .layout, "reorder hide")) }
         for tab in AppTab.allCases { entries.append(Self(tab.label, "Layout > Tabs", .layout, "reorder hide")) }
         page(.design, look, nil, ["Design Lab"], "redrawn original custom preset")
+        page(.design, "Design Lab", "CineMind", ["Icon"], "ai assistant orb spark lens play original")
         page(.design, "Design Lab", "Feel", ["Haptics", "Rating badge", "Corners"], "vibration posters")
         for change in StudioChange.allCases {
             page(.area(change.area), "Design Lab > " + change.area.rawValue, change.section, [change.title])

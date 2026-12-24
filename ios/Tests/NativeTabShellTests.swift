@@ -39,4 +39,24 @@ import XCTest
             XCTAssertEqual(controller.selectedIndex, AppTab.allCases.firstIndex(of: .home))
         }
     }
+
+    /// The bar is brought back only when it's the small pill (a full-size one dipped and popped).
+    func testOnlyASmallBarIsBroughtBack() {
+        XCTAssertTrue(TabBarScrollUpRestorer.isSmall(widths: [48], strip: 402)); XCTAssertFalse(TabBarScrollUpRestorer.isSmall(widths: [360], strip: 402))
+        XCTAssertFalse(TabBarScrollUpRestorer.isSmall(widths: [360, 48], strip: 402)); XCTAssertFalse(TabBarScrollUpRestorer.isSmall(widths: [], strip: 402)); XCTAssertFalse(TabBarScrollUpRestorer.isSmall(widths: [0], strip: 402))
+        let bar = UITabBar(frame: CGRect(x: 0, y: 0, width: 402, height: 83)), full = UIView(frame: CGRect(x: 21, y: 0, width: 360, height: 62)), pill = UIView(frame: CGRect(x: 28, y: 7, width: 48, height: 48))
+        for view in bar.subviews { view.isHidden = true }
+        bar.addSubview(full); bar.addSubview(pill); pill.isHidden = true
+        XCTAssertFalse(TabBarScrollUpRestorer.isSmall(bar)); full.isHidden = true; pill.isHidden = false; XCTAssertTrue(TabBarScrollUpRestorer.isSmall(bar))
+    }
+
+    /// Back on a page at its top, the whole bar; on one that's scrolled down it stays as it was.
+    func testAPageAtItsTopIsKnown() {
+        let page = UIView(frame: CGRect(x: 0, y: 0, width: 402, height: 874)), list = UIScrollView(frame: page.bounds), row = UIScrollView(frame: CGRect(x: 0, y: 100, width: 402, height: 200))
+        XCTAssertTrue(NativeNavigationAppearance.Controller.atTop(page), "nothing to scroll")
+        list.contentSize = CGSize(width: 402, height: 3_000); page.addSubview(list); list.addSubview(row)
+        XCTAssertTrue(NativeNavigationAppearance.Controller.atTop(page))
+        row.contentOffset.y = 90; XCTAssertTrue(NativeNavigationAppearance.Controller.atTop(page), "a row in it doesn't count")
+        list.contentOffset.y = 400; XCTAssertFalse(NativeNavigationAppearance.Controller.atTop(page))
+    }
 }

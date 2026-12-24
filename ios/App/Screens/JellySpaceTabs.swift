@@ -310,6 +310,19 @@ struct JellyGenresPage: View {
 
 // MARK: My List
 
+/// My List with nothing in it (a view of its own: it follows the downloads, which move twice a second).
+private struct JellyNothingListed: View {
+    var body: some View {
+        if JellyDownloads.shared.list.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "bookmark").font(.app(size: 34, weight: .light)).foregroundStyle(HomeStyle.secondary)
+                Text("Nothing here yet").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                Text("Titles you plan or favourite show up here.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
+            }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)
+        }
+    }
+}
+
 /// JellySpace's My List tab: what you planned and can play now, your favourites, what's worth
 /// watching again, and collections.
 struct JellyMyListTab: View {
@@ -327,7 +340,7 @@ struct JellyMyListTab: View {
         JellyTabScroll(tab: .jellyList) {
             VStack(alignment: .leading, spacing: 22) {
                 if let client = JellySpace.client {
-                    JellyDownloadsLine()
+                    JellyDownloadsRow(playing: $playing)
                     if let failure, liked.isEmpty, sets.isEmpty { RetryNotice(message: failure) { Task { await load() } } }
                     if let planned = store.home.planned { JellyPickRowView(row: planned, client: client, playing: $playing) }
                     if !liked.isEmpty {
@@ -338,13 +351,7 @@ struct JellyMyListTab: View {
                         JellyPosterRow(title: "Collections", items: sets, client: client, playing: $playing, more: JellyListRoute(kind: .collections, name: "Collections"))
                     }
                     if store.home.planned == nil, store.home.again == nil, liked.isEmpty, sets.isEmpty, failure == nil {
-                        if loaded, store.ready {
-                            VStack(spacing: 8) {
-                                Image(systemName: "bookmark").font(.app(size: 34, weight: .light)).foregroundStyle(HomeStyle.secondary)
-                                Text("Nothing here yet").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                Text("Titles you plan or favourite show up here.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
-                            }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)
-                        } else { DiaryLoadingPlaceholder(label: "Loading") }
+                        if loaded, store.ready { JellyNothingListed() } else { DiaryLoadingPlaceholder(label: "Loading") }
                     }
                 } else { JellyConnectRow() }
             }.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 110)

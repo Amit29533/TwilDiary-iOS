@@ -443,7 +443,7 @@ struct SearchLabResultsView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { leaving = true } label: {
                         Image(systemName: "slider.horizontal.3").font(.app(size: 16, weight: .semibold))
-                    }.tint(.white).glassEffect(.regular.tint(.black.opacity(0.58)).interactive(), in: Circle())
+                    }.tint(HomeStyle.primary)
                     .accessibilityLabel("Edit filters").accessibilityIdentifier("search-lab-edit")
                 }
             }

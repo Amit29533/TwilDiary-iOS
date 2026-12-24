@@ -8,21 +8,27 @@ import UIKit
 /// screen and the video from the start, with the menu gone. UIKit presents this one, so nothing makes
 /// it again. The same slide up, `dismiss` and `onDismiss` as the system's. `still`: no slide either way
 /// and the page stays in sight under it, for one that comes and goes by itself (the photo viewer).
+/// `slides: false`: it's there at once, for one whose own turn sideways is the movement (Cines).
 extension View {
-    func steadyCover<Item: Identifiable, Cover: View>(item: Binding<Item?>, still: Bool = false, onDismiss: @escaping () -> Void = {},
+    func steadyCover<Item: Identifiable, Cover: View>(item: Binding<Item?>, still: Bool = false, slides: Bool = true, onDismiss: @escaping () -> Void = {},
                                                       @ViewBuilder content: @escaping (Item) -> Cover) -> some View {
-        modifier(SteadyCover(item: item, still: still, onDismiss: onDismiss, cover: content))
+        modifier(SteadyCover(item: item, still: still, slides: slides && !still, onDismiss: onDismiss, cover: content))
     }
-    func steadyCover<Cover: View>(isPresented: Binding<Bool>, still: Bool = false, @ViewBuilder content: @escaping () -> Cover) -> some View {
+    func steadyCover<Cover: View>(isPresented: Binding<Bool>, still: Bool = false, slides: Bool = true, @ViewBuilder content: @escaping () -> Cover) -> some View {
         steadyCover(item: Binding<SteadyCoverShown?>(get: { isPresented.wrappedValue ? SteadyCoverShown() : nil },
-                                                     set: { if $0 == nil { isPresented.wrappedValue = false } }), still: still) { _ in content() }
+                                                     set: { if $0 == nil { isPresented.wrappedValue = false } }), still: still, slides: slides) { _ in content() }
     }
+}
+extension EnvironmentValues {
+    /// Closes a cover that doesn't slide, at once (`dismiss` slides it down whatever it's asked for).
+    @Entry var closeCover: @MainActor () -> Void = {}
 }
 private struct SteadyCoverShown: Identifiable { let id = 0 }
 
 private struct SteadyCover<Item: Identifiable, Cover: View>: ViewModifier {
     @Binding var item: Item?
     let still: Bool
+    let slides: Bool
     let onDismiss: () -> Void
     let cover: (Item) -> Cover
     // What a page gets from the app around it, handed on: UIKit doesn't.
@@ -37,8 +43,9 @@ private struct SteadyCover<Item: Identifiable, Cover: View>: ViewModifier {
             guard let item else { stage.close(); return }
             stage.open(AnyView(SteadyCoverScene { cover(item) }
                 .environment(store).environment(router).environment(\.locale, locale).dynamicTypeSize(textSize)
+                .environment(\.closeCover, { [weak stage] in stage?.leave() })
                 .tint(ThemeStore.accent).buttonBorderShape(.capsule)),
-                still: still, closing: { self.item = nil }, closed: onDismiss)
+                still: still, slides: slides, closing: { self.item = nil }, closed: onDismiss)
         }
     }
 }
@@ -61,10 +68,11 @@ private struct SteadyCoverScene<Content: View>: View {
     private weak var shown: SteadyCoverController?
     private var waiting: Task<Void, Never>?
 
-    func open(_ content: AnyView, still: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
+    func open(_ content: AnyView, still: Bool, slides: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
         waiting?.cancel()
         let next = SteadyCoverController(rootView: content)
         next.still = still
+        next.slides = slides
         next.modalPresentationStyle = still ? .overFullScreen : .fullScreen
         next.modalPresentationCapturesStatusBarAppearance = true
         next.view.backgroundColor = still ? .clear : .black
@@ -84,6 +92,11 @@ private struct SteadyCoverScene<Content: View>: View {
             next.closing(); next.closed()
         }
     }
+    /// Closed from inside, at once.
+    func leave() {
+        guard let shown, shown.presentingViewController != nil, !shown.isBeingDismissed else { return }
+        shown.dismiss(animated: false)
+    }
     /// The page let go of it (closed from inside, it's on its way already).
     func close() {
         waiting?.cancel()
@@ -100,13 +113,14 @@ private struct SteadyCoverScene<Content: View>: View {
             top = over
         }
         guard !top.isBeingPresented else { return false }
-        top.present(next, animated: !next.still)
+        top.present(next, animated: next.slides)
         return true
     }
 }
 
 private final class SteadyCoverController: UIHostingController<AnyView> {
     var still = false
+    var slides = true
     var closing: () -> Void = {}
     var closed: () -> Void = {}
     /// Going for good, and not only out of sight under something it opened.
@@ -115,7 +129,7 @@ private final class SteadyCoverController: UIHostingController<AnyView> {
     override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
         // Its own closing, not that of something it opened. The pages under it are all upright.
         if presentedViewController == nil { OrientationLock.leaving() }
-        super.dismiss(animated: flag && !(still && presentedViewController == nil), completion: completion)
+        super.dismiss(animated: flag && (slides || presentedViewController != nil), completion: completion)
     }
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)

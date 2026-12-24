@@ -227,7 +227,8 @@ public struct SyncOutboxQueue: Codable, Equatable, Sendable {
 }
 
 public protocol SyncOutboxStoring: Sendable {
-    func load(scope: String) -> SyncOutboxQueue
+    /// Throws when a saved queue is there but can't be read: that's not an empty one.
+    func load(scope: String) throws -> SyncOutboxQueue
     func save(_ queue: SyncOutboxQueue, scope: String) throws
     func removeAll() throws
 }
@@ -253,13 +254,23 @@ public final class FileSyncOutboxStore: SyncOutboxStoring, @unchecked Sendable {
     public init(directory: URL? = nil) {
         self.directory = directory ?? URL.applicationSupportDirectory.appendingPathComponent("PrivateDiaryOutbox", isDirectory: true)
     }
-    public func load(scope: String) -> SyncOutboxQueue {
-        lock.withLock {
+    /// A queue that can't be read just now throws. Older builds saved it so that only an unlocked phone
+    /// could read it; the app, started by iOS on a locked one, took it for empty, and the next edit was
+    /// saved over every edit still waiting. A damaged file is set aside, so edits from now on are kept.
+    public func load(scope: String) throws -> SyncOutboxQueue {
+        try lock.withLock {
             let url = fileURL(for: scope)
-            guard let data = try? Data(contentsOf: url), data.count <= 2 * 1_024 * 1_024,
-                  let queue = try? JSONDecoder().decode(SyncOutboxQueue.self, from: data) else {
+            guard FileManager.default.fileExists(atPath: url.path) else { return SyncOutboxQueue() }
+            let data = try Data(contentsOf: url)
+            guard data.count <= 2 * 1_024 * 1_024, let queue = try? JSONDecoder().decode(SyncOutboxQueue.self, from: data) else {
+                let aside = url.appendingPathExtension("damaged")
+                try? FileManager.default.removeItem(at: aside)
+                try? FileManager.default.moveItem(at: url, to: aside)
                 return SyncOutboxQueue()
             }
+            #if os(iOS)
+            try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: url.path)
+            #endif
             return queue
         }
     }
@@ -274,7 +285,8 @@ public final class FileSyncOutboxStore: SyncOutboxStoring, @unchecked Sendable {
             let data = try JSONEncoder().encode(queue)
             guard data.count <= 2 * 1_024 * 1_024 else { throw CocoaError(.fileWriteOutOfSpace) }
             #if os(iOS)
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            // Readable in the background on a locked phone, once it's been unlocked since it was turned on.
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             #else
             try data.write(to: url, options: [.atomic])
             #endif

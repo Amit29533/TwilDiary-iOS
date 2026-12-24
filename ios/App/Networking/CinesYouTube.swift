@@ -77,9 +77,14 @@ enum CinesYouTube {
 
     private static let quotaKey = "cines.youtube.quotaDay"
     private static let searchKey = "cines.youtube.searches"
-    private static var today: String { Date().formatted(.iso8601.year().month().day()) }
+    private static var today: String { quotaDay() }
+    /// Google starts the day's limits again at midnight in California. By the UTC day, clips stopped for
+    /// hours after there were new ones, and a day's searches were spread over two of Google's.
+    nonisolated static func quotaDay(_ date: Date = .now) -> String {
+        date.formatted(Date.ISO8601FormatStyle(timeZone: TimeZone(identifier: "America/Los_Angeles") ?? .gmt).year().month().day())
+    }
     static var quotaUsedToday: Bool { UserDefaults.standard.string(forKey: quotaKey) == today }
-    nonisolated static func quotaUsedUp() { UserDefaults.standard.set(Date().formatted(.iso8601.year().month().day()), forKey: quotaKey) }
+    nonisolated static func quotaUsedUp() { UserDefaults.standard.set(quotaDay(), forKey: quotaKey) }
     /// Takes one of today's searches, if any are left.
     static func takeSearch() -> Bool {
         let saved = UserDefaults.standard.string(forKey: searchKey) ?? ""
@@ -120,6 +125,7 @@ enum CinesYouTube {
         let playable: Bool
         /// The channel that posted it ("Netflix").
         let channel: String?
+        var seconds: Int? = nil
     }
 
     /// Which of these videos YouTube will play in the app here (public, embedding allowed, and not
@@ -138,10 +144,18 @@ enum CinesYouTube {
                     if let allowed = restriction["allowed"] as? [String], !allowed.contains(region) { playable = false }
                     if let blocked = restriction["blocked"] as? [String], blocked.contains(region) { playable = false }
                 }
-                result[id] = Status(playable: playable, channel: (item["snippet"] as? [String: Any])?["channelTitle"] as? String)
+                result[id] = Status(playable: playable, channel: (item["snippet"] as? [String: Any])?["channelTitle"] as? String,
+                                    seconds: ((item["contentDetails"] as? [String: Any])?["duration"] as? String).flatMap(seconds))
             }
         }
         return result
+    }
+
+    /// "PT1H2M3S" in seconds.
+    nonisolated static func seconds(_ text: String) -> Int? {
+        guard let match = text.wholeMatch(of: /P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/) else { return nil }
+        func part(_ value: Substring?) -> Int { value.flatMap { Int($0) } ?? 0 }
+        return part(match.1) * 86_400 + part(match.2) * 3_600 + part(match.3) * 60 + part(match.4)
     }
 
     /// A page of a playlist (a channel's uploads, `UU…`, or its Shorts, `UUSH…`), newest first,

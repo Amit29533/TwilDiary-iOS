@@ -34,6 +34,13 @@ struct OutboxDeadLetter: LocalizedError { let reason: String; var errorDescripti
     static func list(_ provider: SyncProviderKind) -> [String] {
         SyncActivity.shared.failed.filter { $0.provider == provider }.map(\.summary) + legacy(provider)
     }
+    static func remove(_ provider: SyncProviderKind, legacy line: String) -> Bool {
+        var lines = legacy(provider)
+        guard let index = lines.firstIndex(of: line) else { return false }
+        lines.remove(at: index)
+        UserDefaults.standard.set(lines, forKey: key(provider))
+        return true
+    }
     static func clear(_ provider: SyncProviderKind) {
         UserDefaults.standard.removeObject(forKey: key(provider))
         SyncActivity.shared.clear(provider)

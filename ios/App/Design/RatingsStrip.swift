@@ -33,7 +33,8 @@ struct RatingsStrip<PersonalRating: View>: View {
         if result.isEmpty, let tmdbFallback, tmdbFallback > 0 {
             result.append(Item(id: "tmdb", source: "tmdb", text: tmdbFallback.formatted(.number.precision(.fractionLength(1)))))
         }
-        return result.sorted { Self.order($0.source) < Self.order($1.source) }
+        let sources = result.map(\.source)
+        return result.filter { !Self.isExtra($0.source, among: sources) }.sorted { Self.order($0.source) < Self.order($1.source) }
     }
 
     var body: some View {
@@ -71,17 +72,20 @@ struct RatingsStrip<PersonalRating: View>: View {
         case "mal", "myanimelist": return "myanimelist"
         case "tomatoes", "rottentomatoes", "rt": return "tomatoes"
         case "tomatoesaudience", "popcorn", "audience": return "popcorn"
+        case "metacriticuser", "metacriticusers", "metacritic-user", "metacritic_user": return "metacriticuser"
         default: return value
         }
     }
     static func order(_ source: String) -> Int {
-        ["tmdb", "myanimelist", "imdb", "trakt", "letterboxd", "tomatoes", "popcorn", "metacritic", "rogerebert"].firstIndex(of: source) ?? 99
+        ["tmdb", "myanimelist", "imdb", "trakt", "letterboxd", "tomatoes", "popcorn", "metacritic", "metacriticuser", "rogerebert"].firstIndex(of: source) ?? 99
     }
+    /// Metacritic's users only where its critics have no score: both have the same mark, on two scales.
+    static func isExtra(_ source: String, among all: [String]) -> Bool { source == "metacriticuser" && all.contains("metacritic") }
     static func name(_ source: String) -> String {
         switch source {
         case "tmdb": "TMDB"; case "imdb": "IMDb"; case "trakt": "Trakt"; case "letterboxd": "Letterboxd"
         case "myanimelist": "MyAnimeList"; case "tomatoes": "Rotten Tomatoes"; case "popcorn": "Audience score"
-        case "metacritic": "Metacritic"; case "rogerebert": "Roger Ebert"
+        case "metacritic": "Metacritic"; case "metacriticuser": "Metacritic users"; case "rogerebert": "Roger Ebert"
         default: source.capitalized
         }
     }
@@ -128,7 +132,7 @@ struct RatingSourceMark: View {
                 case "popcorn":
                     // Rotten Tomatoes' audience score: its logo with a popcorn badge.
                     BrandLogo(service: .rottenTomatoes, size: size).overlay(alignment: .bottomTrailing) { Text("🍿").font(.app(size: size * 0.42)).offset(x: size * 0.15, y: size * 0.12) }
-                case "metacritic": BrandLogo(service: .metacritic, size: size)
+                case "metacritic", "metacriticuser": BrandLogo(service: .metacritic, size: size)
                 default:
                     Text(String(source.prefix(2)).uppercased()).font(.app(size: size * 0.38, weight: .bold)).foregroundStyle(.white)
                         .frame(width: size, height: size).background(Color.primary.opacity(0.15), in: RoundedRectangle(cornerRadius: size * 0.22))

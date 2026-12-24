@@ -67,7 +67,7 @@ struct ContinueWatchingCarousel: View {
     }
     private var automatic: Bool {
         automaticAllowed && visible && scenePhase == .active && router.selectedTab == .home
-            && (router.paths[.home]?.count ?? 0) == 0 && router.randomPick == nil && router.titlePresentation == nil
+            && (router.paths[.home]?.count ?? 0) == 0 && router.randomPick == nil
             && autoRotate && !reduceMotion && !voiceOver && scrollIdle
             && !store.busy && store.cardActions.isEmpty && !store.needsSignIn && titles.count > 1
     }

@@ -3,7 +3,7 @@ import Foundation
 /// Cines' second source (owner's call, 25 Nov 2026, as the anime.com app does): the official
 /// YouTube channels themselves, for the scenes, clips and Shorts TMDB doesn't list. Each channel's
 /// public feeds are read, with no key or quota: its newest uploads
-/// (`feeds/videos.xml?channel_id=UC…`) and its newest Shorts (the `UUSH…` playlist), about 15 each.
+/// (the `UULF…` playlist, its long videos) and its newest Shorts (`UUSH…`), about 15 each.
 /// A video only joins the feed when its title names a show or film that TMDB confirms
 /// (`CinesFeed`), so Plan still adds the right title; channel promos and the like are left out.
 enum CinesChannels {
@@ -40,7 +40,8 @@ enum CinesChannels {
         Channel(name: "Muse Asia", id: "UCGbshtvS9t-8CW11W7TooQg", anime: true),
         Channel(name: "Aniplex USA", id: "UCDb0peSmF5rLX7BvuTcJfCw", anime: true),
         Channel(name: "TOHO animation", id: "UC14Yc2Qv92DMuyNRlHvpo2Q", anime: true),
-        Channel(name: "GKIDS", id: "UCJXUTDi2Lc8Qub4bxICcPCA", anime: true),
+        // (Not @GKIDSfilms, someone else's copies from 2011 to 2013, which this was.)
+        Channel(name: "GKIDS", id: "UCb9ME2w6Y_4jChUVlWdltVg", anime: true),
         // Kyoto Animation (owner's request); its titles are in Japanese: 「…」 holds the show's name.
         Channel(name: "KyoaniChannel", id: "UCpGY2vcoKXf7K6tFzsbSv7w", anime: true),
     ]
@@ -48,11 +49,14 @@ enum CinesChannels {
     /// A channel's newest Shorts and uploads (a Short is in both; it's kept once, as a Short).
     nonisolated static func videos(_ channel: Channel) async -> [Video] {
         async let shorts = entries("playlist_id=UUSH" + channel.id.dropFirst(2))
-        async let uploads = entries("channel_id=" + channel.id)
+        // Its long videos alone: the uploads list is mostly the same Shorts again.
+        async let long = entries("playlist_id=UULF" + channel.id.dropFirst(2))
         let short = await shorts
+        var uploads = await long
+        if uploads.isEmpty { uploads = await entries("channel_id=" + channel.id) }
         let shortIDs = Set(short.map(\.id))
         var found = short.map { Video(id: $0.id, title: $0.title, short: true, channel: channel) }
-        for entry in await uploads where !shortIDs.contains(entry.id) {
+        for entry in uploads where !shortIDs.contains(entry.id) {
             found.append(Video(id: entry.id, title: entry.title, short: false, channel: channel))
         }
         return found

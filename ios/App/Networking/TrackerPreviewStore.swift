@@ -34,12 +34,25 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
     private let folder: URL
     init(folder: URL = URL.applicationSupportDirectory.appending(path: "Trackers")) {
         self.folder = folder
-        for tracker in MainTracker.others + MainTracker.alsoSynced {
-            var saved = (try? Data(contentsOf: file(tracker))).flatMap { try? JSONDecoder().decode(TraktLibrary.self, from: $0) }
-            // MDBList copies saved before its show and season rows were left out.
-            if tracker == .mdblist { saved?.plays.removeAll { !$0.isMovieOrEpisode } }
-            libraries[tracker] = saved
+        for tracker in MainTracker.others + MainTracker.alsoSynced { libraries[tracker] = saved(tracker) }
+    }
+    private func saved(_ tracker: MainTracker) -> TraktLibrary? {
+        guard let data = try? Data(contentsOf: file(tracker)), var library = try? JSONDecoder().decode(TraktLibrary.self, from: data) else { return nil }
+        BackgroundFiles.openWhenLocked(file(tracker))
+        // MDBList copies saved before its show and season rows were left out.
+        if tracker == .mdblist { library.plays.removeAll { !$0.isMovieOrEpisode } }
+        return library
+    }
+    /// A copy that couldn't be read as the app started (see `TraktDirectStore.reloadIfUnread`). True when
+    /// one was read now.
+    @discardableResult func reloadIfUnread() -> Bool {
+        var read = false
+        for tracker in MainTracker.others + MainTracker.alsoSynced where libraries[tracker] == nil {
+            guard let library = saved(tracker) else { continue }
+            libraries[tracker] = library
+            read = true
         }
+        return read
     }
     private func file(_ tracker: MainTracker) -> URL { folder.appending(path: tracker.rawValue + ".json") }
 
@@ -371,6 +384,14 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         else if !sent { retryLater(tracker, store: store) }
     }
 
+    /// Deleted in Sync Centre: never sent. Not the one on its way.
+    func drop(_ tracker: MainTracker, _ write: PendingWrite) -> Bool {
+        guard let index = pending[tracker]?.firstIndex(of: write), !(index == 0 && (flushing.contains(tracker) || sending.contains(tracker))) else { return false }
+        pending[tracker]?.remove(at: index)
+        // Your diary shows it already: read whole next time, so that goes too where it's kept there.
+        libraries[tracker]?.activities = nil
+        return true
+    }
     func flush(_ tracker: MainTracker, store: DiaryStore) {
         guard !flushing.contains(tracker), !store.isPreview, !(pending[tracker] ?? []).isEmpty else { return }
         flushing.insert(tracker)

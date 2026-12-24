@@ -191,7 +191,6 @@ struct SavedTitleRoute: Hashable {
     var selectedTab = AppTab.launch {
         didSet {
             guard oldValue != selectedTab else { return }
-            titlePresentation = nil
             if selectedTab.inJellySpace { spaceTab = selectedTab } else { diaryTab = selectedTab }
             if oldValue.inJellySpace != selectedTab.inJellySpace { JellyFaceLock.shared.spaceChanged(open: selectedTab.inJellySpace) }
         }
@@ -207,7 +206,6 @@ struct SavedTitleRoute: Hashable {
     func enterSpace() { if !inSpace { selectedTab = spaceTab } }
     /// JellySpace's Diary tab: back to where you were.
     func leaveSpace() { if inSpace { selectedTab = diaryTab } }
-    var titlePresentation: TitlePresentation?
     var randomPick: RandomPickScope?
     var paths: [AppTab: NavigationPath] = [:] { didSet { JellyFaceLock.shared.stacksChanged(paths.mapValues(\.count)) } }
     var libraryShortcut: String?
@@ -249,10 +247,6 @@ struct SavedTitleRoute: Hashable {
     @discardableResult func goBack(tab: AppTab? = nil) -> Bool {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let owner = tab ?? selectedTab
-        if let cover = titlePresentation, cover.tab == owner {
-            if cover.path.isEmpty { titlePresentation = nil } else { cover.path.removeLast() }
-            return true
-        }
         guard var path = paths[owner], !path.isEmpty else { return false }
         path.removeLast(); paths[owner] = path
         return true
@@ -260,7 +254,6 @@ struct SavedTitleRoute: Hashable {
     func select(_ tab: AppTab) {
         if tab == .jellyDiary { leaveSpace(); return }
         if selectedTab == tab {
-            titlePresentation = nil
             paths[tab] = NavigationPath(); detailTabs.remove(tab)
             if tab == .search { searchFocusRevision += 1 }
             if tab.inJellySpace { spaceTopRevision += 1 }
@@ -272,19 +265,20 @@ struct SavedTitleRoute: Hashable {
         randomPick = RandomPickScope(titleIDs: titleIDs)
     }
     func librarySaved(_ filter: SavedFilter) { library("all"); librarySavedShortcut = filter }
-    func library(_ shortcut: String) { titlePresentation = nil; if shortcut == "add" { search(); return }; libraryGenreShortcut = ""; libraryDiskShortcut = ""; librarySavedShortcut = nil; libraryShortcut = shortcut; libraryRevision += 1; paths[.library] = NavigationPath(); selectedTab = .library }
+    func library(_ shortcut: String) { if shortcut == "add" { search(); return }; libraryGenreShortcut = ""; libraryDiskShortcut = ""; librarySavedShortcut = nil; libraryShortcut = shortcut; libraryRevision += 1; paths[.library] = NavigationPath(); selectedTab = .library }
     func libraryGenre(_ genre: String) { library("all"); libraryGenreShortcut = genre }
     func libraryDisk(_ key: String) { library("all"); libraryDiskShortcut = key == "all" ? "" : key }
-    func statsWeek() { titlePresentation = nil; statsRevision += 1; paths[.more] = NavigationPath(); paths[.more, default: NavigationPath()].append(AppDestination.weeklyStatistics(statsRevision)); selectedTab = .more }
-    func search() { titlePresentation = nil; selectedTab = .search; paths[.search] = NavigationPath() }
+    func statsWeek() { statsRevision += 1; paths[.more] = NavigationPath(); paths[.more, default: NavigationPath()].append(AppDestination.weeklyStatistics(statsRevision)); selectedTab = .more }
+    func search() { selectedTab = .search; paths[.search] = NavigationPath() }
     func openTitle(_ id: String, tab: AppTab) {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         selectedTab = tab; push(id, tab: tab)
     }
     func push<Value: Hashable>(_ value: Value, tab: AppTab) {
-        if let cover = titlePresentation, cover.tab == tab { cover.path.append(value) }
-        else { paths[tab, default: NavigationPath()].append(value) }
+        paths[tab, default: NavigationPath()].append(value)
     }
+    /// The last title opened from a poster in each tab, and how deep in the tab it is.
+    @ObservationIgnored private var opened: [AppTab: (opening: PosterOpening, depth: Int, at: Date)] = [:]
 
     func openFromPoster<Value: PosterValue>(_ value: Value, source: Namespace.ID) {
         #if DEBUG
@@ -293,15 +287,16 @@ struct SavedTitleRoute: Hashable {
             return
         }
         #endif
-        let opening = PosterOpening(destination: value.posterDestination, source: source)
-        if let cover = titlePresentation {
-            cover.path.append(opening)
-            return
-        }
+        // Inside the tab, so the tab bar stays (owner, 24 Dec 2026: "nav bar to be available everywhere
+        // like before"; a cover over the whole app hid it). The page still grows out of its poster.
+        let opening = PosterOpening(destination: value.posterDestination, source: source), tab = selectedTab
+        // A second tap on the way in isn't another page.
+        if let last = opened[tab], last.opening == opening, last.depth == paths[tab]?.count, Date.now.timeIntervalSince(last.at) < 0.8 { return }
         #if DEBUG
         NavigationTiming.cardOpened()
         #endif
-        titlePresentation = TitlePresentation(tab: selectedTab, opening: opening)
+        push(opening, tab: tab)
+        opened[tab] = (opening, paths[tab]?.count ?? 0, .now)
     }
 
     func openCatalog(_ route: CatalogRoute) {
@@ -310,15 +305,16 @@ struct SavedTitleRoute: Hashable {
     }
     func replaceTitle(_ id: String, tab: AppTab) {
         selectedTab = tab
-        if let cover = titlePresentation {
-            // Importing an online result replaces just that page and keeps
-            // the original artwork as the return destination.
-            if cover.path.isEmpty { cover.root = .saved(id) }
-            else { cover.path.removeLast(); cover.path.append(id) }
-            return
-        }
-        if paths[tab, default: NavigationPath()].count > 0 { paths[tab, default: NavigationPath()].removeLast() }
-        paths[tab, default: NavigationPath()].append(id)
+        var path = paths[tab, default: NavigationPath()]
+        let depth = path.count
+        if depth > 0 { path.removeLast() }
+        // Importing an online result replaces just that page and keeps its poster to go back into.
+        if let last = opened[tab], last.depth == depth, depth > 0 {
+            let opening = PosterOpening(destination: .saved(id), source: last.opening.source)
+            path.append(opening)
+            opened[tab] = (opening, depth, last.at)
+        } else { path.append(id) }
+        paths[tab] = path
     }
 }
 
@@ -414,7 +410,7 @@ struct RootView: View {
                     // Container only: ignoring the keyboard region let the keyboard cover the tab bar.
                     .ignoresSafeArea(.container)
                     .background(ThemeStore.current.canvas)
-                    .overlay(alignment: .bottom) { if router.titlePresentation == nil { RootNoticeBanner() } }
+                    .overlay(alignment: .bottom) { RootNoticeBanner() }
                     // A check-in running: its banner above the tab bar (time left, Cancel).
                     .overlay(alignment: .bottom) { CheckInBanner() }
             }
@@ -423,14 +419,10 @@ struct RootView: View {
                 if let scope = router.randomPick {
                     RandomPickDialog(titles: scope.candidates(in: store.workspace),
                         onClose: { router.randomPick = nil },
-                        onOpen: { id, source in
-                            router.openFromPoster(id, source: source)
-                            if router.titlePresentation == nil { router.randomPick = nil }
-                            else { router.titlePresentation?.fromRandomPick = true }
-                        },
+                        onOpen: { id in router.randomPick = nil; router.openTitle(id, tab: router.selectedTab) },
                         onAdd: { router.randomPick = nil; router.library("add") }).id(scope.id)
                 }
-            }.onChange(of: store.sessionRevision) { _, _ in router.randomPick = nil; router.titlePresentation = nil; router.leaveSpace() }
+            }.onChange(of: store.sessionRevision) { _, _ in router.randomPick = nil; router.leaveSpace() }
             .haptic(.selection, trigger: router.selectedTab)
             .haptic(.error, trigger: store.error) { _, new in new != nil }
             // Once your diary has loaded the first time: "Turn on notifications", as Cinopsys asks.
@@ -478,11 +470,15 @@ struct RootView: View {
                     // Which of your server's addresses answers here, and any downloads under way.
                     if JellyfinSettings.home != nil {
                         JellyRoute.shared.start()
-                        JellyDownloads.shared.begin()
+                        JellyDownloads.shared.begin(opened: true)
                         Task { await JellyRoute.shared.check(); await JellyDownloads.shared.settle() }
                     }
-                    // The diary on this phone, read again if it couldn't be (started while the phone was locked).
-                    if TraktDirectStore.shared.reloadIfUnread() { store.applyDiarySource() }
+                    // The diary's copy and the edits waiting, read again if they couldn't be (started while
+                    // the phone was locked).
+                    let read = [TraktDirectStore.shared.reloadIfUnread(), TrackerPreviewStore.shared.reloadIfUnread(),
+                                PhoneExtras.shared.reloadIfUnread(), PhoneTrash.shared.reloadIfUnread()]
+                    if read.contains(true) { store.applyDiarySource() }
+                    store.joinOutbox()
                     // The anime map, weekly on Wi-Fi, for Simkl's and AniList's syncs (in the background).
                     if SimklAccount.shared.signedIn || AniListSyncAccount.shared.signedIn { Task { await AnimeMapStore.shared.refreshIfNeeded() } }
                     // Each service in its own lane: a slow one holds up only itself.
@@ -516,73 +512,11 @@ struct RootView: View {
                 .diaryNavigationAppearance(tab: tab, detail: false, router: router), tab: tab)
         }
         .environment(\.diaryBack, DiaryBackAction { router.goBack(tab: tab) })
-        .fullScreenCover(item: Binding(
-            get: { router.titlePresentation.flatMap { $0.tab == tab ? $0 : nil } },
-            set: { next in
-                if router.titlePresentation?.tab == tab {
-                    if next == nil && router.titlePresentation?.fromRandomPick == true { router.randomPick = nil }
-                    router.titlePresentation = next
-                }
-            }
-        ), onDismiss: {
-            #if DEBUG
-            NavigationTiming.cardClosed()
-            #endif
-        }) { cover in
-            titleStack(cover)
-                // Keep the zoom source alive until UIKit completes the presentation.
-                .background {
-                    if cover.fromRandomPick {
-                        PresentationArrival {
-                            guard router.titlePresentation === cover else { return }
-                            router.randomPick = nil
-                        }.allowsHitTesting(false)
-                    }
-                }
-        }
     }
 
-    private func titleStack(_ cover: TitlePresentation) -> some View {
-        @Bindable var presentation = cover
-        return NavigationStack(path: $presentation.path) {
-            destinations(posterPage(cover.root, presentation: cover)
-                .diaryPageChrome(detail: true)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar(.visible, for: .navigationBar)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            guard router.titlePresentation === cover else { return }
-                            if cover.tab == .search, case .saved = cover.root, !reduceMotion {
-                                guard !cover.returningToSearch else { return }
-                                // Commit the hidden controls before UIKit captures the zoom.
-                                cover.returningToSearch = true
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(24))
-                                    guard router.titlePresentation === cover else { return }
-                                    router.titlePresentation = nil
-                                }
-                            } else {
-                                router.titlePresentation = nil
-                            }
-                        } label: {
-                            Image(systemName: "chevron.backward").fontWeight(.semibold).foregroundStyle(.white)
-                                .frame(width: 36, height: 36).background(.black.opacity(0.62), in: Circle())
-                        }.accessibilityLabel("Back").accessibilityIdentifier("title-cover-back")
-                    }
-                }, tab: cover.tab)
-        }
-        .environment(\.diaryBack, DiaryBackAction { router.goBack(tab: cover.tab) })
-        .overlay(alignment: .bottom) { RootNoticeBanner(inTitle: true) }
-        .titleZoom(from: cover.source)
-        #if DEBUG
-        .onAppear { NavigationTiming.cardShown() }
-        #endif
-    }
-
-    @ViewBuilder private func posterPage(_ destination: PosterDestination, presentation: TitlePresentation? = nil) -> some View {
+    @ViewBuilder private func posterPage(_ destination: PosterDestination) -> some View {
         switch destination {
-        case .saved(let id): TitleDetailView(id: id, presentation: presentation)
+        case .saved(let id): TitleDetailView(id: id)
         case .season(let link): TitleDetailView(id: link.id, linkedSeason: link.season, focusEpisodes: link.focusEpisodes)
         case .catalog(let route): CatalogDetailView(route: route)
         case .jelly(let route): JellyDetailPage(route: route)
@@ -593,6 +527,11 @@ struct RootView: View {
         root
                 .navigationDestination(for: PosterOpening.self) { opening in
                     posterPage(opening.destination).diaryPageChrome(detail: true)
+                        .diaryNavigationAppearance(tab: tab, detail: true, router: router)
+                        #if DEBUG
+                        .onAppear { NavigationTiming.cardShown() }
+                        .onDisappear { NavigationTiming.cardClosed() }
+                        #endif
                         .titleZoom(from: opening.source)
                 }
                 .navigationDestination(for: String.self) { savedTitlePage(TitleDetailView(id: $0), tab: tab) }
@@ -632,6 +571,7 @@ struct RootView: View {
                 .navigationDestination(for: JellyLibraryRoute.self) { JellyLibraryPage(route: $0).diaryPageChrome(detail: false).diaryNavigationAppearance(tab: tab, detail: false, router: router) }
                 .navigationDestination(for: JellyGenresRoute.self) { JellyGenresPage(route: $0).diaryPageChrome(detail: false).diaryNavigationAppearance(tab: tab, detail: false, router: router) }
                 .navigationDestination(for: JellyDownloadsRoute.self) { _ in JellyDownloadsPage().diaryPageChrome(detail: false).diaryNavigationAppearance(tab: tab, detail: false, router: router) }
+                .navigationDestination(for: JellyDownloadedShowRoute.self) { JellyDownloadedShowPage(route: $0).diaryPageChrome(detail: false).diaryNavigationAppearance(tab: tab, detail: false, router: router) }
                 .navigationDestination(for: JellyShelfRoute.self) { JellyShelfPage(route: $0).diaryPageChrome(detail: false).diaryNavigationAppearance(tab: tab, detail: false, router: router) }
                 .navigationDestination(for: JellySettingsPage.self) { JellySettingsPageView(page: $0).diaryPageChrome(detail: false).diaryNavigationAppearance(tab: tab, detail: false, router: router) }
                 .navigationDestination(for: JellyAdminRoute.self) { route in
@@ -691,11 +631,10 @@ struct RootView: View {
 /// Reads the write notice and error itself. A banner change now re-renders only
 /// the banner, not the root view, which reassigned all five tab pages each time.
 private struct RootNoticeBanner: View {
-    var inTitle = false
     @Environment(DiaryStore.self) private var store
     var body: some View {
         // Above the check-in banner while one is running.
-        notice.padding(.bottom, inTitle ? (store.undoLabel == nil ? 16 : 88) : (LiveCheckIn.shared.active == nil ? 140 : 220))
+        notice.padding(.bottom, LiveCheckIn.shared.active == nil ? 140 : 220)
     }
     @ViewBuilder private var notice: some View {
         if let notice = store.mutationRefreshNotice {

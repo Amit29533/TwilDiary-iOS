@@ -306,7 +306,8 @@ struct RatingBoxes: View {
         if !seen.contains("tmdb"), let tmdbFallback, tmdbFallback > 0 {
             result.append(Box(id: "tmdb", label: "TMDB", color: Self.color("tmdb"), text: tmdbFallback.formatted(.number.precision(.fractionLength(1)))))
         }
-        return Array(result.filter { $0.id != representedSource }.sorted { RatingsStrip<EmptyView>.order($0.id) < RatingsStrip<EmptyView>.order($1.id) }.prefix(4))
+        let ids = result.map(\.id)
+        return Array(result.filter { $0.id != representedSource && !RatingsStrip<EmptyView>.isExtra($0.id, among: ids) }.sorted { RatingsStrip<EmptyView>.order($0.id) < RatingsStrip<EmptyView>.order($1.id) }.prefix(4))
     }
     var body: some View {
         let boxes = boxes
@@ -343,7 +344,9 @@ struct RatingBoxes: View {
         }
     }
     static func label(_ key: String) -> String {
-        switch key { case "myanimelist": "MAL"; case "metacritic": "META"; case "tomatoes": "RT"; case "popcorn": "AUDIENCE"; case "letterboxd": "LB"; case "rogerebert": "EBERT"; default: key.uppercased() }
+        switch key { case "myanimelist": "MAL"; case "metacritic": "META"; case "tomatoes": "RT"; case "popcorn": "AUDIENCE"; case "letterboxd": "LB"; case "rogerebert": "EBERT"
+        // A source the app doesn't know yet: a short mark, never a word that fills its box.
+        default: String(key.uppercased().prefix(5)) }
     }
     static func color(_ key: String) -> Color {
         switch key {

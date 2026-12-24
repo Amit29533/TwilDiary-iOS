@@ -9,7 +9,7 @@ import TwilDiaryCore
     /// Any edit still on its way anywhere: the queue for the other services, or the service
     /// diary's own (Trakt, MDBList, WeTrakr).
     var hasWaitingEdits: Bool {
-        !outbox.isEmpty || !TraktDirectStore.shared.pending.isEmpty || TrackerPreviewStore.shared.pending.values.contains { !$0.isEmpty }
+        outboxUnread || !outbox.isEmpty || !TraktDirectStore.shared.pending.isEmpty || TrackerPreviewStore.shared.pending.values.contains { !$0.isEmpty }
     }
     func suspendTraktForBackground() {
         BackgroundSyncCoordinator.shared.scheduleBackgroundTasks(store: self)
@@ -197,6 +197,9 @@ import TwilDiaryCore
     @ObservationIgnored private var renewals: [SyncProviderKind: Task<ExternalProviderConfig, Never>] = [:]
     private let providerSettingsStore: any ProviderSettingsStoring
     private(set) var outbox = SyncOutboxQueue()
+    /// Edits are waiting on this phone but couldn't be read (iOS started the app while it was locked):
+    /// new ones are kept beside them, and nothing is saved over them until they can be.
+    private(set) var outboxUnread = false
     private var confirmedWorkspace = Workspace()
     @ObservationIgnored private var connectivityMonitor: NWPathMonitor?
     /// The services being sent to now, each on its own: a slow one doesn't hold up the others.
@@ -313,6 +316,13 @@ import TwilDiaryCore
         needsSignIn = false
     }
     var onThisPhone: Bool { phoneOnly && TraktDirectStore.shared.localOnly }
+    /// The diary itself is here. Started by iOS before its copy could be read, the app has an empty one,
+    /// which says nothing about what airs next or what you planned.
+    var diaryIsHere: Bool {
+        if isPreview { return true }
+        if diaryFromTrakt { return TraktDirectStore.shared.library != nil }
+        return diaryFromTracker.map { TrackerPreviewStore.shared.libraries[$0] != nil } ?? false
+    }
     /// A server sign-in kept from before, when the diary lived on the server: it becomes the
     /// session for backups and extras, and the diary moves to the phone. At launch.
     func leaveServerDiary() async {
@@ -324,10 +334,27 @@ import TwilDiaryCore
     /// Trakt-only diary still reach MDBList and WeTrakr.
     var outboxScope: String? { phoneOnly ? "phone" : nil }
     /// With no server: the phone's queue, loaded when the phone-only diary starts.
-    private func loadPhoneOutbox() {
+    func loadPhoneOutbox() {
         guard let scope = outboxScope else { return }
-        outbox = outboxStore.load(scope: scope)
+        do { outbox = try outboxStore.load(scope: scope); outboxUnread = false }
+        catch { outbox = SyncOutboxQueue(); outboxUnread = true }
         Task { await self.flushDirectProviders() }
+    }
+    /// The edits that couldn't be read, tried again: they come first, then those made meanwhile.
+    func joinOutbox() {
+        guard outboxUnread, let scope = outboxScope, let saved = try? outboxStore.load(scope: scope) else { return }
+        let known = Set(saved.entries.map(\.operationId))
+        let joined = SyncOutboxQueue(entries: saved.entries + outbox.entries.filter { !known.contains($0.operationId) })
+        outbox = joined; outboxUnread = false
+        guard joined != saved else { return }
+        do { try outboxStore.save(joined, scope: scope) }
+        catch { self.error = "Provider delivery could not be saved: " + FriendlyError.message(error) }
+    }
+    /// Kept on the phone, then shown (in memory alone while the saved ones can't be read).
+    private func keepOutbox(_ next: SyncOutboxQueue) throws {
+        guard let scope = outboxScope else { throw APIError.signIn }
+        if !outboxUnread { try outboxStore.save(next, scope: scope) }
+        outbox = next
     }
     func startPhoneOnly(_ tracker: MainTracker = .trakt) async {
         if TraktDirectStore.shared.localOnly { TraktDirectStore.shared.useLocal(false) }
@@ -414,7 +441,7 @@ import TwilDiaryCore
         sessionStorage.delete(); workspace = Workspace(); communityRatings.reset(); cachedPeople = [:]; clearCards(); cardActions = [:]; resumeMutationWaiters(); hasLoadedWorkspace = false; error = nil
         loading = false; busy = false
         confirmedWorkspace = Workspace()
-        outbox = SyncOutboxQueue(); try? outboxStore.removeAll()
+        outbox = SyncOutboxQueue(); outboxUnread = false; try? outboxStore.removeAll()
         undoAction = nil; undoLabel = nil
         needsSignIn = true
     }
@@ -461,12 +488,14 @@ import TwilDiaryCore
             }
         } else if let tracker = diaryFromTracker {
             if let library = TrackerPreviewStore.shared.libraries[tracker] {
-                let server = confirmedWorkspace, titles = PhoneCatalog.shared.titles
+                let server = confirmedWorkspace, titles = PhoneCatalog.shared.titles, episodes = PhoneCatalog.shared.episodes
                 let extras = phoneOnly ? (PhoneExtras.shared.entries, PhoneExtras.shared.locations) : nil
                 let trashed = phoneOnly ? hiddenPhoneTitleKeys : []
                 buildDiary {
                     let record = extras.map { PhoneExtras.workspace($0.0, locations: $0.1, library: library, catalog: titles, trashed: trashed) } ?? server
-                    return Self.hidingTrashed(TraktDiary.build(library: library, server: record, tracker: tracker, catalog: titles), trashed)
+                    // Every episode of a show, as Trakt's diary has them: with the watched ones alone there
+                    // was no next episode, and a season said it couldn't be loaded.
+                    return Self.hidingTrashed(TraktDiary.addingCatalogEpisodes(TraktDiary.build(library: library, server: record, tracker: tracker, catalog: titles), catalog: episodes), trashed)
                 }
             } else {
                 workspace = outbox.project(onto: confirmedWorkspace)
@@ -542,9 +571,9 @@ import TwilDiaryCore
         guard !missing.isEmpty, TMDBDirect.token(self) != nil else { return }
         Task { await PhoneCatalog.shared.fill(missing, store: self) }
     }
-    /// Trakt holds the diary and the phone reads it (signed in here, with a TMDB key): episode
-    /// lists come from TMDB on the phone.
-    var phoneHoldsDiary: Bool { diaryFromTrakt && traktSignedInOnPhone && TMDBDirect.token(self) != nil }
+    /// The diary is kept here or read from its service (with a TMDB key): episode lists come from TMDB
+    /// on the phone. (On this phone was left out, so its shows heard of no new episodes.)
+    var phoneHoldsDiary: Bool { (diaryFromTracker != nil || onThisPhone || diaryFromTrakt && traktSignedInOnPhone) && TMDBDirect.token(self) != nil }
     private func indexWorkspace() { apply(WorkspaceIndex(workspace), changed: nil); indexedRevision = homeWorkspaceRevision }
     /// The diary revision the index was last built for (see the end of init).
     @ObservationIgnored private var indexedRevision: UUID?
@@ -844,11 +873,9 @@ import TwilDiaryCore
         defaults.set(true, forKey: doneKey)
     }
     func acknowledgeOutbox(_ entryID: String, provider: SyncProviderKind) throws {
-        guard let scope = outboxScope else { throw APIError.signIn }
         var next = outbox
         next.acknowledge(entryID: entryID, provider: provider)
-        try outboxStore.save(next, scope: scope)
-        outbox = next
+        try keepOutbox(next)
     }
     /// Updates the custom TMDB API Read Access Token and persists provider connection settings.
     @discardableResult func updateCustomTmdbToken(_ token: String?) -> Bool {
@@ -907,7 +934,8 @@ import TwilDiaryCore
     }
     /// Several at once: the queue, which is written whole, is saved once for all of them.
     func recordDirectProviderMutations(_ mutations: [(mutation: OptimisticMutation, operationId: String)], providers: Set<SyncProviderKind>? = nil) {
-        guard let scope = outboxScope else { return }
+        guard outboxScope != nil else { return }
+        joinOutbox()
         let connected = providerSettings.activeDirectLoggingProviders
         let wanted = connected.intersection(providers ?? connected)
         guard !wanted.isEmpty else { return }
@@ -927,18 +955,25 @@ import TwilDiaryCore
             queued = true
         }
         guard queued else { return }
-        do { try outboxStore.save(next, scope: scope); outbox = next }
+        do { try keepOutbox(next) }
         catch { self.error = "Provider delivery could not be saved: " + FriendlyError.message(error); return }
         Task { await flushDirectProviders() }
     }
+    /// Deleted in Sync Centre: the edit no longer goes to this service (the others it's for still get it).
+    /// Not while it's on its way.
+    func dropMirror(_ entryID: String, provider: SyncProviderKind) -> Bool {
+        joinOutbox()
+        guard !directFlushes.contains(provider), outbox.pending(for: provider).contains(where: { $0.id == entryID }) else { return false }
+        do { try acknowledgeOutbox(entryID, provider: provider); return true }
+        catch { self.error = FriendlyError.message(error); return false }
+    }
     func confirmLegacyEdits(_ ids: Set<String>, for provider: SyncProviderKind, destination: String) throws {
-        guard let scope = outboxScope, Self.destination(providerSettings.config(for: provider)) == destination else {
+        guard outboxScope != nil, Self.destination(providerSettings.config(for: provider)) == destination else {
             throw APIError.message("The connection changed. Review the account again.")
         }
         var next = outbox
         next.bindLegacy(provider, to: destination, ids: ids)
-        try outboxStore.save(next, scope: scope)
-        outbox = next
+        try keepOutbox(next)
     }
 
     /// Flushes pending outbox mutations to all enabled and authenticated direct providers (`trakt`, `mdblist`, `wetrakr`).
@@ -950,6 +985,7 @@ import TwilDiaryCore
     /// keep the others waiting.
     func flushDirectProviders() async {
         guard !needsSignIn else { return }
+        joinOutbox()
         await SyncLanes.run(providerSettings.activeDirectLoggingProviders.map { provider in
             { await self.flushDirectProvider(provider) }
         })
@@ -1101,8 +1137,8 @@ import TwilDiaryCore
                     }
                     var next = outbox
                     next.recordFailure(entryID: entry.id, error: FriendlyError.message(error), provider: provider)
-                    if let scope = outboxScope {
-                        do { try outboxStore.save(next, scope: scope); outbox = next }
+                    if outboxScope != nil {
+                        do { try keepOutbox(next) }
                         catch { self.error = FriendlyError.message(error) }
                     }
                     if FriendlyError.message(error) == plan.blocked.joined(separator: " ") || FriendlyError.message(error).hasPrefix("A previous history request needs reconciliation") {
@@ -1131,7 +1167,8 @@ import TwilDiaryCore
     }
 
     func retryMirror(_ entry: SyncOutboxEntry, provider: SyncProviderKind, failure: UUID?) async {
-        guard !directFlushes.contains(provider), !needsSignIn, !isPreview, let scope = outboxScope,
+        joinOutbox()
+        guard !directFlushes.contains(provider), !needsSignIn, !isPreview, outboxScope != nil,
               providerSettings.activeDirectLoggingProviders.contains(provider),
               let identity = Self.destination(providerSettings.config(for: provider)),
               entry.destinations?[provider.rawValue] == identity else { return }
@@ -1154,9 +1191,8 @@ import TwilDiaryCore
                 entries.append(restored)
             }
             let next = SyncOutboxQueue(entries: entries)
-            do { try outboxStore.save(next, scope: scope) }
+            do { try keepOutbox(next) }
             catch { self.error = FriendlyError.message(error); return }
-            outbox = next
             SyncActivity.shared.remove(failure)
         } else {
             guard sameTitle.first == entry else { return }
@@ -1166,11 +1202,9 @@ import TwilDiaryCore
         endDirectFlush(provider)
     }
     private func persistDelivery(entryID: String, key: String, confirmed: Bool, rejected: Bool = false) throws {
-        guard let scope = outboxScope else { throw APIError.signIn }
         var next = outbox
         next.recordDelivery(entryID: entryID, key: key, confirmed: confirmed, rejected: rejected)
-        try outboxStore.save(next, scope: scope)
-        outbox = next
+        try keepOutbox(next)
     }
     /// The provider's settings, with a sign-in token renewed first when it is about to expire
     /// (a day ahead; 15 minutes for Trakt). One renewal at a time per service: callers arriving

@@ -717,7 +717,7 @@ final class JellyMPVFeed: @unchecked Sendable {
                     if let message = event.data?.assumingMemoryBound(to: mpv_event_log_message.self).pointee,
                        let prefix = message.prefix, let level = message.level, let text = message.text {
                         let line = "[\(String(cString: prefix))] \(String(cString: level)): \(String(cString: text))"
-                        change = .log(line.replacing(/api_key=[^&\s]+/, with: "api_key=…").trimmingCharacters(in: .whitespacesAndNewlines))
+                        change = .log(line.replacing(/(?i)api_?key=[^&\s]+/, with: "ApiKey=…").trimmingCharacters(in: .whitespacesAndNewlines))
                     }
                 case MPV_EVENT_END_FILE:
                     if let end = event.data?.assumingMemoryBound(to: mpv_event_end_file.self).pointee, end.reason == MPV_END_FILE_REASON_ERROR {

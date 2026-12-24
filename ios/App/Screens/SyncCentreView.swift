@@ -28,6 +28,13 @@ struct SyncCentreItem: Identifiable {
         case anime(String)
         case jelly(String)
     }
+    /// What deleting its card takes away (owner, 24 Dec 2026: swipe a card left or right).
+    enum Removal: Equatable {
+        case write(SyncProviderKind, SyncPayload, failure: UUID?)
+        case simkl(String), waitingAnime(String), notKeptAnime(String), jelly(JellyFinish)
+        /// Only a record: nothing was to be sent for it.
+        case receipt(UUID), summary(SyncProviderKind, String), difference(String)
+    }
     let id: String
     let service: String
     let title: String
@@ -41,6 +48,16 @@ struct SyncCentreItem: Identifiable {
     var settings: AppDestination? = nil
     /// A saved JellySpace watch you can take off the list.
     var removable: JellyFinish? = nil
+    var removal: Removal? = nil
+    /// Whether deleting it stops something from being sent: that's asked first.
+    var unsent: Bool {
+        switch removal {
+        case .write, .waitingAnime, .jelly: true
+        // (One Simkl didn't keep, or filed as something else, isn't on its way any more.)
+        case .simkl: state == .pending || action != "Not kept" && action != "Check match"
+        default: false
+        }
+    }
 
     static func state(conflict: Bool, error: String?) -> EditState {
         conflict ? .conflict : error == nil ? .pending : .failed
@@ -48,7 +65,7 @@ struct SyncCentreItem: Identifiable {
 
     @MainActor static func collect(_ store: DiaryStore) -> [Self] {
         edits(store) + differences(store) + SyncActivity.shared.receipts.map {
-            Self(id: $0.id.uuidString, service: $0.tracker, title: $0.title, action: $0.action, state: .successful, at: $0.at)
+            Self(id: $0.id.uuidString, service: $0.tracker, title: $0.title, action: $0.action, state: .successful, at: $0.at, removal: .receipt($0.id))
         }
     }
 
@@ -81,11 +98,13 @@ struct SyncCentreItem: Identifiable {
                 items.append(Self(id: provider.rawValue + entry.id, service: provider.displayName, title: payload.title(store),
                                   action: payload.action, state: state(conflict: other || unclear, error: reason),
                                   detail: detail, at: DiaryDate.parse(entry.createdAt),
-                                  retry: ready ? .write(provider, payload, nil) : nil, review: other || !enabled ? provider : nil))
+                                  retry: ready ? .write(provider, payload, nil) : nil, review: other || !enabled ? provider : nil,
+                                  removal: .write(provider, payload, failure: nil)))
             }
             for (index, line) in DeadLetters.legacy(provider).enumerated() {
                 items.append(Self(id: "legacy\(provider.rawValue)\(index)", service: provider.displayName, title: line,
-                                  action: "Earlier edit", state: .failed, detail: "Only a summary was saved. Reapply the change from the diary."))
+                                  action: "Earlier edit", state: .failed, detail: "Only a summary was saved. Reapply the change from the diary.",
+                                  removal: .summary(provider, line)))
             }
         }
         for (index, write) in trakt.pending.enumerated() {
@@ -97,7 +116,8 @@ struct SyncCentreItem: Identifiable {
                 : write.uncertain == true ? "Trakt will be checked before resending." : write.lastError
             items.append(Self(id: "trakt-" + (write.id ?? String(index)), service: "Trakt", title: payload.title(store),
                               action: payload.action, state: state(conflict: other || write.uncertain == true, error: write.lastError),
-                              detail: reason, retry: ready ? .write(.trakt, payload, nil) : nil, review: other ? .trakt : nil))
+                              detail: reason, retry: ready ? .write(.trakt, payload, nil) : nil, review: other ? .trakt : nil,
+                              removal: .write(.trakt, payload, failure: nil)))
         }
         for tracker in MainTracker.allCases {
             let destination = DiaryStore.destination(store.providerSettings.config(for: tracker.provider))
@@ -108,7 +128,8 @@ struct SyncCentreItem: Identifiable {
                 items.append(Self(id: tracker.name + (write.id ?? String(index)), service: tracker.name, title: payload.title(store),
                                   action: payload.action, state: state(conflict: !connected, error: write.lastError),
                                   detail: write.destination == nil ? "Review older edits on the account page." : !connected ? "Reconnect the original account." : index > 0 ? "Waiting for earlier edits." : write.lastError,
-                                  retry: ready ? .write(tracker.provider, payload, nil) : nil, review: connected ? nil : tracker.provider))
+                                  retry: ready ? .write(tracker.provider, payload, nil) : nil, review: connected ? nil : tracker.provider,
+                                  removal: .write(tracker.provider, payload, failure: nil)))
             }
         }
         for edit in activity.failed {
@@ -125,7 +146,8 @@ struct SyncCentreItem: Identifiable {
             let hint = other ? " Reconnect the original account." : blocked ? " Check sending is on and wait for related edits." : ""
             items.append(Self(id: edit.id.uuidString, service: provider.displayName, title: edit.title, action: edit.payload.action,
                               state: other ? .conflict : .failed, detail: edit.reason + hint, at: edit.at,
-                              retry: other || blocked ? nil : .write(provider, edit.payload, edit.id), review: other || blocked ? provider : nil))
+                              retry: other || blocked ? nil : .write(provider, edit.payload, edit.id), review: other || blocked ? provider : nil,
+                              removal: .write(provider, edit.payload, failure: edit.id)))
         }
         items += simklItems()
         items += animeItems(store)
@@ -145,7 +167,7 @@ struct SyncCentreItem: Identifiable {
         let ready = connected && mine && marking
         return Self(id: entry.id, service: "JellySpace", title: entry.label ?? "JellySpace video", action: "Log watch", state: state, detail: detail,
                     at: entry.at, retry: ready ? .jelly(entry.id) : nil, settings: ready ? nil : .jellyspaceSettings,
-                    removable: state == .pending ? nil : entry)
+                    removable: state == .pending ? nil : entry, removal: .jelly(entry))
     }
 
     /// Read-only comparison snapshots are not queued writes. Sending them without
@@ -154,6 +176,9 @@ struct SyncCentreItem: Identifiable {
         let trakt = TraktDirectStore.shared
         let others = TrackerPreviewStore.shared
         var rows: [Self] = []
+        let dismissed = Set(SyncActivity.shared.dismissed)
+        // Known by what differs, so one you deleted stays away until that changes.
+        func key(_ service: String, _ action: String, _ title: String, _ detail: String?) -> String { [service, action, title, detail ?? ""].joined(separator: "|") }
         for tracker in MainTracker.allCases {
             guard store.providerSettings.config(for: tracker.provider).isAuthenticated,
                   let report = tracker == .trakt ? trakt.report : others.reports[tracker] else { continue }
@@ -167,9 +192,11 @@ struct SyncCentreItem: Identifiable {
             let date = DiaryDate.parse(snapshot)
             for (action, values) in changes {
                 for (index, value) in values.enumerated() {
+                    let difference = key(tracker.rawValue, action, value.title, value.detail)
+                    guard !dismissed.contains(difference) else { continue }
                     rows.append(Self(id: "compare-\(tracker.rawValue)-\(action)-\(index)", service: tracker.name,
                                      title: value.title, action: "Last comparison \u{00B7} " + action, state: .conflict,
-                                     detail: value.detail, at: date, comparison: .tracker(tracker)))
+                                     detail: value.detail, at: date, comparison: .tracker(tracker), removal: .difference(difference)))
                 }
             }
         }
@@ -179,9 +206,11 @@ struct SyncCentreItem: Identifiable {
                            ("Only on AniList", report.onlyOnAniList)]
             for (action, values) in changes {
                 for (index, value) in values.enumerated() {
+                    let difference = key("anilist", action, value.title, value.detail)
+                    guard !dismissed.contains(difference) else { continue }
                     rows.append(Self(id: "compare-anime-\(action)-\(index)", service: "AniList", title: value.title,
                                      action: "Last comparison \u{00B7} " + action, state: .conflict,
-                                     detail: value.detail, at: anime.checkedAt, comparison: .anime))
+                                     detail: value.detail, at: anime.checkedAt, comparison: .anime, removal: .difference(difference)))
                 }
             }
         }
@@ -204,16 +233,16 @@ struct SyncCentreItem: Identifiable {
             else if !SimklAccount.shared.canSend { detail = "Check your account and enable saving to Simkl." }
             items.append(Self(id: job.id, service: "Simkl", title: job.label, action: job.kind.rawValue.capitalized,
                               state: state(conflict: false, error: job.lastError), detail: detail,
-                              retry: ready && first && due ? .simkl(job.id) : nil))
+                              retry: ready && first && due ? .simkl(job.id) : nil, removal: .simkl(job.id)))
         }
         for item in mirror.notKept {
             let canRetry = ready && item.job.map { !seen.contains($0.titleKey) } == true
             items.append(Self(id: item.id, service: "Simkl", title: item.label, action: "Not kept", state: .failed,
                               detail: item.job == nil ? item.reason + " Only a summary was saved." : item.reason,
-                              at: item.at, retry: canRetry ? .simkl(item.id) : nil))
+                              at: item.at, retry: canRetry ? .simkl(item.id) : nil, removal: .simkl(item.id)))
         }
         items += mirror.filedDifferently.map {
-            Self(id: $0.id, service: "Simkl", title: $0.label, action: "Check match", state: .conflict, detail: $0.reason, at: $0.at, comparison: .tracker(.simkl))
+            Self(id: $0.id, service: "Simkl", title: $0.label, action: "Check match", state: .conflict, detail: $0.reason, at: $0.at, comparison: .tracker(.simkl), removal: .simkl($0.id))
         }
         return items
     }
@@ -234,14 +263,45 @@ struct SyncCentreItem: Identifiable {
             items.append(Self(id: "anime-" + key, service: "AniList", title: names[key] ?? key, action: "Update anime",
                               state: state(conflict: false, error: problem),
                               detail: AniListSyncAccount.shared.canSend ? problem : "Check your account and enable saving to AniList.",
-                              retry: ready ? .anime(key) : nil))
+                              retry: ready ? .anime(key) : nil, removal: .waitingAnime(key)))
         }
         for item in anime.notKept where !waiting.contains(item.key) {
             items.append(Self(id: item.id, service: "AniList", title: item.label, action: "Not kept",
                               state: item.reason.hasPrefix("AniList refused") ? .failed : .conflict,
-                              detail: item.reason, at: item.at, retry: ready ? .anime(item.key) : nil))
+                              detail: item.reason, at: item.at, retry: ready ? .anime(item.key) : nil, removal: .notKeptAnime(item.id)))
         }
         return items
+    }
+
+    // MARK: Deleting
+
+    /// What deleting it means, said before it's done.
+    @MainActor func consequence(_ store: DiaryStore) -> String {
+        switch removal {
+        case .jelly: return "\(title) won’t be added to your diary."
+        case .write(let provider, _, _):
+            // The service your diary is read from: an edit it never gets is gone at the next read.
+            let holds = provider == .trakt ? store.diaryFromTrakt : store.diaryFromTracker?.provider == provider
+            return "\(title): “\(action)” won’t be sent to \(service)." + (holds ? " \(service) holds your diary, so the change is undone at the next sync." : " Your diary keeps the change.")
+        default: return "\(title): “\(action)” won’t be sent to \(service). Your diary keeps the change."
+        }
+    }
+    /// Takes the entry away. False when it's on its way right now, or gone already.
+    @MainActor func delete(_ store: DiaryStore) -> Bool {
+        switch removal {
+        case .receipt(let id): SyncActivity.shared.removeReceipt(id)
+        case .summary(let provider, let line): DeadLetters.remove(provider, legacy: line)
+        case .difference(let key): SyncActivity.shared.dismiss(key)
+        case .jelly(let entry): JellyDiaryQueue.shared.remove(entry)
+        case .simkl(let id): SimklMirror.shared.drop(id)
+        case .waitingAnime(let key): AniListSync.shared.drop(waiting: key)
+        case .notKeptAnime(let id): AniListSync.shared.drop(notKept: id)
+        case .write(_, _, let failure?): SyncActivity.shared.remove(failure)
+        case .write(let provider, .mirror(let entry), nil): store.dropMirror(entry.id, provider: provider)
+        case .write(_, .trakt(let write), nil): TraktDirectStore.shared.drop(write)
+        case .write(_, .tracker(let tracker, let write), nil): TrackerPreviewStore.shared.drop(tracker, write)
+        case nil: false
+        }
     }
 }
 
@@ -257,6 +317,18 @@ extension DiaryStore {
         ].compactMap { $0 }
     }
 }
+
+#if DEBUG
+/// Cards for the screen tests (`--ui-sync-cards`): one of each kind, with nothing behind them.
+@MainActor enum SyncCentreSample {
+    static var items: [SyncCentreItem] = [
+        SyncCentreItem(id: "sample-done", service: "Trakt", title: "Severance", action: "Log watch", state: .successful, at: .now, removal: .receipt(UUID())),
+        SyncCentreItem(id: "sample-failed", service: "Simkl", title: "Takopi’s Original Sin", action: "Rate", state: .failed, detail: "Title not found.", at: .now, retry: .simkl("a"), removal: .simkl("a")),
+        SyncCentreItem(id: "sample-compare", service: "Simkl", title: "Call of the Night", action: "Last comparison \u{00B7} Rating", state: .conflict, detail: "Diary 10 · Simkl 9", at: .now, removal: .difference("b")),
+        SyncCentreItem(id: "sample-done-2", service: "AniList", title: "Frieren: Beyond Journey’s End", action: "Update anime", state: .successful, at: .now, removal: .receipt(UUID())),
+    ]
+}
+#endif
 
 /// How much of a long list is drawn: a page more each time its end comes into view.
 struct SyncCentrePages: Equatable {
@@ -275,6 +347,11 @@ struct SyncCentreView: View {
     @State private var confirmation: SyncCentreItem?
     @State private var notice: String?
     @State private var removing: JellyFinish?
+    /// The card swiped open, and the one whose deleting is asked about.
+    @State private var swiped: String?
+    @State private var deleting: SyncCentreItem?
+    /// Summaries kept in the settings aren't watched: their list is read again after one goes.
+    @State private var deleted = 0
     private var connectionSummary: String {
         let services = store.connectedTrackerNames
         return services.isEmpty
@@ -282,8 +359,15 @@ struct SyncCentreView: View {
             : "Signed in on this iPhone · " + services.joined(separator: ", ")
     }
 
+    private var items: [SyncCentreItem] {
+        _ = deleted
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--ui-sync-cards") { return SyncCentreSample.items }
+        #endif
+        return store.isPreview ? [] : SyncCentreItem.collect(store)
+    }
     var body: some View {
-        let all: [SyncCentreItem] = store.isPreview ? [] : SyncCentreItem.collect(store)
+        let all: [SyncCentreItem] = items
         let scoped = all.filter { service == nil || $0.service == service }
         let visible = scoped.filter { status == nil || $0.state == status }
         EdgeToEdgeScroll(opaqueHeader: true) {
@@ -328,7 +412,11 @@ struct SyncCentreView: View {
                         NavigationLink("Manage connections", value: AppDestination.connections).buttonStyle(.borderedProminent)
                     }
                 }
-                ForEach(visible.prefix(pages.shown)) { item in row(item) }
+                ForEach(visible.prefix(pages.shown)) { item in
+                    row(item).modifier(SwipeAway(id: item.id, enabled: item.removal != nil && retrying == nil, asks: item.unsent, open: $swiped) {
+                        if item.unsent { deleting = item } else { delete(item) }
+                    }).transition(.opacity)
+                }
                 if pages.hasMore(of: visible.count) {
                     Color.clear.frame(height: 1).accessibilityHidden(true)
                         .onScrollVisibilityChange(threshold: 0.01) { if $0 { pages.more(of: visible.count) } }
@@ -355,6 +443,20 @@ struct SyncCentreView: View {
             } message: { entry in
                 Text("\(entry.label ?? "This video") won’t be added to your diary.")
             }
+            .alert("Delete this edit?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil; swiped = nil } }), presenting: deleting) { item in
+                Button("Delete", role: .destructive) { delete(item) }
+                Button("Cancel", role: .cancel) {}
+            } message: { item in Text(item.consequence(store)) }
+    }
+    private func delete(_ item: SyncCentreItem) {
+        notice = nil
+        withAnimation(.smooth(duration: 0.32)) {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--ui-sync-cards") { SyncCentreSample.items.removeAll { $0.id == item.id }; deleted += 1; swiped = nil; return }
+            #endif
+            if !item.delete(store) { notice = "\(item.title) is being sent right now. Try again in a moment." }
+            deleted += 1; swiped = nil
+        }
     }
 
     private func row(_ item: SyncCentreItem) -> some View {

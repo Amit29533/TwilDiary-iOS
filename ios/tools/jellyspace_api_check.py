@@ -189,19 +189,19 @@ if series:
         check("Intro and credits markers (MediaSegments)", seg_ok, ", ".join(s.get("Type", "?") for s in segs.get("Items", [])) or "none for this episode")
         data = get(f"UserItems/{eid}/UserData", {"userId": user})
         check("Saved place (UserItems/{id}/UserData)", isinstance(data, dict), f"position {data.get('PlaybackPositionTicks')}")
-        fetch("Video stream (static, first KB)", f"Videos/{eid}/stream", {"static": "true", "api_key": KEY}, expect="any", ranged=True)
+        fetch("Video stream (static, first KB)", f"Videos/{eid}/stream", {"static": "true", "ApiKey": KEY}, expect="any", ranged=True)
         trick = info_.get("Trickplay") or {}
         if trick:
             source_id, sizes = next(iter(trick.items()))
             width, t = sorted(sizes.items(), key=lambda kv: int(kv[0]))[0]
             need_ok, why = need(t, {"Width": int, "Height": int, "TileWidth": int, "TileHeight": int, "ThumbnailCount": int, "Interval": int}, "trickplay")
             check("Trickplay info fields", need_ok, why)
-            fetch("Trickplay sheet", f"Videos/{eid}/Trickplay/{t['Width']}/0.jpg", {"mediaSourceId": source_id, "api_key": KEY})
+            fetch("Trickplay sheet", f"Videos/{eid}/Trickplay/{t['Width']}/0.jpg", {"mediaSourceId": source_id, "ApiKey": KEY})
         external = [s for s in streams if s.get("Type") == "Subtitle" and s.get("IsExternal")]
         if external and sources[0].get("Id"):
             s = external[0]
             fmt = "ass" if (s.get("Codec") or "").lower() in ("ass", "ssa") else "srt"
-            fetch("Separate subtitle file", f"Videos/{eid}/{sources[0]['Id']}/Subtitles/{s['Index']}/Stream.{fmt}", {"api_key": KEY}, expect="any")
+            fetch("Separate subtitle file", f"Videos/{eid}/{sources[0]['Id']}/Subtitles/{s['Index']}/Stream.{fmt}", {"ApiKey": KEY}, expect="any")
         else:
             notes.append("This episode has no separate subtitle files to test")
         if episode.get("ImageTags", {}).get("Primary"):

@@ -321,6 +321,20 @@ struct SimklPause: Codable, Equatable, Sendable {
         }
     }
 
+    /// Deleted in Sync Centre: a change still to send (not one on its way), or a line about one Simkl
+    /// didn't keep or filed as something else.
+    func drop(_ id: String) -> Bool {
+        if let index = queue.jobs.firstIndex(where: { $0.id == id }) {
+            guard !sending || queue.jobs[index].reserved != true else { return false }
+            queue.jobs.remove(at: index)
+            save()
+            return true
+        }
+        if notKept.contains(where: { $0.id == id }) { notKept.removeAll { $0.id == id }; SimklStorage.save(notKept, "not-kept.json"); return true }
+        if filedDifferently.contains(where: { $0.id == id }) { filedDifferently.removeAll { $0.id == id }; SimklStorage.save(filedDifferently, "filed.json"); return true }
+        return false
+    }
+
     /// `fresh`: the app was opened, the connection came back, or you asked, so a wait TwilDiary set
     /// itself is over.
     func resume(store: DiaryStore? = nil, only: String? = nil, fresh: Bool = false) async {

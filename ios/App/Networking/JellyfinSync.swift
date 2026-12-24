@@ -19,10 +19,18 @@ import TwilDiaryCore
         if JellyRoute.shared.away, let other = awayAddress { return other }
         return home
     }
-    /// "192.168.1.20:8096" → http://192.168.1.20:8096; a trailing slash or /web is dropped.
+    /// iOS opens a plain http address only for an IP address or a name on your own network: any other
+    /// is refused before it's asked, which read as "No Jellyfin server answered there".
+    nonisolated static func needsHTTPS(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http", let host = url.host()?.lowercased(), host.contains("."), !host.contains(":") else { return false }
+        return !host.hasSuffix(".local") && !host.allSatisfy { $0.isNumber || $0 == "." }
+    }
+    nonisolated static let httpsNote = "This address needs https. On your own network, the server’s IP address works too."
+    /// "192.168.1.20:8096" → http://192.168.1.20:8096, "jelly.example.com" → https://jelly.example.com;
+    /// a trailing slash or /web is dropped.
     static func normalized(_ text: String) -> URL? {
         var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !value.contains("://") { value = "http://" + value }
+        if !value.contains("://") { value = (URL(string: "http://" + value).map(needsHTTPS) == true ? "https://" : "http://") + value }
         while value.hasSuffix("/") { value.removeLast() }
         if value.hasSuffix("/web") { value.removeLast(4) }
         guard let url = URL(string: value), let scheme = url.scheme, ["http", "https"].contains(scheme), url.host != nil else { return nil }
@@ -35,6 +43,8 @@ import TwilDiaryCore
         return String(data: data, encoding: .utf8)
     }
     static func save(address: URL, apiKey: String?) throws {
+        // The key first: when it couldn't be saved, the new address was already in use with the old one's.
+        if let apiKey, !apiKey.isEmpty { try keep(apiKey) }
         JellySpace.resetKey()
         // Another server's address: the last one's id and away address aren't its.
         if UserDefaults.standard.string(forKey: addressKey) != address.absoluteString {
@@ -42,7 +52,11 @@ import TwilDiaryCore
             JellyRoute.shared.reset()
         }
         UserDefaults.standard.set(address.absoluteString, forKey: addressKey)
-        guard let apiKey, !apiKey.isEmpty else { return }
+        // Knows Wi-Fi from mobile data from now on (it was only told as the app opened, so the first
+        // server played at Wi-Fi quality on mobile data until then).
+        JellyRoute.shared.start()
+    }
+    private static func keep(_ apiKey: String) throws {
         let data = Data(apiKey.utf8)
         let updates: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         let status = SecItemUpdate(query as CFDictionary, updates as CFDictionary)
@@ -443,6 +457,7 @@ struct JellyfinClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let data: Data, response: URLResponse
         do { (data, response) = try await URLSession.shared.data(for: request) }
+        catch let error as URLError where error.code == .appTransportSecurityRequiresSecureConnection { throw APIError.message(JellyfinSettings.httpsNote) }
         catch { throw APIError.message("Couldn’t reach Jellyfin. Check the address and that you’re on your home network.") }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw APIError.message("Jellyfin rejected the API key.") }
@@ -488,10 +503,14 @@ struct JellyfinClient: Sendable {
         let page: Page = try await get("Items", query)
         return page.Items
     }
+    /// The key's name in an address. The old one, `api_key`, is off by default in new Jellyfins
+    /// (EnableLegacyAuthorization): the file itself, its subtitles and pictures need no key there, but the
+    /// smaller versions and the scrubbing thumbnails do, and were refused (-1013 at 480p).
+    static var keyName: String { "ApiKey" }
     /// The file as it is (Jellyfin's static stream): AetherEngine plays it with nothing converted on the server.
     func streamURL(_ id: String) -> URL? {
         var components = URLComponents(url: base.appending(path: "Videos/\(id)/stream"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "static", value: "true"), URLQueryItem(name: "api_key", value: key)]
+        components?.queryItems = [URLQueryItem(name: "static", value: "true"), URLQueryItem(name: JellyfinClient.keyName, value: key)]
         return components?.url
     }
     // MARK: Browsing (JellySpace)
@@ -688,13 +707,13 @@ struct JellyfinClient: Sendable {
     /// A separate subtitle file, served by Jellyfin in a format the player reads (srt, ass or vtt).
     func subtitleURL(_ id: String, source: String, index: Int, format: String) -> URL? {
         var components = URLComponents(url: base.appending(path: "Videos/\(id)/\(source)/Subtitles/\(index)/Stream.\(format)"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "api_key", value: key)]
+        components?.queryItems = [URLQueryItem(name: JellyfinClient.keyName, value: key)]
         return components?.url
     }
     /// A file inside the video (a font the subtitles use), as Jellyfin serves it.
     func attachmentURL(_ id: String, source: String, index: Int) -> URL? {
         var components = URLComponents(url: base.appending(path: "Videos/\(id)/\(source)/Attachments/\(index)"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "api_key", value: key)]
+        components?.queryItems = [URLQueryItem(name: JellyfinClient.keyName, value: key)]
         return components?.url
     }
     /// The episode after this one in the whole show (so the last of a season leads to the next season).
@@ -708,7 +727,7 @@ struct JellyfinClient: Sendable {
     /// One sheet of scrubbing thumbnails (a grid of TileWidth x TileHeight).
     func trickplayURL(_ id: String, width: Int, sheet: Int, source: String) -> URL? {
         var components = URLComponents(url: base.appending(path: "Videos/\(id)/Trickplay/\(width)/\(sheet).jpg"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "mediaSourceId", value: source), URLQueryItem(name: "api_key", value: key)]
+        components?.queryItems = [URLQueryItem(name: "mediaSourceId", value: source), URLQueryItem(name: JellyfinClient.keyName, value: key)]
         return components?.url
     }
 

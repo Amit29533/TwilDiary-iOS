@@ -299,10 +299,11 @@ enum JellySecrets {
     static var token: String? {
         guard let server = JellyfinSettings.home?.absoluteString, UserDefaults.standard.string(forKey: serverKey) == server else { return nil }
         // Read from the Keychain once (asked often: playback reports, the client).
-        if cachedToken == nil { cachedToken = .some(JellySecrets.read("user-token")) }
-        return cachedToken ?? nil
+        // (Not that it's missing: it can't be read while the iPhone is locked, when iOS may start the app.)
+        if cachedToken == nil { cachedToken = JellySecrets.read("user-token") }
+        return cachedToken
     }
-    private static var cachedToken: String??
+    private static var cachedToken: String?
     static var userID: String? { token == nil ? nil : UserDefaults.standard.string(forKey: userKey) }
     static var userName: String? { token == nil ? nil : UserDefaults.standard.string(forKey: nameKey) }
     static func save(_ session: JellyAuth.Session) {

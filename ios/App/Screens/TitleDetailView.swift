@@ -6,7 +6,6 @@ struct TitleDetailView: View {
     let id: String
     var linkedSeason: Int? = nil
     var focusEpisodes = false
-    var presentation: TitlePresentation? = nil
     @State private var pendingScrollTarget: String?
     /// The cover's trailer is showing (the cover under it is drawn blurred).
     @State private var trailerShowing = false
@@ -96,8 +95,6 @@ struct TitleDetailView: View {
                                 // On your Jellyfin: play it here (hidden otherwise).
                                 JellyPlayButton(title: title)
                                 progressPanel(title).padding(.top, -8)
-                                    .opacity(presentation?.returningToSearch == true ? 0 : 1)
-                                    .transaction { if presentation?.returningToSearch == true { $0.disablesAnimations = true } }
                                 // A film's tags are on the first screen; a show's come under its Up next card.
                                 if let extras, !title.isSeries || shows(.episodes) { TitleTagsSection(keywords: extras.keywords, kind: title.isSeries ? .tv : .movie) }
                                 if title.isSeries, shows(.episodes) { SeasonCardsSection(title: title) }
@@ -503,7 +500,9 @@ struct TitleDetailView: View {
                     }
                     if showRating { ratingPanel(title).padding(.top, 10).padding(.bottom, 8).id("rating-editor") }
                     if let next = card.next, let episode = episodes.first(where: { $0.id == next.id }) { nextPreview(title, episode: episode).padding(.top, 12) }
-                    else if title.isSeries { Text(seasonCanEdit(title) ? wait.line() : "Load the season to see what’s next.").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 12) }
+                    else if title.isSeries, let line = seasonCanEdit(title) ? wait.line() : "Load the season to see what’s next." {
+                        Text(line).font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 12).accessibilityIdentifier("season-wait")
+                    }
                 }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in if height > 0 { cardHeight = height } }
             } else if let cardError {
                 VStack(alignment: .leading, spacing: 12) {

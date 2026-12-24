@@ -56,7 +56,7 @@ import TwilDiaryCore
     }
 
     static func refresh(store: DiaryStore) async {
-        guard enabled, !store.isPreview, store.hasLoadedWorkspace, let token = TMDBDirect.token(store) else { return }
+        guard enabled, !store.isPreview, store.hasLoadedWorkspace, store.diaryIsHere, let token = TMDBDirect.token(store) else { return }
         let center = UNUserNotificationCenter.current()
         let ticket = UUID()
         generation = ticket
@@ -95,6 +95,13 @@ import TwilDiaryCore
     /// The releases to tell of ahead now: dates not told of before, five at a time (none in a quiet round).
     static func headsUps(_ releases: [Release], seen: Set<String>, quiet: Bool, today: String) -> [Release] {
         quiet ? [] : Array(releases.filter { !seen.contains($0.id) && $0.day > today }.prefix(5))
+    }
+
+    /// Those not to tell of again. The ones past the five wait for next time: all were noted as told, so
+    /// with six new dates at once you never heard of the sixth.
+    static func noted(_ releases: [Release], seen: Set<String>, told: [Release], quiet: Bool, today: String) -> [String] {
+        let told = Set(told.map(\.id))
+        return releases.filter { quiet || $0.day <= today || seen.contains($0.id) || told.contains($0.id) }.map(\.id)
     }
 
     /// Turns what TMDB said into a release to tell you about (nil: nothing ahead).
@@ -156,7 +163,8 @@ import TwilDiaryCore
     private static func schedule(_ releases: [Release], today: String, quiet: Bool, center: UNUserNotificationCenter, ticket: UUID, titles: [String: MediaTitle] = [:]) async {
         let first = UserDefaults.standard.object(forKey: seenKey) == nil
         let seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
-        for release in headsUps(releases, seen: seen, quiet: first || quiet, today: today) {
+        let telling = headsUps(releases, seen: seen, quiet: first || quiet, today: today)
+        for release in telling {
             let content = UNMutableNotificationContent()
             content.title = "Release date"; content.body = release.heads; content.threadIdentifier = release.titleId
             content.userInfo = [AlertOpening.key: release.titleId]
@@ -164,7 +172,7 @@ import TwilDiaryCore
             guard ticket == generation, enabled else { return }
             try? await center.add(UNNotificationRequest(identifier: release.id + "|heads", content: finished, trigger: nil))
         }
-        UserDefaults.standard.set(releases.map(\.id), forKey: seenKey)
+        UserDefaults.standard.set(noted(releases, seen: seen, told: telling, quiet: first || quiet, today: today), forKey: seenKey)
         let ids = await center.pendingNotificationRequests().map(\.identifier)
         // Set again first; those no longer wanted go after (see EpisodeNotifications.place).
         var kept = Set<String>()

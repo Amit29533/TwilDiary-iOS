@@ -25,8 +25,9 @@ struct SeasonWait: Equatable {
     }
     var button: String { notOut ? "Not out yet" : "Season caught up" }
     var symbol: String { notOut ? "calendar" : "checkmark" }
-    func line(calendar: Calendar = DiaryDate.calendar(), locale: Locale = .current) -> String {
-        guard notOut else { return "You’re caught up with available episodes." }
+    /// When it starts. Nothing once you're caught up: the button says that already (owner).
+    func line(calendar: Calendar = DiaryDate.calendar(), locale: Locale = .current) -> String? {
+        guard notOut else { return nil }
         let parts = (starts ?? "").split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12)) else { return "No air date yet." }
         var style = Date.FormatStyle.dateTime.day().month(.abbreviated).year().locale(locale)
