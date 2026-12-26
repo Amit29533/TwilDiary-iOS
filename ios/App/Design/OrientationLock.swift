@@ -39,7 +39,9 @@ import UIKit
                 controller = current.presentedViewController
             }
         }
-        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { _ in }
+        // `@Sendable`: iOS says that a turn didn't happen in time from a queue of its own, and a closure of the
+        // main actor called there ends the app (a busy phone, a trailer opened in full screen: found 26 Dec 2026).
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: orientation)) { @Sendable _ in }
     }
 }
 

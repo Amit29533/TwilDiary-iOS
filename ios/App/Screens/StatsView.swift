@@ -453,7 +453,7 @@ struct StatsView: View {
                 ForEach(statuses, id: \.self) { status in
                     Button { router.library(status) } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 7) {
-                            Circle().fill(statusColor(status)).frame(width: 9, height: 9).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+                            Circle().fill(statusColor(status)).frame(width: 9, height: 9).alignmentGuide(.firstTextBaseline) { @Sendable size in size[.bottom] - 1 }
                             Text("\(value.counts[status] ?? 0)").font(.app(size: 17, weight: .bold)).monospacedDigit()
                             Text(status.capitalized).font(.app(size: 14)).foregroundStyle(.secondary).lineLimit(1)
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

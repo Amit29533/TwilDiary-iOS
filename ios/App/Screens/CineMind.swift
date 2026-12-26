@@ -30,7 +30,7 @@ struct AnswerText: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Group {
                             if let marker { Text(marker).font(.app(size: 15, weight: .semibold)).foregroundStyle(accent).monospacedDigit().frame(minWidth: 14, alignment: .trailing) }
-                            else { Circle().fill(accent.opacity(0.9)).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }.frame(width: 14) }
+                            else { Circle().fill(accent.opacity(0.9)).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { @Sendable size in size[.bottom] + 4 }.frame(width: 14) }
                         }.cineReveal(after: starts[index].from)
                         words(line, starts[index])
                     }

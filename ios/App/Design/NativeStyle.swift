@@ -99,13 +99,16 @@ extension View {
     /// Native: an artwork header keeps its dark look (white text on the picture, in light mode too)
     /// and ends in rounded corners on the page, as a featured header in Apple's apps. Other themes
     /// are dark already, so nothing changes there.
-    func nativeHero(radius: CGFloat = 34) -> some View { modifier(NativeHero(radius: radius)) }
+    /// `melts`: its picture fades into the page itself (light mode), so there's no edge to round, and its
+    /// words are the page's.
+    func nativeHero(radius: CGFloat = 34, melts: Bool = false) -> some View { modifier(NativeHero(radius: radius, melts: melts)) }
 }
 
 private struct NativeHero: ViewModifier {
     let radius: CGFloat
+    let melts: Bool
     func body(content: Content) -> some View {
-        if ThemeStore.current.native {
+        if ThemeStore.current.native && !melts {
             content.environment(\.colorScheme, .dark).clipShape(HeroClip(radius: radius))
         } else {
             content

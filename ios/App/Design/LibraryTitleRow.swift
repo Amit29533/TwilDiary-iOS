@@ -86,7 +86,7 @@ private struct LibraryCoverArtwork: View {
     }
     private func crop(_ image: Image, size: CGSize) -> some View {
         image.resizable().scaledToFill()
-            .alignmentGuide(VerticalAlignment.center) { dimensions in dimensions.height * 0.4 }
+            .alignmentGuide(VerticalAlignment.center) { @Sendable dimensions in dimensions.height * 0.4 }
             .frame(width: size.width, height: size.height)
             .offset(y: -size.height * 0.1)
     }

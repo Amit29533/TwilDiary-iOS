@@ -10,6 +10,7 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var scheme
     @State private var clock = Date.now
     @State private var upcomingLimit = 3
     @State private var visibleArtwork = ""
@@ -243,12 +244,25 @@ struct HomeView: View {
     }
     /// True full screen: the whole header scrolls away with the artwork.
     private func header(overArtwork: Bool) -> some View { PageHeader(name: "TwilDiary", overArtwork: overArtwork) }
+    /// The shade over the backdrop: darker at the top (the title and status bar), then into the page from
+    /// the middle down. Into black it reads as the page in dark mode, and was a heavy black block on a
+    /// white one: in light mode it goes into white, and the words on it are dark (owner's pick A, 26 Dec 2026).
+    static func shade(light: Bool, page: Color) -> [Gradient.Stop] {
+        guard light else {
+            return [.init(color: .black.opacity(0.74), location: 0), .init(color: .black.opacity(0.48), location: 0.18), .init(color: .black.opacity(0.08), location: 0.38),
+                    .init(color: .black.opacity(0.72), location: 0.55), .init(color: .black.opacity(0.93), location: 0.78), .init(color: .black, location: 1)]
+        }
+        return [.init(color: .black.opacity(0.66), location: 0), .init(color: .black.opacity(0.44), location: 0.18), .init(color: .black.opacity(0), location: 0.4),
+                .init(color: page.opacity(0), location: 0.4), .init(color: page.opacity(0.6), location: 0.55), .init(color: page.opacity(0.92), location: 0.67), .init(color: page, location: 0.82)]
+    }
     /// The selected title's backdrop fills the top of the page, under the status bar and header,
     /// and fades into the page so the text below it stays readable.
     private func continueSection(_ titles: [MediaTitle]) -> some View {
         let current = titles.first { $0.id == visibleArtwork } ?? titles.first { $0.id == continueSelection } ?? titles[0]
+        let light = scheme == .light && ThemeStore.current.native
         return VStack(alignment: .leading, spacing: 0) {
-            header(overArtwork: true)
+            // White on the picture's dark top in both.
+            PageHeader(name: "TwilDiary", overArtwork: true, titleShadow: light).environment(\.colorScheme, light ? .dark : scheme)
             Spacer(minLength: 72)
             // "CONTINUE WATCHING" sits inside each page, right above its title.
             ContinueWatchingCarousel(titles: titles, selection: $continueSelection, visibleArtwork: $visibleArtwork, automaticAllowed: !scrolling).padding(.horizontal, 8)
@@ -261,10 +275,7 @@ struct HomeView: View {
                 Artwork(path: heroArtwork(current), title: current.name).id(current.id)
                     .transition(reduceMotion ? .identity : .opacity)
             }.animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: current.id).overlay {
-                    // Darker at the top (the title and status bar) and from the middle down (the label,
-                    // name and buttons), so white text reads on bright art.
-                    LinearGradient(stops: [.init(color: .black.opacity(0.74), location: 0), .init(color: .black.opacity(0.48), location: 0.18), .init(color: .black.opacity(0.08), location: 0.38),
-                                           .init(color: .black.opacity(0.72), location: 0.55), .init(color: .black.opacity(0.93), location: 0.78), .init(color: .black, location: 1)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(stops: Self.shade(light: light, page: ThemeStore.current.canvas), startPoint: .top, endPoint: .bottom)
                 })
                 // The backdrops either side of the one showing (a swipe either way), ready ahead; again as you
                 // swipe. Every watching title's was decoded at once: thirty full-width pictures, more than
@@ -286,7 +297,7 @@ struct HomeView: View {
             // instead of cutting from one picture to the next.
             .animation(reduceMotion ? nil : .smooth(duration: 0.45), value: current.id)
             .allowsHitTesting(false).accessibilityHidden(true)
-        }.nativeHero()
+        }.nativeHero(melts: light)
     }
     /// Recently watched titles that TMDB knows, newest first, each once.
     private static func recommendationSeeds(_ recent: [HistoryEntry]) -> [MediaTitle] {

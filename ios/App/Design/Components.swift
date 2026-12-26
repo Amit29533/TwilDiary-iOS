@@ -339,6 +339,8 @@ struct PageHeader: View {
     var count: String? = nil
     /// Home draws the header over the Continue watching backdrop.
     var overArtwork = false
+    /// A soft shadow under the name, where the shade over the picture is lighter (Home in light mode).
+    var titleShadow = false
     /// Library's Select button.
     var onSelect: (() -> Void)? = nil
     var height: CGFloat = 56
@@ -397,7 +399,7 @@ struct PageHeader: View {
         if ThemeStore.current.native {
             // Native: a large title, 34 pt bold in the label colour, as every Apple app's root page.
             Text(name).font(.app(size: name == "TwilDiary" ? 30 : 34, weight: .bold)).foregroundStyle(Color(uiColor: .label))
-                .lineLimit(1).minimumScaleFactor(0.7).accessibilityIdentifier(name == "TwilDiary" ? "" : "page-title")
+                .lineLimit(1).minimumScaleFactor(0.7).modifier(TextShadow(on: titleShadow)).accessibilityIdentifier(name == "TwilDiary" ? "" : "page-title")
         } else if name == "TwilDiary" {
             // Design: one 24 pt bold word with a left-to-right #f5f0ff → #b79cff gradient.
             Text("TwilDiary").font(.app(size: 24, weight: .bold)).tracking(-0.48)
@@ -723,8 +725,11 @@ struct CategoryPicker: View {
 /// A legibility shadow only where text sits on artwork; an invisible one still renders offscreen.
 struct TextShadow: ViewModifier {
     let on: Bool
+    var opacity = 0.6
+    var radius: CGFloat = 4
+    var y: CGFloat = 1
     func body(content: Content) -> some View {
-        if on { content.shadow(color: .black.opacity(0.6), radius: 4, y: 1) } else { content }
+        if on { content.shadow(color: .black.opacity(opacity), radius: radius, y: y) } else { content }
     }
 }
 
@@ -791,6 +796,11 @@ struct ProgressCard: View {
     /// Notes open as their own sheet over the card, not the whole title page.
     @State private var showNotes = false
     @State private var waitedForProgress = false
+    @Environment(\.colorScheme) private var scheme
+    /// Home's banner in light mode: its picture has melted into the white page here, so the words are dark
+    /// and need no shadow. Everywhere else they're white on the picture.
+    private var onPage: Bool { compact && scheme == .light }
+    private func ink(_ onArt: Double, page: Double) -> Color { onPage ? Color(uiColor: .label).opacity(page) : .white.opacity(onArt) }
     /// Progress worth showing: a card, and for a show its episode count.
     @Namespace private var progressSource
     private var progressKnown: Bool { card.map { !title.isSeries || $0.progress.total > 0 } ?? false }
@@ -841,12 +851,12 @@ struct ProgressCard: View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer(minLength: 0)
             // A plain white label (the spaced lilac capitals were lost on bright art).
-            Text(watchHeading).font(.app(size: 13, weight: .semibold)).tracking(0.4).foregroundStyle(.white.opacity(0.9))
+            Text(watchHeading).font(.app(size: 13, weight: .semibold)).tracking(0.4).foregroundStyle(ink(0.9, page: 0.8))
                 .frame(height: 16).padding(.bottom, 7)
-                .shadow(color: .black.opacity(0.5), radius: 6, y: 1).accessibilityAddTraits(.isHeader)
+                .modifier(TextShadow(on: !onPage, opacity: 0.5, radius: 6)).accessibilityAddTraits(.isHeader)
             Button { openTitle() } label: {
                 Text(title.name).font(.app(size: 26, weight: .bold)).tracking(-0.52).foregroundStyle(Color(themed: "#f5f5f7"))
-                    .lineLimit(1).multilineTextAlignment(.leading).shadow(color: .black.opacity(0.55), radius: 8, y: 2)
+                    .lineLimit(1).multilineTextAlignment(.leading).modifier(TextShadow(on: !onPage, opacity: 0.55, radius: 8, y: 2))
             }.buttonStyle(.plain).accessibilityIdentifier("progress-title-" + title.id)
             // Its row fades in once progress is known, instead of one row flashing into the other:
             // an empty card ("E0 of 0", episodes not read yet) counts as not known (at most 2 s).
@@ -864,9 +874,9 @@ struct ProgressCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if let card, title.isSeries, Studio.on(.heroTrack), StudioEpisodeTrack.fits(card.progress.total) {
                         // Studio: a capsule per episode; the next one outlined.
-                        StudioEpisodeTrack(watched: card.progress.watched, total: card.progress.total, showsNext: card.next != nil).frame(width: 186)
+                        StudioEpisodeTrack(watched: card.progress.watched, total: card.progress.total, showsNext: card.next != nil, track: ink(0.22, page: 0.14)).frame(width: 186)
                     } else {
-                        GeometryReader { proxy in RoundedRectangle(cornerRadius: 3).fill(.white.opacity(0.28)).overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 3).fill(.tint).frame(width: proxy.size.width * fraction) } }.frame(width: 186, height: 5)
+                        GeometryReader { proxy in RoundedRectangle(cornerRadius: 3).fill(ink(0.28, page: 0.14)).overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 3).fill(.tint).frame(width: proxy.size.width * fraction) } }.frame(width: 186, height: 5)
                     }
                     // Preserve the stepper and give long durations their own compact variant.
                     let action = card == nil ? "Checking progress…" : title.isSeries && card?.next != nil
@@ -902,8 +912,8 @@ struct ProgressCard: View {
                     HStack {
                         Text("Not started"); Spacer(minLength: 8)
                         Text("\(card.progress.watched) of \(card.progress.total)").monospacedDigit().contentTransition(.numericText())
-                    }.font(.app(size: 13)).foregroundStyle(.white.opacity(0.62))
-                    StudioEpisodeTrack(watched: card.progress.watched, total: card.progress.total, showsNext: card.next != nil)
+                    }.font(.app(size: 13)).foregroundStyle(ink(0.62, page: 0.7))
+                    StudioEpisodeTrack(watched: card.progress.watched, total: card.progress.total, showsNext: card.next != nil, track: ink(0.22, page: 0.14))
                 }.padding(.top, 12)
             }
             HStack(spacing: 10) {

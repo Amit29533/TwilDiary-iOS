@@ -232,7 +232,7 @@ private struct ProfileValue: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle().fill(HomeStyle.chipText).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
+                        Circle().fill(HomeStyle.chipText).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { @Sendable size in size[.bottom] + 4 }
                         ProfileRichText(markdown: item)
                     }
                 }
@@ -319,7 +319,7 @@ struct ProfileSectionCard: View {
         VStack(alignment: .leading, spacing: 9) {
             ForEach(Array(list.enumerated()), id: \.offset) { _, item in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
-                    Circle().fill(HomeStyle.chipText).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { $0[.bottom] + 4 }
+                    Circle().fill(HomeStyle.chipText).frame(width: 5, height: 5).alignmentGuide(.firstTextBaseline) { @Sendable size in size[.bottom] + 4 }
                     ProfileRichText(markdown: item)
                 }
             }
