@@ -126,8 +126,9 @@ enum TraktDelivery: Equatable, Sendable {
     }
     /// A failure that says nothing about the edit itself: never sent (offline), a pause the service
     /// asked for, or a sign-in to renew. The edit waits; it isn't used up and set aside.
-    static func keepsWaiting(_ error: Error) -> Bool {
-        if paused(error) { return true }
+    static func keepsWaiting(_ error: Error) -> Bool { paused(error) || needsSignIn(error) || of(error) == .notSent }
+    static func needsSignIn(_ error: Error) -> Bool {
+        if paused(error) { return false }
         if let error = error as? APIError {
             switch error {
             case .rejected(let status, _): return status == 401 || status == 403
@@ -136,8 +137,7 @@ enum TraktDelivery: Equatable, Sendable {
             default: return false
             }
         }
-        if let error = error as? TraktWriteError { return error.status == 401 || error.status == 403 }
-        return of(error) == .notSent
+        return (error as? TraktWriteError).map { $0.status == 401 || $0.status == 403 } ?? false
     }
     static func of(_ error: Error) -> TraktDelivery {
         // Our own cool-down after the service asked us to slow down: nothing was sent.
@@ -145,6 +145,7 @@ enum TraktDelivery: Equatable, Sendable {
         if let error = error as? TraktWriteError {
             switch error.status {
             case 401, 403: return .authBlocked
+            case 408: return .uncertain
             case 429, 500...: return .retryLater
             default: return .rejected
             }
@@ -395,13 +396,15 @@ enum PendingMerge {
     }
 
     /// A paged list, up to 1,000 items a page (Trakt reports the page count), at most 100 pages.
-    private func pages<Item>(_ client: TraktDirectClient, _ path: String, query: [String: String] = [:],
-                             decode: (Data) throws -> (items: [Item], skipped: Int)) async throws -> ([Item], Int, Int) {
+    /// Each page is read away from the main thread: the whole history is read again after every watch,
+    /// and a thousand plays a page held up scrolling each time.
+    private func pages<Item: Sendable>(_ client: TraktDirectClient, _ path: String, query: [String: String] = [:],
+                                       decode: @escaping @Sendable (Data) throws -> (items: [Item], skipped: Int)) async throws -> ([Item], Int, Int) {
         var items: [Item] = [], skipped = 0, page = 1, count = 1, calls = 0
         repeat {
             var paged = query; paged["page"] = String(page); paged["limit"] = "1000"
             let reply = try await client.get(path, query: paged)
-            let decoded = try decode(reply.data)
+            let decoded = try await Task.detached(priority: .userInitiated) { try decode(reply.data) }.value
             items += decoded.items; skipped += decoded.skipped; calls += 1
             count = min(reply.pageCount, 100); page += 1
         } while page <= count
@@ -410,8 +413,8 @@ enum PendingMerge {
     /// A list Trakt splits into movies and shows (`…/movies`, `…/shows`), every page of each
     /// (Trakt pages watchlists, ratings and favourites for larger accounts). A page that fails
     /// fails the whole read, so a partial list never replaces the saved one.
-    private func both<Item>(_ client: TraktDirectClient, _ path: String,
-                            decode: (Data) throws -> (items: [Item], skipped: Int)) async throws -> ([Item], Int, Int) {
+    private func both<Item: Sendable>(_ client: TraktDirectClient, _ path: String,
+                                      decode: @escaping @Sendable (Data) throws -> (items: [Item], skipped: Int)) async throws -> ([Item], Int, Int) {
         let movies = try await pages(client, path + "/movies", decode: decode)
         let shows = try await pages(client, path + "/shows", decode: decode)
         return (movies.0 + shows.0, movies.1 + shows.1, movies.2 + shows.2)
@@ -819,6 +822,16 @@ enum PendingMerge {
                 if uncertain { saved.uncertain = true }
                 return SyncActivity.shared.refused(.trakt, .trakt(saved), reason: reason, store: store, destination: destination)
             }
+            /// One more try used up. True once Trakt has kept failing on it: it's set aside, so the rest go on.
+            @MainActor func gaveUp(_ error: Error, uncertain: Bool) -> Bool {
+                guard let index = pending.firstIndex(where: { $0.id == next.id }) else { return false }
+                let tries = (pending[index].attempts ?? 0) + 1
+                pending[index].attempts = tries; pending[index].lastError = FriendlyError.message(error)
+                guard tries >= TrackerPreviewStore.retryBudget, failed(FriendlyError.message(error), uncertain: uncertain) else { return false }
+                pending.removeAll { $0.id == next.id }
+                refused("Trakt kept failing on a change, so it was set aside: " + FriendlyError.message(error), store: store)
+                return true
+            }
             guard session == generation, !Task.isCancelled else { return false }
             if let other = next.owner, !other.isEmpty, other.caseInsensitiveCompare(owner) != .orderedSame {
                 self.error = "Pending edits belong to another Trakt account. Reconnect that account to sync them."
@@ -850,7 +863,17 @@ enum PendingMerge {
                     method = resolved.method
                     body = resolved.body
                 }
-            } catch { return false }
+            } catch {
+                // Nothing was sent, so the edit waits. But its tries count, as when sending: one Trakt never
+                // answered about held up every edit behind it for good, and said nothing.
+                guard session == generation, !Task.isCancelled else { return false }
+                if TraktDelivery.keepsWaiting(error) {
+                    if TraktDelivery.needsSignIn(error) { askToReconnect(store) }
+                    return false
+                }
+                if gaveUp(error, uncertain: next.uncertain == true) { continue }
+                return false
+            }
             do {
                 guard session == generation else { return false }
                 var missing = false
@@ -881,17 +904,8 @@ enum PendingMerge {
             } catch {
                 guard session == generation, !Task.isCancelled else { return false }
                 let kind = TraktDelivery.of(error)
-                if kind == .retryLater || kind == .uncertain, !TraktDelivery.paused(error), let index = pending.firstIndex(where: { $0.id == next.id }) {
-                    // A finite budget: one Trakt keeps failing on is set aside so the rest go on.
-                    let tries = (pending[index].attempts ?? 0) + 1
-                    pending[index].attempts = tries; pending[index].lastError = FriendlyError.message(error)
-                    if tries >= TrackerPreviewStore.retryBudget {
-                        guard failed(FriendlyError.message(error), uncertain: kind == .uncertain) else { return false }
-                        pending.removeAll { $0.id == next.id }
-                        refused("Trakt kept failing on a change, so it was set aside: " + FriendlyError.message(error), store: store)
-                        continue
-                    }
-                }
+                // A finite budget: one Trakt keeps failing on is set aside so the rest go on.
+                if kind == .retryLater || kind == .uncertain, !TraktDelivery.paused(error), gaveUp(error, uncertain: kind == .uncertain) { continue }
                 switch kind {
                 case .notSent, .retryLater:
                     return false
@@ -899,8 +913,7 @@ enum PendingMerge {
                     if let index = pending.firstIndex(where: { $0.id == next.id }) { pending[index].uncertain = true }
                     return false
                 case .authBlocked:
-                    self.error = "Trakt needs you to reconnect. Your changes are kept and sent once it’s reconnected."
-                    store?.error = self.error
+                    askToReconnect(store)
                     return false
                 case .rejected:
                     guard failed(FriendlyError.message(error), uncertain: kind == .uncertain) else { return false }
@@ -933,6 +946,10 @@ enum PendingMerge {
         return (path, "PUT", try JSONSerialization.data(withJSONObject: ["notes": text]))
     }
 
+    private func askToReconnect(_ store: DiaryStore?) {
+        error = "Trakt needs you to reconnect. Your changes are kept and sent once it’s reconnected."
+        store?.error = error
+    }
     /// A change Trakt refused or couldn't place: you're told, and the screen goes back to what
     /// Trakt has (each list an edit touched is read again).
     private func refused(_ message: String, store: DiaryStore?) {

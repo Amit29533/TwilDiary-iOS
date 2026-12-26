@@ -79,10 +79,18 @@ struct AniListSyncAPI: Sendable {
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let message = ((root["errors"] as? [[String: Any]])?.first?["message"] as? String) ?? ""
         if status == 401 || message.localizedCaseInsensitiveContains("invalid token") || message.localizedCaseInsensitiveContains("unauthorized") { throw Failure.signIn }
-        if !(200..<300).contains(status) || root["data"] == nil || root["data"] is NSNull {
-            throw Failure.refused(message.isEmpty ? "AniList refused it (HTTP \(status))." : message)
-        }
+        if let failure = Self.failure(status: status, message: message) { throw failure }
+        if root["data"] == nil || root["data"] is NSNull { throw Failure.refused(message.isEmpty ? "AniList refused it (HTTP \(status))." : message) }
         return data
+    }
+    /// What a refused answer means. AniList answers 403 to everyone while it has its API turned off for
+    /// maintenance: that says nothing about the change, which was listed as Not kept, title after title.
+    static func failure(status: Int, message: String) -> Failure? {
+        switch status {
+        case 200..<300: nil
+        case 403: .unavailable(message.isEmpty ? "AniList isn’t taking requests right now." : message)
+        default: .refused(message.isEmpty ? "AniList refused it (HTTP \(status))." : message)
+        }
     }
     /// A null for AniList (a date it should clear: left out, it keeps the old one; checked 2026-11-15).
     struct Null: Sendable {}
@@ -311,6 +319,10 @@ struct AniListSyncAPI: Sendable {
     @ObservationIgnored private var listIds: [Int: Int] = [:]
     @ObservationIgnored private var chains: [String: Chain] = AniListSyncStorage.load([String: Chain].self, AniListSync.chainsFile) ?? [:]
     @ObservationIgnored private var sent: [Int: Sent] = AniListSyncStorage.load([Int: Sent].self, "sent.json") ?? [:]
+    /// What TwilDiary itself put on an entry beyond its state: the note it wrote, and that it made it private.
+    /// Taken back when you do (the note deleted, the setting turned off). Yours on AniList is left alone.
+    struct Own: Codable, Equatable, Sendable { var note: String?; var hidden = false }
+    @ObservationIgnored private var own: [Int: Own] = AniListSyncStorage.load([Int: Own].self, "own.json") ?? [:]
     @ObservationIgnored private var days: [String: [Int: String]] = AniListSyncStorage.load([String: [Int: String]].self, "days.json") ?? [:]
     @ObservationIgnored private weak var store: DiaryStore?
     @ObservationIgnored private var lastCall = Date.distantPast
@@ -335,7 +347,9 @@ struct AniListSyncAPI: Sendable {
 
     /// A diary edit (from `DiaryStore.mirror`): its title waits to be sent.
     func capture(_ mutations: [OptimisticMutation], store: DiaryStore) {
-        guard !store.isPreview, !store.needsSignIn, AniListSyncAccount.shared.canSend else { return }
+        // Also while AniList has signed TwilDiary out (its sign-in lasts a year): the title waits with the rest.
+        // Edits made meanwhile never reached AniList. Signing out yourself turns sending off.
+        guard !store.isPreview, !store.needsSignIn, AniListSyncAccount.shared.saving else { return }
         self.store = store
         let keys = Set(mutations.map(\.titleId)).compactMap { id -> String? in
             guard let title = store.title(id) ?? PhoneCatalog.shared.title(forKey: id), Self.counts(title) else { return nil }
@@ -389,13 +403,14 @@ struct AniListSyncAPI: Sendable {
     /// saved to the last one counts here (its entries passed for this account's, so they never went).
     func accountChanged() {
         sent = [:]; AniListSyncStorage.save(sent, "sent.json")
+        own = [:]; AniListSyncStorage.save(own, "own.json")
         listIds = [:]; comparison = nil; checkedAt = nil; readStats = nil; adoptions = [:]; lastResult = nil
         retry = RetryStop(); AniListSyncStorage.save(retry, "retry.json")
         guard let diary = store?.workspace else { return }
         mark(diary.activeTitles.filter(Self.counts).compactMap(Self.key))
     }
     func forget() {
-        waiting = []; notKept = []; dropped = []; chains = [:]; sent = [:]; days = [:]; lastProblem = nil; progress = nil; comparison = nil; checkedAt = nil
+        waiting = []; notKept = []; dropped = []; chains = [:]; sent = [:]; own = [:]; days = [:]; lastProblem = nil; progress = nil; comparison = nil; checkedAt = nil
         readStats = nil; adoptions = [:]; lastResult = nil
     }
 
@@ -540,12 +555,15 @@ struct AniListSyncAPI: Sendable {
     }
 
     /// The title's entries as the diary has them (its watches, each episode's air day).
-    private func plan(for title: MediaTitle, chain: [AniListPlan.Media]) async -> (entries: [AniListPlan.Entry], unplaced: Int) {
+    /// `events`: its watches, when the caller has them (a check goes through every title, and went through
+    /// the whole diary for each, twice, on the main thread).
+    private func plan(for title: MediaTitle, chain: [AniListPlan.Media], events: [WatchEvent]? = nil) async -> (entries: [AniListPlan.Entry], unplaced: Int) {
         guard let store else { return ([], 0) }
         let film = !title.isSeries
-        let episodes = Dictionary(store.workspace.episodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let events = events ?? store.workspace.activeEvents.filter { $0.titleId == title.id }
+        let episodes = episodes(of: title, in: store)
         var watches: [AniListPlan.Watch] = []
-        for event in store.workspace.activeEvents where event.titleId == title.id {
+        for event in events {
             let episode = event.episodeId.flatMap { episodes[$0] }
             if !film, episode == nil { continue }
             var aired = episode?.airedOn
@@ -554,6 +572,9 @@ struct AniListSyncAPI: Sendable {
         }
         return AniListPlan.entries(status: title.status, score: title.score, film: film, watches: watches, chain: chain,
                                    notes: AniListSyncAccount.shared.sendNotes ? title.notes : nil, placed: placed(title, watches, chain))
+    }
+    private func episodes(of title: MediaTitle, in store: DiaryStore) -> [String: Episode] {
+        Dictionary(store.titleEpisodes(title.id).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
     /// The anime map's entry for each watched episode, where it's one of the title's entries and
     /// the episode aired within 30 days of that entry's run ("1x26" → AniList id).
@@ -616,18 +637,19 @@ struct AniListSyncAPI: Sendable {
                                                               repeatCount: row["repeat"] as? Int ?? 0, notes: notes))
                 listIds[mediaId] = listId
             }
+            let watched = Dictionary(grouping: store.workspace.activeEvents, by: \.titleId)
             var expected: [AniListPlan.Expected] = [], notLookedUp = 0, keyOf: [Int: String] = [:], found: [String: (name: String, adoption: AniListPlan.Adoption)] = [:]
             for title in titles {
                 guard let key = Self.key(title) else { continue }
                 guard let chain = chains[key]?.media else { notLookedUp += 1; continue }
                 for media in chain { keyOf[media.id] = key }
                 guard !chain.isEmpty else { continue }
-                for entry in await plan(for: title, chain: chain).entries {
+                for entry in await plan(for: title, chain: chain, events: watched[title.id] ?? []).entries {
                     let part = chain.count > 1 ? ((chain.first { $0.id == entry.mediaId }?.title).map { " · " + $0 } ?? "") : ""
                     expected.append(AniListPlan.Expected(key: key, label: title.name + part, entry: entry))
                 }
                 // What AniList would bring into the diary (Source of truth: AniList).
-                if let adoption = await adoption(for: title, chain: chain, details: details), !adoption.isEmpty { found[key] = (title.name, adoption) }
+                if let adoption = await adoption(for: title, chain: chain, details: details, events: watched[title.id] ?? []), !adoption.isEmpty { found[key] = (title.name, adoption) }
             }
             for (mediaId, key) in keyOf {
                 if let there = actual[mediaId] { sent[mediaId] = Sent(listId: there.listId, entry: there.entry, key: key) }
@@ -662,13 +684,13 @@ struct AniListSyncAPI: Sendable {
 
     /// What one title would take from AniList, with TMDB's air days fetched for its seasons when
     /// AniList has episodes the diary hasn't.
-    private func adoption(for title: MediaTitle, chain: [AniListPlan.Media], details: [AniListPlan.ListedDetail]) async -> AniListPlan.Adoption? {
+    private func adoption(for title: MediaTitle, chain: [AniListPlan.Media], details: [AniListPlan.ListedDetail], events: [WatchEvent]) async -> AniListPlan.Adoption? {
         guard let store else { return nil }
         let ids = Set(chain.map(\.id))
         guard details.contains(where: { ids.contains($0.mediaId) }) else { return nil }
         let film = !title.isSeries
-        let episodes = Dictionary(store.workspace.episodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let watches: [AniListPlan.Watch] = store.workspace.activeEvents.filter { $0.titleId == title.id }.map { event in
+        let episodes = episodes(of: title, in: store)
+        let watches: [AniListPlan.Watch] = events.map { event in
             let episode = event.episodeId.flatMap { episodes[$0] }
             return AniListPlan.Watch(season: episode?.season, number: episode?.number, aired: episode?.airedOn, watchedAt: event.watchedAt)
         }
@@ -766,7 +788,9 @@ struct AniListSyncAPI: Sendable {
     /// The notes or private setting changed: every entry sent so far goes again.
     func resendAll() {
         let keys = Array(Set(sent.values.map(\.key))).sorted()
-        sent = [:]; AniListSyncStorage.save(sent, "sent.json")
+        // Kept, but as nothing the diary would send, so each one goes (its list id and note are still known).
+        sent = sent.mapValues { Sent(listId: $0.listId, entry: AniListPlan.Entry(mediaId: $0.entry.mediaId, status: "", progress: -1, notes: $0.entry.notes), key: $0.key) }
+        AniListSyncStorage.save(sent, "sent.json")
         mark(keys)
         Task { await resume() }
     }
@@ -784,13 +808,15 @@ struct AniListSyncAPI: Sendable {
         // Omission leaves an existing remote field alone. Empty strings and false would overwrite it.
         var fields = ""
         var arguments = ""
-        if AniListSyncAccount.shared.sendNotes, let notes = entry.notes, !notes.isEmpty {
+        let extras = Self.extras(entry.notes, was: sent[entry.mediaId]?.entry.notes, own: own[entry.mediaId],
+                                 sendNotes: AniListSyncAccount.shared.sendNotes, keepPrivate: AniListSyncAccount.shared.keepPrivate)
+        if let notes = extras.notes {
             variables["notes"] = notes
             fields += ", $notes: String"
             arguments += ", notes: $notes"
         }
-        if AniListSyncAccount.shared.keepPrivate {
-            variables["private"] = true
+        if let hidden = extras.hidden {
+            variables["private"] = hidden
             fields += ", $private: Boolean"
             arguments += ", private: $private"
         }
@@ -802,7 +828,20 @@ struct AniListSyncAPI: Sendable {
         try requireSession(api)
         let listId = (AniListSyncAPI.data(reply)["SaveMediaListEntry"] as? [String: Any])?["id"] as? Int
         sent[entry.mediaId] = Sent(listId: listId, entry: entry, key: key)
+        if own[entry.mediaId] != extras.own { own[entry.mediaId] = extras.own; AniListSyncStorage.save(own, "own.json") }
         lastSentAt = .now; UserDefaults.standard.set(lastSentAt, forKey: AniListSyncStorage.prefix + "lastSent")
+    }
+    /// The note and the private flag to send with an entry (nil: left as AniList has it), and what TwilDiary
+    /// has put there after. `was`: the entry's note as last known. A note deleted from the diary, and
+    /// "Keep entries private" turned off, changed nothing on AniList: both were only ever set.
+    nonisolated static func extras(_ note: String?, was: String?, own: Own?, sendNotes: Bool, keepPrivate: Bool) -> (notes: String?, hidden: Bool?, own: Own?) {
+        var mine = own ?? Own(), notes: String?, hidden: Bool?
+        if sendNotes {
+            if let note, !note.isEmpty { notes = note; mine.note = note }
+            else if let wrote = mine.note { if wrote == was { notes = "" }; mine.note = nil }
+        }
+        if keepPrivate { hidden = true; mine.hidden = true } else if mine.hidden { hidden = false; mine.hidden = false }
+        return (notes, hidden, mine == Own() ? nil : mine)
     }
     private func delete(_ mediaId: Int, _ record: Sent, api: AniListSyncAPI) async throws {
         if let listId = record.listId {
@@ -816,6 +855,7 @@ struct AniListSyncAPI: Sendable {
         }
         try requireSession(api)
         sent[mediaId] = nil
+        if own[mediaId] != nil { own[mediaId] = nil; AniListSyncStorage.save(own, "own.json") }
     }
 
     /// AniList's burst limit: a request every two seconds at most (30 a minute).

@@ -30,6 +30,19 @@ import TwilDiaryCore
     }
     func forget(_ tracker: MainTracker) { accounts[tracker.rawValue] = nil }
 
+    func keep(_ account: Account, for tracker: MainTracker) { accounts[tracker.rawValue] = account }
+    /// Whose these MDBList or WeTrakr credentials are, asked before they're saved (twice at most); nil when
+    /// the service didn't say.
+    func ask(_ tracker: MainTracker, config: ExternalProviderConfig, client: DirectProviderClient) async -> Account? {
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+            guard let data = try? await client.read(config, path: Self.path(tracker)) else { continue }
+            let account = Self.account(from: data, tracker: tracker)
+            return account.name == nil ? nil : account
+        }
+        return nil
+    }
+    private nonisolated static func path(_ tracker: MainTracker) -> String { tracker == .mdblist ? "/user" : "/account/settings" }
     /// Reads the account again when it's older than six hours (or `force`).
     func refresh(_ tracker: MainTracker, store: DiaryStore, force: Bool = false) async {
         guard !store.isPreview, !reading.contains(tracker) else { return }
@@ -37,22 +50,25 @@ import TwilDiaryCore
         if !force, let saved = accounts[tracker.rawValue], Date.now.timeIntervalSince(saved.readAt) < (saved.avatar == nil ? 600 : 6 * 3600) { return }
         reading.insert(tracker)
         defer { reading.remove(tracker) }
-        do {
-            let data: Data
-            switch tracker {
-            case .trakt:
-                data = try await TraktDirectStore.shared.client(store: store).get("/users/settings", query: ["extended": "full"]).data
-            case .mdblist:
-                data = try await store.directClient.read(await store.freshProviderConfig(.mdblist), path: "/user")
-            case .wetrakr:
-                data = try await store.directClient.read(await store.freshProviderConfig(.wetrakr), path: "/account/settings")
-            case .simkl:
-                // Simkl: user.name, user.avatar and account.type (free, pro, vip).
-                guard let token = await SimklAccount.shared.token() else { return }
-                data = try await SimklAPI(token: token).get("/users/settings")
-            }
-            accounts[tracker.rawValue] = Self.account(from: data, tracker: tracker)
-        } catch { }
+        let asked = DiaryStore.destination(store.providerSettings.config(for: tracker.provider))
+        guard let account = try? await read(tracker, store: store) else { return }
+        // Another account signed in while it was asked.
+        guard asked == DiaryStore.destination(store.providerSettings.config(for: tracker.provider)) else { return }
+        accounts[tracker.rawValue] = account
+    }
+    private func read(_ tracker: MainTracker, store: DiaryStore) async throws -> Account {
+        let data: Data
+        switch tracker {
+        case .trakt:
+            data = try await TraktDirectStore.shared.client(store: store).get("/users/settings", query: ["extended": "full"]).data
+        case .mdblist, .wetrakr:
+            data = try await store.directClient.read(await store.freshProviderConfig(tracker.provider), path: Self.path(tracker))
+        case .simkl:
+            // Simkl: user.name, user.avatar and account.type (free, pro, vip).
+            guard let token = await SimklAccount.shared.token() else { throw APIError.signIn }
+            data = try await SimklAPI(token: token).get("/users/settings")
+        }
+        return Self.account(from: data, tracker: tracker)
     }
 
     /// The name, picture and plan in a service's account reply. The services name these

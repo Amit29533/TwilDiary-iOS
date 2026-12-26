@@ -187,9 +187,21 @@ public enum ProviderDeliveryPlanner {
                     add("rating", "/sync/ratings", rated)
                 } else { blocked.append("Ratings must be between 1 and 10.") }
             }
+            // Off the service's Dropped list, for any other status: a show dropped and taken up again
+            // stayed dropped there for good (a match only ever adds). Asked whatever it was before, as
+            // the watchlist is below; Trakt and MDBList drop only shows.
+            func undrop() {
+                switch provider {
+                case .trakt: if title.isSeries { add("dropped-remove", "/users/hidden/dropped/remove") }
+                case .mdblist: if title.isSeries { add("dropped-remove", "/sync/dropped/remove") }
+                case .wetrakr: var value = item; value["status"] = "dropped"; add("dropped-remove", "/sync/tracking/remove", value)
+                case .cloudflare, .simkl: break
+                }
+            }
             // Planned is each service's watchlist. Queue is TwilDiary's own list (no service keeps
             // one), so it never touches a watchlist.
             if status == "planned" {
+                undrop()
                 switch provider {
                 case .mdblist: add("watchlist", "/watchlist/items/add")
                 case .wetrakr: var value = item; value["status"] = "planning"; add("watchlist", "/sync/tracking", value)
@@ -205,6 +217,7 @@ public enum ProviderDeliveryPlanner {
                 if provider == .trakt { add("watchlist-remove", "/sync/watchlist/remove") }
                 else if provider == .mdblist { add("watchlist-remove", "/watchlist/items/remove") }
                 else if provider == .wetrakr { var value = item; value["status"] = "planning"; add("watchlist-remove", "/sync/tracking/remove", value) }
+                if status != "dropped" { undrop() }
             }
             // A status the service doesn't keep (watching and completed come from the watches
             // themselves on Trakt and MDBList) and favourites outside Trakt stay in the diary.

@@ -49,6 +49,25 @@ import TwilDiaryTestSupport
     #expect(droppedMovie.deliveries.map(\.path) == ["/sync/watchlist/remove"])
 }
 
+/// A show dropped, then taken up again: off each service's Dropped list too. It stayed dropped there for
+/// good, since a match only ever adds.
+@Test func aShowTakenUpAgainLeavesDropped() throws {
+    let base = try SampleWorkspace.mapped()
+    let show = try #require(base.titles.first { $0.isSeries && $0.tmdbId != nil }), movie = try #require(base.titles.first { !$0.isSeries && $0.tmdbId != nil })
+    func plan(_ title: MediaTitle, _ status: String, _ provider: SyncProviderKind) -> [ProviderDelivery] {
+        let edit = OptimisticMutation.patchTitle(titleId: title.id, expectedVersion: 1, status: status, score: nil, clearScore: false, favorite: nil, queued: nil, notes: nil)
+        return ProviderDeliveryPlanner.plan(SyncOutboxEntry(createdAt: "2026-12-26T00:00:00Z", mutation: edit, pendingProviders: [provider]), provider: provider, in: base).deliveries
+    }
+    #expect(plan(show, "watching", .trakt).map(\.path) == ["/sync/watchlist/remove", "/users/hidden/dropped/remove"])
+    #expect(plan(show, "watching", .mdblist).map(\.path) == ["/watchlist/items/remove", "/sync/dropped/remove"])
+    #expect(plan(show, "planned", .trakt).map(\.path) == ["/users/hidden/dropped/remove", "/sync/watchlist"], "off Dropped before it goes on the watchlist")
+    #expect(plan(show, "dropped", .trakt).map(\.path) == ["/sync/watchlist/remove", "/users/hidden/dropped"])
+    let wetrakr = plan(movie, "completed", .wetrakr)
+    #expect(wetrakr.map(\.path) == ["/sync/tracking/remove", "/sync/tracking/remove"] && Set(wetrakr.map(\.key)).count == 2)
+    #expect(wetrakr.compactMap { ($0.body["movies"] as? [[String: Any]])?.first?["status"] as? String } == ["planning", "dropped"], "WeTrakr drops films too")
+    #expect(plan(movie, "completed", .trakt).map(\.path) == ["/sync/watchlist/remove"], "Trakt drops only shows")
+}
+
 /// A watch taken off a diary that lives on a service reaches the mirrors without the diary: the
 /// removal carries the title, episode and time itself.
 @Test func aRemovalFromAServiceDiaryReachesTheMirrorsWithoutLookingTheWatchUp() throws {

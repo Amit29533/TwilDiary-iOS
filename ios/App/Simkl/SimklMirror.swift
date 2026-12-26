@@ -203,6 +203,8 @@ struct SimklPause: Codable, Equatable, Sendable {
     /// The time, which tests set.
     @ObservationIgnored private let clock: () -> Date
     @ObservationIgnored var session: URLSession = .shared
+    /// The sign-in was renewed, and Simkl hasn't taken anything since.
+    @ObservationIgnored private var renewed = false
 
     struct SimklMatchRecord: Codable, Equatable, Sendable { let match: SimklAPI.Match?; let at: Date }
 
@@ -225,7 +227,9 @@ struct SimklPause: Codable, Equatable, Sendable {
     func capture(_ mutations: [OptimisticMutation], store: DiaryStore) {
         guard !store.isPreview else { return }
         SimklAccount.shared.adopt(store)
-        guard SimklAccount.shared.canSend else { return }
+        // Also while Simkl has signed TwilDiary out: they wait with the rest until you sign in again (edits
+        // made meanwhile never reached Simkl). Signing out yourself turns sending off.
+        guard SimklAccount.shared.saving else { return }
         self.store = store
         for mutation in mutations { for job in Self.jobs(for: mutation, store: store) { queue.add(job) } }
         save()
@@ -408,7 +412,7 @@ struct SimklPause: Codable, Equatable, Sendable {
             let unplaced = batch.filter { $0.anime && $0.entry == nil && $0.datesChecked != true && $0.wholeTitle != true && ($0.kind == .watch || $0.kind == .unwatch) }
             if !unplaced.isEmpty {
                 for key in order where unplaced.contains(where: { $0.titleKey == key }) {
-                    await placeFirst(unplaced.filter { $0.titleKey == key }, match: found[key] ?? nil, api: api)
+                    try await placeFirst(unplaced.filter { $0.titleKey == key }, match: found[key] ?? nil, api: api)
                 }
                 return true
             }
@@ -422,28 +426,30 @@ struct SimklPause: Codable, Equatable, Sendable {
             let groups = SimklBody.groups(batch, simkl: { SimklBody.pin($0, found[$0.titleKey] ?? nil) }, external: { ids[$0.titleKey] ?? nil })
             let reply = try await api.post(SimklBody.path(first.kind), body: SimklBody.body(groups))
             setPause { $0.answered() }
+            renewed = false
             var missing = SimklBody.notFound(reply, groups: groups)
             if first.kind == .watch { missing.formUnion(try await readBack(reply, groups: groups, missing: missing, api: api)) }
             lastProblem = nil
             let accepted = batch.filter { !missing.contains($0.id) }
             let conflicts = Set(filedDifferently.compactMap { $0.job?.id })
-            for job in accepted where !conflicts.contains(job.id) && queue.jobs.contains(where: { $0.id == job.id }) {
-                SyncActivity.shared.completed("Simkl", job.label, job.kind.rawValue.capitalized)
-            }
+            let waiting = Set(queue.jobs.map(\.id))
+            SyncActivity.shared.completed("Simkl", accepted.filter { !conflicts.contains($0.id) && waiting.contains($0.id) }.map { ($0.label, $0.kind.rawValue.capitalized) })
             remove(accepted)
             let refused = batch.filter { missing.contains($0.id) }
             if !refused.isEmpty {
                 let note = SimklBody.missingPart(reply)
                 for key in order where refused.contains(where: { $0.titleKey == key }) {
-                    await place(refused.filter { $0.titleKey == key }, match: found[key] ?? nil, api: api, reply: note)
+                    try await place(refused.filter { $0.titleKey == key }, match: found[key] ?? nil, api: api, reply: note)
                 }
             }
             return true
         } catch let failure as SimklAPI.Failure {
             switch failure {
             case .signIn:
-                // One renewal, then you're asked to sign in again (nothing waiting is lost).
-                if await SimklAccount.shared.renew(session: session) != nil { return true }
+                // One renewal, then you're asked to sign in again (nothing waiting is lost). One only: a new
+                // token refused as well was renewed again and again, a request a second.
+                if !renewed, await SimklAccount.shared.renew(session: session) != nil { renewed = true; return true }
+                renewed = false
                 SimklAccount.shared.signInLapsed()
                 lastProblem = "Simkl signed TwilDiary out. Sign in again to send what’s waiting."
                 return false
@@ -551,7 +557,7 @@ struct SimklPause: Codable, Equatable, Sendable {
     ///   Re:Zero's S1 E26 being its second cour's episode 1; specials that are their own entry),
     ///   sent to that entry by Simkl's own number.
     /// Otherwise listed as not kept and never sent again.
-    private func place(_ jobs: [SimklJob], match: SimklAPI.Match?, api: SimklAPI, reply: String?) async {
+    private func place(_ jobs: [SimklJob], match: SimklAPI.Match?, api: SimklAPI, reply: String?) async throws {
         for job in jobs {
             // Not taken by its TVDB episode id: TVDB's seasons next, once.
             if job.entry == nil, job.tvdbEpisode != nil {
@@ -561,7 +567,7 @@ struct SimklPause: Codable, Equatable, Sendable {
             }
             // An anime episode whose date was already looked for: TVDB's place was the last try.
             let tried = job.datesChecked == true && !job.movie
-            let spot = job.placedByDate || tried ? nil : await spot(for: job, match: match, api: api)
+            let spot = job.placedByDate || tried ? nil : try await spot(for: job, match: match, api: api)
             // Its place in the queue is looked up after the wait, never kept across it: one before it deleted or
             // undone meanwhile moved the rest up (the wrong edit was changed, or none was there at all).
             guard let index = queue.jobs.firstIndex(where: { $0.id == job.id }) else { continue }
@@ -581,13 +587,13 @@ struct SimklPause: Codable, Equatable, Sendable {
             }
         }
     }
-    private func placeFirst(_ jobs: [SimklJob], match: SimklAPI.Match?, api: SimklAPI) async {
+    private func placeFirst(_ jobs: [SimklJob], match: SimklAPI.Match?, api: SimklAPI) async throws {
         for job in jobs {
-            let spot = await spot(for: job, match: match, api: api)
+            let spot = try await spot(for: job, match: match, api: api)
             // Neither its day nor its title on Simkl: a regular episode goes by its own TVDB id next
             // (Simkl's mapping), then TVDB's seasons. A special doesn't (Simkl's mapping put Demon
             // Slayer's S0 E2 on another year's special).
-            let tvdbEpisode = spot == nil && !job.movie && job.season != 0 && job.tvdbEpisodeTried != true ? await tvdbEpisodeID(job) : nil
+            let tvdbEpisode = spot == nil && !job.movie && job.season != 0 && job.tvdbEpisodeTried != true ? try await tvdbEpisodeID(job) : nil
             guard let index = queue.jobs.firstIndex(where: { $0.id == job.id }) else { continue }
             queue.jobs[index].datesChecked = true
             // A film: where it is, kept for reading Simkl back; it still goes by its TMDB id (Simkl's
@@ -606,7 +612,7 @@ struct SimklPause: Codable, Equatable, Sendable {
     private func remember(_ job: SimklJob, entry: Int?, season: Int?, number: Int?) {
         guard let key = Self.placementKey(job) else { return }
         placements[key] = SimklPlacement(entry: entry, season: season, number: number, at: .now, rule: SimklPlacement.currentRule)
-        SimklStorage.save(placements, "placements.json")
+        SimklStorage.saveSoon(placements, "placements.json")
     }
     /// An anime series' own entry, for one with nothing watched.
     static func seriesKey(_ tmdb: Int) -> String { "show:\(tmdb)" }
@@ -621,8 +627,9 @@ struct SimklPause: Codable, Equatable, Sendable {
     /// Simkl's library in the diary's terms, for the comparison: only the kinds whose time moved
     /// in `/sync/activities` are read again (their replies are kept on this iPhone); first, up to
     /// `budget` diary anime titles not yet placed are placed (Simkl's daily allowance). Returns the
-    /// requests made and how many diary anime episodes still wait to be placed.
-    func readLibrary(into library: inout TraktLibrary, store: DiaryStore, budget: Int = 25) async throws -> (requests: Int, waiting: Int) {
+    /// requests made, how many diary anime episodes still wait to be placed, and whether any was placed
+    /// this time (none: asking again soon is no use).
+    func readLibrary(into library: inout TraktLibrary, store: DiaryStore, budget: Int = 25) async throws -> (requests: Int, waiting: Int, placed: Bool) {
         self.store = store
         guard let token = await SimklAccount.shared.token() else { throw APIError.message("Sign in to Simkl first, in Connections.") }
         let api = SimklAPI(token: token, session: session)
@@ -647,20 +654,26 @@ struct SimklPause: Codable, Equatable, Sendable {
         // Matching anime costs a few requests a title. Keep 150 of the day's allowance for sending
         // and the other apps you connect (each check spent about 50, owner's recording).
         let room = ProviderQuota.daily(host: SimklAPI.quotaHost).map { max(0, ($0.limit - $0.used - 150) / 4) } ?? budget
-        requests += await placeAhead(diary, api: api, budget: min(budget, room))
-        let mapping = SimklLibrary.mapping(placements: placements, diary: diary, map: AnimeMapStore.shared.map, trashed: PhoneTrash.shared.titles)
-        var read = TraktLibrary(activities: TraktActivities(all: root["all"] as? String, stamps: stamps))
-        var listed = Set<String>()
-        for kind in ["movies", "shows", "anime"] {
-            if let data = SimklStorage.load(Data.self, Self.libraryFile(kind)) { SimklLibrary.apply(kind, data, mapping: mapping, into: &read, listed: &listed) }
-        }
+        let ahead = await placeAhead(diary, api: api, budget: min(budget, room))
+        requests += ahead.requests
+        // Megabytes of JSON: read away from the main thread, which it held up on every check.
+        let placements = self.placements, map = AnimeMapStore.shared.map, trashed = PhoneTrash.shared.titles
+        let fresh = TraktLibrary(activities: TraktActivities(all: root["all"] as? String, stamps: stamps))
+        let (read, listed) = await Task.detached(priority: .userInitiated) { () -> (TraktLibrary, Set<String>) in
+            let mapping = SimklLibrary.mapping(placements: placements, diary: diary, map: map, trashed: trashed)
+            var read = fresh, listed = Set<String>()
+            for kind in ["movies", "shows", "anime"] {
+                if let data = SimklStorage.load(Data.self, Self.libraryFile(kind)) { SimklLibrary.apply(kind, data, mapping: mapping, into: &read, listed: &listed) }
+            }
+            return (read, listed)
+        }.value
         listedOnSimkl = listed
         library = read
-        return (requests, unplacedAnime(diary).count)
+        return (requests, unplacedAnime(diary).count, ahead.placed > 0)
     }
     /// Each kind's last reply, kept on this iPhone. "-v2": with every episode, so the copies saved
     /// before include_all_episodes are read again once.
-    static func libraryFile(_ kind: String) -> String { "library-\(kind)-v2.json" }
+    nonisolated static func libraryFile(_ kind: String) -> String { "library-\(kind)-v2.json" }
     /// Diary anime episodes (watched) and films whose place on Simkl isn't known yet.
     private func unplacedAnime(_ diary: Workspace) -> [SimklJob] {
         let titles = Dictionary(diary.activeTitles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -702,7 +715,7 @@ struct SimklPause: Codable, Equatable, Sendable {
     /// says nothing). The map costs no request, so this check is free.
     private func settled(_ job: SimklJob, _ key: String) -> Bool {
         guard let placed = placements[key], placed.isCurrent(for: key) else { return false }
-        guard placed.rule != SimklPlacement.currentRule, let season = job.season, let number = job.number, let map = AnimeMapStore.shared.map,
+        guard (placed.rule ?? 0) < 6, let season = job.season, let number = job.number, let map = AnimeMapStore.shared.map,
               let mapped = map.anilist(tmdb: job.tmdb, season: season, episode: number), let entry = map.simkl(anilist: mapped.id) else { return true }
         return placed.entry == entry && placed.number == mapped.episode
     }
@@ -769,32 +782,57 @@ struct SimklPause: Codable, Equatable, Sendable {
     }
 
     /// Places diary anime not placed yet, a few titles at a time (each title's look-ups are kept,
-    /// so its other episodes cost nothing more). Returns roughly the requests it made.
-    private func placeAhead(_ diary: Workspace, api: SimklAPI, budget: Int) async -> Int {
-        let waiting = unplacedAnime(diary)
-        var titles: [String] = []
-        for job in waiting where !titles.contains(job.titleKey) { titles.append(job.titleKey) }
-        var requests = 0
-        for key in titles.prefix(budget) {
-            guard let first = waiting.first(where: { $0.titleKey == key }) else { continue }
-            let ids = await externalIDs(first)
-            let match = try? await match(for: first, ids: ids, api: api)
-            requests += 2
-            for job in waiting where job.titleKey == key {
-                // A series with nothing watched: its own entry, by TMDB id, else by name.
-                if !job.movie, job.season == nil, job.number == nil {
-                    var entry = (match ?? nil)?.simkl
-                    if entry == nil { entry = ((try? await api.searchAnime(title: job.name, year: job.year)) ?? nil)?.simkl; requests += 1 }
-                    placements[Self.seriesKey(job.tmdb)] = SimklPlacement(entry: entry, season: nil, number: nil, at: .now, rule: SimklPlacement.currentRule)
-                    SimklStorage.save(placements, "placements.json")
-                    continue
+    /// so its other episodes cost nothing more). Returns roughly the requests it made, and how many it
+    /// placed. It stops where Simkl doesn't answer (offline, its limit): the rest are for the next check.
+    private func placeAhead(_ diary: Workspace, api: SimklAPI, budget: Int) async -> (requests: Int, placed: Int) {
+        let waiting = Dictionary(grouping: unplacedAnime(diary).enumerated(), by: \.element.titleKey)
+        let titles = waiting.values.sorted { ($0.first?.offset ?? 0) < ($1.first?.offset ?? 0) }.map { $0.map(\.element) }
+        var requests = 0, placed = 0, withoutTMDB = 0
+        for jobs in titles.prefix(budget) {
+            do {
+                guard let first = jobs.first else { continue }
+                let ids = await externalIDs(first)
+                requests += 2
+                let match = try await answer { try await self.match(for: first, ids: ids, api: api) } ?? nil
+                for job in jobs {
+                    // A series with nothing watched: its own entry, by TMDB id, else by name.
+                    if !job.movie, job.season == nil, job.number == nil {
+                        var entry = match?.simkl
+                        if entry == nil { requests += 1; entry = try await search(job.name, job.year, api: api)?.simkl }
+                        placements[Self.seriesKey(job.tmdb)] = SimklPlacement(entry: entry, season: nil, number: nil, at: .now, rule: SimklPlacement.currentRule)
+                        SimklStorage.saveSoon(placements, "placements.json")
+                        placed += 1
+                        continue
+                    }
+                    let spot = try await spot(for: job, match: match, api: api)
+                    remember(job, entry: spot?.entry, season: spot?.season, number: spot?.number)
+                    placed += 1
                 }
-                let spot = await spot(for: job, match: match ?? nil, api: api)
-                remember(job, entry: spot?.entry, season: spot?.season, number: spot?.number)
-            }
+            } catch let failure as SimklAPI.Failure where failure == Self.noTMDB && withoutTMDB < 2 {
+                withoutTMDB += 1  // Only this title needed TMDB's date.
+            } catch { break }
         }
-        return requests
+        return (requests, placed)
     }
+    /// Simkl's answer; nil when it has no such thing. No answer at all (offline, its limit, a sign-in to
+    /// renew) is thrown: taken for "Simkl doesn't have it", an episode was remembered as not on Simkl for
+    /// good, and sent by TVDB's seasons, which can name another show's entry.
+    private func answer<Value>(_ ask: () async throws -> Value) async throws -> Value? {
+        do { return try await ask() } catch SimklAPI.Failure.refused { return nil }
+    }
+    private func search(_ title: String, _ year: Int?, api: SimklAPI) async throws -> SimklAPI.Match? {
+        try await answer { try await api.searchAnime(title: title, year: year) } ?? nil
+    }
+    /// TMDB's answer, the same way: nil without your key, or when it has nothing. Not reached: thrown, and
+    /// the edit tries again later.
+    private func fromTMDB<Value>(_ ask: () async throws -> Value) async throws -> Value? {
+        do { return try await ask() }
+        catch where error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+        catch where (error as NSError).domain == NSURLErrorDomain { throw Self.noTMDB }
+        catch APIError.transport { throw Self.noTMDB }
+        catch { return nil }
+    }
+    private static let noTMDB = SimklAPI.Failure.unavailable("TMDB couldn’t be reached to place this episode.")
     /// "Make Simkl match the diary": the plan's watches, ratings, Plan to watch and Dropped as jobs
     /// for this sync (each placed in Simkl's numbering when it goes). Taking things off Simkl's
     /// lists isn't part of it. Returns how many were queued.
@@ -855,7 +893,8 @@ struct SimklPause: Codable, Equatable, Sendable {
             body = ["movie": item]
         } else {
             guard let episode else { throw APIError.message("There’s no next episode to check in to.") }
-            if job.anime, let spot = await spot(for: job, match: try? await match(for: job, ids: ids, api: api), api: api) {
+            let entry = job.anime ? try await answer { try await self.match(for: job, ids: ids, api: api) } ?? nil : nil
+            if job.anime, let spot = try await spot(for: job, match: entry, api: api) {
                 var entryIDs: [String: Any] = ["simkl": spot.entry]
                 for (key, value) in spot.native ?? [:] { entryIDs[key] = Int(value) ?? value }
                 body = ["anime": ["ids": entryIDs], "episode": ["season": spot.season ?? 1, "number": spot.number ?? episode.number]]
@@ -985,20 +1024,20 @@ struct SimklPause: Codable, Equatable, Sendable {
     }
     /// Where Simkl keeps the episode, in its own entries and numbering: by its air date (with the
     /// same-day rules), else by its title when exactly one episode across those entries has it.
-    private func spot(for job: SimklJob, match: SimklAPI.Match?, api: SimklAPI) async -> (entry: Int, season: Int?, number: Int?, native: [String: String]?)? {
+    private func spot(for job: SimklJob, match: SimklAPI.Match?, api: SimklAPI) async throws -> (entry: Int, season: Int?, number: Int?, native: [String: String]?)? {
         if job.movie {
             guard job.anime else { return nil }
-            var found: SimklAPI.Match? = (try? await api.searchAnime(title: job.name, year: job.year)) ?? nil
+            var found = try await search(job.name, job.year, api: api)
             // A film in parts is filed under its series' name: "Date A Bullet: Nightmare or Queen" is
             // found only as "Date A Bullet" (test account, 2026-11-15). Found so, it must be a part.
             var bySeries = false
             if found == nil, let series = SimklBody.seriesName(job.name) {
-                found = (try? await api.searchAnime(title: series, year: job.year)) ?? nil
+                found = try await search(series, job.year, api: api)
                 bySeries = found != nil
             }
             guard let found else { return nil }
-            let parts = await episodes(found.simkl, kind: "anime", api: api).filter { !$0.special }
-            let native = (try? await detail(found.simkl, api: api))?.native
+            let parts = try await episodes(found.simkl, kind: "anime", api: api).filter { !$0.special }
+            let native = try await detail(found.simkl, api: api)?.native
             // One part: the film. Several: the part titled as the film (Date a Bullet's part 2 is
             // Nightmare or Queen), sent and read as that part. Otherwise not here: Simkl's search
             // can answer with a series of a similar name, and a film placed there was read as the
@@ -1011,7 +1050,7 @@ struct SimklPause: Codable, Equatable, Sendable {
         // your TMDB key, or when TMDB can't be reached) gives the day, so the episode is placed by
         // date instead of Simkl's TVDB mapping (which dropped TONIKAWA S1 E1, 2026-11-15).
         var aired = job.airedOn
-        if aired == nil, let number = job.number { aired = await seasonDays(job)?.days[number] }
+        if aired == nil, let number = job.number { aired = try await seasonDays(job)?.days[number] }
         // The anime map first: TMDB's episode is an AniList entry's episode, and that entry's Simkl
         // entry numbers it the same. Kept only where Simkl lists that episode and both days are
         // known and within 30 days (the map has mistakes); otherwise the matching below, as before.
@@ -1020,22 +1059,22 @@ struct SimklPause: Codable, Equatable, Sendable {
         if job.anime, let season = job.season, let number = job.number, let day = aired, let map = AnimeMapStore.shared.map,
            let mapped = map.anilist(tmdb: job.tmdb, season: season, episode: number), let entry = map.simkl(anilist: mapped.id),
            season != 0 || entry != map.simkl(tmdb: job.tmdb, film: false) {
-            let list = await episodes(entry, kind: "anime", api: api)
+            let list = try await episodes(entry, kind: "anime", api: api)
             if let episode = list.first(where: { !$0.special && $0.number == mapped.episode }), let simklDay = episode.day,
                SimklBody.daysApart(simklDay, day) <= 30 {
-                return (entry, 1, episode.number, (try? await detail(entry, api: api))?.native)
+                return (entry, 1, episode.number, try await detail(entry, api: api)?.native)
             }
         }
         guard let day = aired else { return nil }
         var root = match
-        if root == nil, job.anime { root = try? await api.searchAnime(title: job.name, year: job.year) }
+        if root == nil, job.anime { root = try await search(job.name, job.year, api: api) }
         guard let root else { return nil }
         let special = job.season == 0
-        let tmdb = await tmdbEpisode(job, day: day)
+        let tmdb = try await tmdbEpisode(job, day: day)
         // In the show's own entries a special matches only a special (Re:Zero's S0 E1 isn't its
         // episode 1, though both aired that day); an OVA, ONA, special or film entry, any episode.
-        let own = await episodes(root.simkl, kind: root.kind, api: api)
-        let rootNative = root.kind == "anime" ? (try? await detail(root.simkl, api: api))?.native : nil
+        let own = try await episodes(root.simkl, kind: root.kind, api: api)
+        let rootNative = root.kind == "anime" ? try await detail(root.simkl, api: api)?.native : nil
         if let episode = SimklBody.locate(day: day, in: own, special: special, anyKind: false,
                                           season: job.season, number: job.number, sameDay: tmdb.sameDay, title: tmdb.name) {
             return (root.simkl, episode.special ? 0 : 1, episode.number, rootNative)
@@ -1047,11 +1086,11 @@ struct SimklPause: Codable, Equatable, Sendable {
             // The show's other cours (same TMDB id); for a special, also the OVAs, ONAs, specials and
             // films Simkl links to it, which TMDB may list under another id (Attack on Titan's OADs).
             let extras: Set<String> = ["ova", "ona", "special", "movie"]
-            let family = ((try? await detail(root.simkl, api: api))?.related ?? [])
+            let family = (try await detail(root.simkl, api: api)?.related ?? [])
                 .filter { $0.simkl != root.simkl && ($0.tmdb == String(job.tmdb) || (special && extras.contains($0.type ?? ""))) }
                 .sorted { ($0.tmdb == String(job.tmdb) ? 0 : 1, abs(($0.year ?? 0) - year)) < ($1.tmdb == String(job.tmdb) ? 0 : 1, abs(($1.year ?? 0) - year)) }
             for entry in family.prefix(10) {
-                let list = await episodes(entry.simkl, kind: "anime", api: api), anyKind = extras.contains(entry.type ?? "")
+                let list = try await episodes(entry.simkl, kind: "anime", api: api), anyKind = extras.contains(entry.type ?? "")
                 if let episode = SimklBody.locate(day: day, in: list, special: special, anyKind: anyKind,
                                                   season: job.season, number: job.number, sameDay: tmdb.sameDay, title: tmdb.name) {
                     return (entry.simkl, episode.special ? 0 : 1, episode.number, entry.native)
@@ -1064,13 +1103,19 @@ struct SimklPause: Codable, Equatable, Sendable {
         guard titled.count == 1, let only = titled.first else { return nil }
         return (only.entry, only.episode.special ? 0 : 1, only.episode.number, only.native)
     }
-    private func episodes(_ simkl: Int, kind: String, api: SimklAPI) async -> [SimklAPI.Episode] {
+    private func episodes(_ simkl: Int, kind: String, api: SimklAPI) async throws -> [SimklAPI.Episode] {
         if let known = lookups.episodes[simkl] {
             let latest = known.list.compactMap(\.day).max() ?? ""
             let airing = SimklBody.daysApart(latest, DiaryDate.day(.now)) <= 30
             if Date().timeIntervalSince(known.at) < (airing ? 86_400 : 30 * 86_400) { return known.list }
         }
-        guard let list = try? await api.episodes(of: SimklAPI.Match(simkl: simkl, kind: kind)) else { return lookups.episodes[simkl]?.list ?? [] }
+        let list: [SimklAPI.Episode]
+        do { list = try await answer { try await api.episodes(of: SimklAPI.Match(simkl: simkl, kind: kind)) } ?? [] }
+        catch {
+            // The list from last time will do, when there is one.
+            if let known = lookups.episodes[simkl], !(error is CancellationError) { return known.list }
+            throw error
+        }
         lookups.episodes[simkl] = .init(at: .now, list: list)
         trimAndSaveLookups()
         return list
@@ -1078,13 +1123,16 @@ struct SimklPause: Codable, Equatable, Sendable {
     /// From TMDB's season (your TMDB key; without it, nothing): its episode numbers aired within a
     /// day of this one, sorted, and this one's title. Kept like Simkl's lists: a day while the
     /// season airs, else a month.
-    private func tmdbEpisode(_ job: SimklJob, day: String) async -> (sameDay: [Int]?, name: String?) {
-        guard let days = await seasonDays(job) else { return (nil, nil) }
+    private func tmdbEpisode(_ job: SimklJob, day: String) async throws -> (sameDay: [Int]?, name: String?) {
+        // Only to tell apart episodes out the same day: without TMDB, the date alone decides, as before.
+        let known: Lookups.Days?
+        do { known = try await seasonDays(job) } catch is SimklAPI.Failure { known = nil }
+        guard let days = known else { return (nil, nil) }
         return (days.days.filter { SimklBody.daysApart($0.value, day) <= 1 }.map(\.key).sorted(), job.number.flatMap { days.names?[$0] })
     }
     /// TMDB's air day and title of each episode of the job's season, read once and kept (a season
     /// still airing is read again after a day, others after a month).
-    private func seasonDays(_ job: SimklJob) async -> Lookups.Days? {
+    private func seasonDays(_ job: SimklJob) async throws -> Lookups.Days? {
         guard let season = job.season else { return nil }
         let key = "\(job.tmdb)/\(season)"
         var days = lookups.tmdbDays?[key]
@@ -1093,7 +1141,7 @@ struct SimklPause: Codable, Equatable, Sendable {
             let airing = SimklBody.daysApart(latest, DiaryDate.day(.now)) <= 30
             if known.names == nil || Date().timeIntervalSince(known.at) >= (airing ? 86_400 : 30 * 86_400) { days = nil }
         }
-        if days == nil, let store, let page = try? await store.catalogEpisodes(CatalogRoute(kind: .tv, id: job.tmdb), season: season, reveal: true) {
+        if days == nil, let store, let page = try await seasonPage(job.tmdb, season, known: lookups.tmdbDays?[key] != nil, store: store) {
             var list: [Int: String] = [:], names: [Int: String] = [:]
             for episode in page.items {
                 if let aired = episode.airedOn.map({ String($0.prefix(10)) }), aired.count == 10 { list[episode.number] = aired }
@@ -1107,16 +1155,28 @@ struct SimklPause: Codable, Equatable, Sendable {
         }
         return days ?? lookups.tmdbDays?[key]
     }
+    /// The season from TMDB; nil when it has none, or can't be reached and the last answer is still here.
+    private func seasonPage(_ tmdb: Int, _ season: Int, known: Bool, store: DiaryStore) async throws -> CatalogEpisodesPage? {
+        do { return try await fromTMDB { try await store.catalogEpisodes(CatalogRoute(kind: .tv, id: tmdb), season: season, reveal: true) } }
+        catch where known && !(error is CancellationError) { return nil }
+    }
     /// The episode's own TVDB id, from TMDB (your TMDB key; without it, none).
-    private func tvdbEpisodeID(_ job: SimklJob) async -> Int? {
+    private func tvdbEpisodeID(_ job: SimklJob) async throws -> Int? {
         guard let season = job.season, let number = job.number, let store, let token = TMDBDirect.token(store),
-              let data = try? await TMDBDirect.data("tv/\(job.tmdb)/season/\(season)/episode/\(number)/external_ids", query: [:], token: token),
+              let data = try await fromTMDB({ try await TMDBDirect.data("tv/\(job.tmdb)/season/\(season)/episode/\(number)/external_ids", query: [:], token: token) }),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         return ((root["tvdb_id"] as? NSNumber)?.intValue).flatMap { $0 > 0 ? $0 : nil }
     }
-    private func detail(_ simkl: Int, api: SimklAPI) async throws -> SimklAPI.Detail {
-        if let known = lookups.related[simkl], Date().timeIntervalSince(known.at) < 7 * 86_400 { return known.detail }
-        let detail = try await api.detail(of: simkl)
+    private func detail(_ simkl: Int, api: SimklAPI) async throws -> SimklAPI.Detail? {
+        let known = lookups.related[simkl]
+        if let known, Date().timeIntervalSince(known.at) < 7 * 86_400 { return known.detail }
+        let asked: SimklAPI.Detail?
+        do { asked = try await answer { try await api.detail(of: simkl) } }
+        catch {
+            if let known, !(error is CancellationError) { return known.detail }
+            throw error
+        }
+        guard let detail = asked else { return known?.detail }
         lookups.related[simkl] = .init(at: .now, detail: detail)
         trimAndSaveLookups()
         return detail
@@ -1131,7 +1191,7 @@ struct SimklPause: Codable, Equatable, Sendable {
         if let days = lookups.tmdbDays, days.count > 300 {
             for key in days.sorted(by: { $0.value.at < $1.value.at }).prefix(100).map(\.key) { lookups.tmdbDays?[key] = nil }
         }
-        SimklStorage.save(lookups, "lookups.json")
+        SimklStorage.saveSoon(lookups, "lookups.json")
     }
 
     private func remove(_ jobs: [SimklJob]) {
@@ -1269,11 +1329,23 @@ struct SimklPause: Codable, Equatable, Sendable {
         save()
         await resume(fresh: true)
     }
+    /// Signed in to another Simkl account: what was waiting was for the last one, so it's listed under Not
+    /// kept instead of sent (Try again sends it to this one), and its library isn't taken for this one's.
+    func accountChanged() {
+        if !queue.jobs.isEmpty { finish(queue.jobs, reason: "Made for your other Simkl account. Try again sends it to this one.") }
+        for kind in ["movies", "shows", "anime"] { try? FileManager.default.removeItem(at: SimklStorage.file(Self.libraryFile(kind))) }
+        listedOnSimkl = []; lastProblem = nil; renewed = false
+        retry = RetryStop(); SimklStorage.save(retry, "retry.json")
+        trashSweeps = [:]; SimklStorage.save(trashSweeps, "trash-sweep.json")
+        setPause { $0.answered() }
+        save()
+    }
     /// Forgets everything (the add-on is being removed).
     func forget() {
         wake?.cancel()
         pause = SimklPause()
         queue = SimklQueue(); notKept = []; filedDifferently = []; matches = [:]; lookups = Lookups(); external = [:]; placements = [:]; lastProblem = nil
+        listedOnSimkl = []; retry = RetryStop(); trashSweeps = [:]; renewed = false
     }
 }
 

@@ -53,8 +53,11 @@ public struct ExternalProviderConfig: Codable, Equatable, Identifiable, Sendable
     /// ISO 8601; when the access token stops working, if the service says.
     public var tokenExpiresAt: String?
     public var connection: ProviderConnectionMethod?
-    /// Opaque identity carried forward only by an authenticated token refresh.
+    /// What this account's waiting edits are kept for. Carried through a token refresh, and through signing
+    /// out and in again when the service says it's the same account (`account`).
     public var deliveryIdentity: String? = nil
+    /// The account the service named for these credentials; signed out, the last one's.
+    public var account: String? = nil
 
     public var id: SyncProviderKind { provider }
 

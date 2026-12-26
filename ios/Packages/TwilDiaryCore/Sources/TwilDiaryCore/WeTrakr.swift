@@ -166,6 +166,8 @@ public enum WeTrakrDecode {
             case "watched":
                 guard let playID = text(entry["play_id"]) else { continue }  // a show or season entering its watched list
                 if !added { library.plays.removeAll { $0.remoteId == playID }; result.applied += 1; continue }
+                // The same play with another time (moved to another day on WeTrakr): read again below.
+                if status == "updated" { library.plays.removeAll { $0.remoteId == playID } }
                 guard !library.plays.contains(where: { $0.remoteId == playID }) else { continue }
                 let date = entry["watched_at_unknown"] as? Bool == true ? nil : text(entry["watched_at"])
                 if type == "movie", let title = ref(kind: .movie, id: entry["id"], ids: entry["ids"], name: entry["title"]) {

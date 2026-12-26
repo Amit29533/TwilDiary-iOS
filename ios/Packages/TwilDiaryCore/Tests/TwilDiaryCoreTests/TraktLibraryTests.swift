@@ -106,6 +106,37 @@ private func diary() throws -> Workspace {
     #expect(!result.matches)
 }
 
+/// Trakt and MDBList drop only shows: a film you dropped can't be there, so it isn't a difference for
+/// good. WeTrakr and Simkl keep dropped films, so there it's one, and a match sends it.
+@Test func aDroppedFilmIsADifferenceOnlyWhereFilmsAreDropped() throws {
+    var workspace = try diary()
+    let index = try #require(workspace.titles.firstIndex { $0.id == "obsession" })
+    workspace.titles[index].status = "dropped"
+    for tracker in [MainTracker.trakt, .mdblist] {
+        #expect(TraktComparison.compare(TraktLibrary(), with: workspace, tracker: tracker).droppedDifferences.isEmpty)
+        #expect(TraktWritePlan.make(library: TraktLibrary(), workspace: workspace, tracker: tracker).dropped.isEmpty)
+    }
+    for tracker in [MainTracker.wetrakr, .simkl] {
+        #expect(TraktComparison.compare(TraktLibrary(), with: workspace, tracker: tracker).droppedDifferences.map(\.title) == ["Obsession"])
+        #expect(TraktWritePlan.make(library: TraktLibrary(), workspace: workspace, tracker: tracker).dropped.map(\.tmdbId) == [3])
+    }
+    let obsession = TraktTitleRef(kind: .movie, traktId: nil, tmdbId: 3, name: "Obsession")
+    let there = TraktLibrary(dropped: [TraktListed(title: obsession, listedAt: nil)])
+    #expect(TraktComparison.compare(there, with: workspace, tracker: .wetrakr).droppedDifferences.isEmpty)
+    // Force Match from Trakt, which can't say a film is dropped, leaves WeTrakr's as it is.
+    var source = workspace
+    source.titles[index].status = "completed"
+    #expect(ForceMatchPlan.make(target: there, tracker: .wetrakr, source: source, sourceHolds: MainTracker.trakt.capabilities).dropped.isEmpty)
+    #expect(ForceMatchPlan.make(target: there, tracker: .wetrakr, source: source, sourceHolds: MainTracker.wetrakr.capabilities).dropped.map(\.tmdbId) == [3])
+}
+
+/// What was sent and didn't stick isn't a difference to act on: a favourite either (it was the one kind
+/// still listed).
+@Test func aFavouriteThatDidntStickIsLeftOut() throws {
+    let result = TraktComparison.compare(TraktLibrary(), with: try diary(), except: ["favourite|tv:284172"])
+    #expect(result.favoriteDifferences.isEmpty && !result.ratingDifferences.isEmpty)
+}
+
 // MARK: Main tracker: MDBList and WeTrakr read into the same library
 
 @Test func everyTrackerSaysWhatStaysInCloudflare() {

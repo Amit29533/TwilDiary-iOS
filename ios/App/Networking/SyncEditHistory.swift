@@ -207,7 +207,14 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
         }
     }
     func completed(_ tracker: String, _ title: String, _ action: String, at: Date = .now) {
-        receipts = Self.adding(.init(tracker: tracker, action: action, at: at), title: title, to: receipts)
+        completed(tracker, [(title, action)], at: at)
+    }
+    /// Several taken in one request (a hundred at a time from Simkl), saved once.
+    func completed(_ tracker: String, _ edits: [(title: String, action: String)], at: Date = .now) {
+        guard !edits.isEmpty else { return }
+        var list = receipts
+        for edit in edits { list = Self.adding(.init(tracker: tracker, action: edit.action, at: at), title: edit.title, to: list) }
+        receipts = list
         saveReceipts()
     }
     @discardableResult func refused(_ provider: SyncProviderKind, _ payload: SyncPayload, reason: String, store: DiaryStore, destination: String?) -> Bool {

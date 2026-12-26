@@ -804,7 +804,7 @@ struct ExternalProviderConnectionView: View {
             signedIn.refreshToken = tokens.refreshToken; signedIn.tokenExpiresAt = tokens.expiresAt
             signedIn.connection = .signIn; signedIn.enabled = true; signedIn.loggingMethod = .serverAndDirectAPI
             if provider == .mdblist { signedIn.apiKey = nil }
-            guard store.updateProviderConfig(signedIn) else { throw APIError.message(store.error ?? "The sign-in couldn’t be saved.") }
+            guard await store.connect(signedIn) else { throw APIError.message(store.error ?? "The sign-in couldn’t be saved.") }
             loadFromStore()
             statusMessage = "Signed in to \(displayName). Sync is on."
         } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
@@ -835,7 +835,7 @@ struct ExternalProviderConnectionView: View {
                     signedIn.refreshToken = tokens.refreshToken; signedIn.tokenExpiresAt = tokens.expiresAt
                     signedIn.connection = .signIn; signedIn.enabled = true; signedIn.loggingMethod = .serverAndDirectAPI
                     signedIn.apiKey = nil
-                    guard store.updateProviderConfig(signedIn) else { throw APIError.message(store.error ?? "The sign-in couldn’t be saved.") }
+                    guard await store.connect(signedIn) else { throw APIError.message(store.error ?? "The sign-in couldn’t be saved.") }
                     loadFromStore()
                     statusMessage = "Signed in to \(displayName). Sync is on."
                     return
@@ -911,8 +911,11 @@ struct ExternalProviderConnectionView: View {
                         if saved.accessToken != currentConfig.accessToken || saved.apiKey != currentConfig.apiKey || saved.clientId != currentConfig.clientId {
                             saved.connection = .apiKey; saved.refreshToken = nil; saved.tokenExpiresAt = nil
                         }
-                        if !store.updateProviderConfig(saved) { errorMessage = store.error; return }
-                        statusMessage = "\(displayName) API settings saved."
+                        let own = saved
+                        Task {
+                            guard await store.connect(own) else { errorMessage = store.error; return }
+                            statusMessage = "\(displayName) API settings saved."
+                        }
                     }
                     .buttonStyle(SettingsPillButtonStyle())
                     .accessibilityIdentifier("\(provider.rawValue)-save-button")
@@ -1006,7 +1009,7 @@ struct ExternalProviderConnectionView: View {
             var connectedCfg = cfg
             connectedCfg.enabled = true
             enabled = true
-            guard store.updateProviderConfig(connectedCfg) else { errorMessage = store.error; return }
+            guard await store.connect(connectedCfg) else { errorMessage = store.error; return }
             statusMessage = "Connected to \(displayName) API."
         } catch {
             errorMessage = FriendlyError.message(error)

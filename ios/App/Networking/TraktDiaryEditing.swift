@@ -446,6 +446,8 @@ extension DiaryStore {
                     try send("/sync/watchlist", [slot: [item]])
                     if wasDropped { try send("/users/hidden/dropped/remove", ["shows": [item]]) }
                 case "dropped" where title.isSeries:
+                    // Off the watchlist too (as the phone's copy has it): taken up again later, it came back as Planned.
+                    if wasPlanned { try send("/sync/watchlist/remove", [slot: [item]]) }
                     try send("/users/hidden/dropped", ["shows": [item]])
                 default:
                     if wasPlanned { try send("/sync/watchlist/remove", [slot: [item]]) }

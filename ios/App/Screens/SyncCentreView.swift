@@ -109,13 +109,15 @@ struct SyncCentreItem: Identifiable {
         }
         for tracker in MainTracker.allCases {
             let destination = DiaryStore.destination(store.providerSettings.config(for: tracker.provider))
+            // (One made for another account doesn't hold up this one's.)
+            let next = trackers.next(tracker, for: destination)
             for (index, write) in (trackers.pending[tracker] ?? []).enumerated() {
                 let payload = SyncPayload.tracker(tracker, write)
-                let connected = write.belongs(to: destination)
-                let ready = index == 0 && connected && !trackers.flushing.contains(tracker) && trackers.running != tracker && trackers.writing != tracker
+                let connected = write.belongs(to: destination), first = write == next
+                let ready = first && connected && !trackers.flushing.contains(tracker) && trackers.running != tracker && trackers.writing != tracker
                 items.append(Self(id: tracker.name + (write.id ?? String(index)), service: tracker.name, title: payload.title(store),
                                   action: payload.action, state: state(conflict: !connected, error: write.lastError),
-                                  detail: write.destination == nil ? "Review older edits on the account page." : !connected ? "Reconnect the original account." : index > 0 ? "Waiting for earlier edits." : write.lastError,
+                                  detail: write.destination == nil ? "Review older edits on the account page." : !connected ? "Reconnect the original account." : !first ? "Waiting for earlier edits." : write.lastError,
                                   retry: ready ? .write(tracker.provider, payload, nil) : nil, review: connected ? nil : tracker.provider,
                                   removal: .write(tracker.provider, payload, failure: nil)))
             }
@@ -129,7 +131,7 @@ struct SyncCentreItem: Identifiable {
                 blocked = store.directFlushes.contains(provider) || !store.providerSettings.activeDirectLoggingProviders.contains(provider)
                     || store.outbox.pending(for: provider).contains { $0.mutation.titleId == entry.mutation.titleId }
             case .trakt: blocked = !trakt.pending.isEmpty || trakt.flushing || trakt.localOnly || !store.traktSignedInOnPhone || trakt.running || trakt.writing
-            case .tracker(let tracker, _): blocked = trackers.flushing.contains(tracker) || !(trackers.pending[tracker] ?? []).isEmpty || trackers.running == tracker || trackers.writing == tracker
+            case .tracker(let tracker, _): blocked = trackers.flushing.contains(tracker) || trackers.next(tracker, for: edit.destination) != nil || trackers.running == tracker || trackers.writing == tracker
             }
             let hint = other ? " Reconnect the original account." : blocked ? " Check sending is on and wait for related edits." : ""
             items.append(Self(id: edit.id.uuidString, service: provider.displayName, title: edit.title, action: edit.payload.action,

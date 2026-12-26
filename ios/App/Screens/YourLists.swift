@@ -76,9 +76,14 @@ struct YourListRoute: Hashable { let id: Int; let name: String }
         do {
             let client = try await TraktDirectStore.shared.client(store: store)
             guard generation == run, reads[id] == request else { return }
-            let data = try await client.get("/users/me/lists/\(id)/items", query: ["extended": "full,images"]).data
-            guard generation == run, reads[id] == request else { return }
-            let rows = (try JSONSerialization.jsonObject(with: data) as? [[String: Any]]) ?? []
+            // Every page Trakt says there is (as its watchlist and ratings are read): a long list isn't cut short.
+            var rows: [[String: Any]] = [], page = 1, count = 1
+            repeat {
+                let reply = try await client.get("/users/me/lists/\(id)/items", query: ["extended": "full,images", "page": String(page), "limit": "250"])
+                guard generation == run, reads[id] == request else { return }
+                rows += (try JSONSerialization.jsonObject(with: reply.data) as? [[String: Any]]) ?? []
+                count = min(reply.pageCount, 40); page += 1
+            } while page <= count
             let found = rows.compactMap { Self.entry($0, store: store) }.sorted { $0.rank < $1.rank }
             entries[id] = found
             if let index = lists.firstIndex(where: { $0.id == id }) { lists[index].itemCount = found.count }

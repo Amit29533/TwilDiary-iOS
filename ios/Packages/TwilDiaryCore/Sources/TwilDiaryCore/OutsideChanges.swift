@@ -58,9 +58,23 @@ public struct OutsideChanges: Equatable, Sendable {
         let known = Set(old.plays.compactMap(moment))
         let seenBefore = Set(old.plays.compactMap(item))
         var added = Set<String>()
+        // A service can keep your own watch a little off the time you logged (WeTrakr rounds it), into the
+        // next minute at times: it read as a watch from elsewhere, and went on to the other services as
+        // one more. Within two minutes it's the same watch, as `LostWriteCheck` has it. (Times are
+        // worked out only for a watch not known to the minute.)
+        var oldTimes: [String: [String]]?
+        func isYours(_ slot: String, _ when: String) -> Bool {
+            guard seenBefore.contains(slot), let at = DiaryDate.parse(when) else { return false }
+            if oldTimes == nil {
+                var times: [String: [String]] = [:]
+                for play in old.plays { if let key = item(play), let logged = play.watchedAt { times[key, default: []].append(logged) } }
+                oldTimes = times
+            }
+            return (oldTimes?[slot] ?? []).contains { logged in DiaryDate.parse(logged).map { abs($0.timeIntervalSince(at)) <= 120 } ?? false }
+        }
         for play in new.plays.sorted(by: { ($0.watchedAt ?? "") < ($1.watchedAt ?? "") }) where play.isMovieOrEpisode {
             guard let moment = moment(play), !known.contains(moment), added.insert(moment).inserted,
-                  let item = item(play), let ref = title(play.title), let when = play.watchedAt else { continue }
+                  let item = item(play), let ref = title(play.title), let when = play.watchedAt, !isYours(item, when) else { continue }
             let earlier = seenBefore.contains(item) || result.plays.contains { $0.matches(item) }
             result.plays.append(Play(tmdb: ref.tmdb, movie: ref.movie, season: play.season, episode: play.episode, watchedAt: when, rewatch: earlier))
         }

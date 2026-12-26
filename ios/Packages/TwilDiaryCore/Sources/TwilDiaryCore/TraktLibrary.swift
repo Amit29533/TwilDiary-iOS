@@ -349,7 +349,7 @@ public struct TraktComparison: Equatable, Sendable {
                 if can.holdsFavourites, title.favorite, !favorites.contains(key), !except.contains("favourite|" + key) {
                     result.favoriteDifferences.append(Difference(title: title.name, detail: "a favourite in your old copy, not on \(service)"))
                 }
-                if can.holdsDropped, title.status == "dropped", title.isSeries, !dropped.contains(key), !except.contains("dropped|" + key) {
+                if can.holdsDropped(film: !title.isSeries), title.status == "dropped", !dropped.contains(key), !except.contains("dropped|" + key) {
                     result.droppedDifferences.append(Difference(title: title.name, detail: "dropped in your old copy, not on \(service)"))
                 }
             }
@@ -362,17 +362,19 @@ public struct TraktComparison: Equatable, Sendable {
             let label: String = [title?.name, ratedName, listedName, names[key]].compactMap { $0 }.first { !$0.isEmpty } ?? {
                 result.unnamedKeys.insert(key); return key
             }()
-            let score = title?.score.map { Int($0.rounded()) }
+            // Only a rating a service can hold (as the plan sends them).
+            let score = title?.score.flatMap { $0.isFinite && (1...10).contains($0) ? Int($0.rounded()) : nil }
             if score != ratings[key], !except.contains("rating|" + key) {
                 result.ratingDifferences.append(Difference(title: label, detail: "diary \(score.map(String.init) ?? "none"), \(service) \(ratings[key].map(String.init) ?? "none")"))
             }
             if (title?.status == "planned") != watchlist.contains(key), !except.contains("planned|" + key) {
                 result.plannedDifferences.append(Difference(title: label, detail: watchlist.contains(key) ? "on the \(service) watchlist, not Planned in the diary" : "Planned in the diary, not on the \(service) watchlist"))
             }
-            if can.holdsFavourites, (title?.favorite == true) != favorites.contains(key) {
+            if can.holdsFavourites, (title?.favorite == true) != favorites.contains(key), !except.contains("favourite|" + key) {
                 result.favoriteDifferences.append(Difference(title: label, detail: favorites.contains(key) ? "a \(service) favourite, not in the diary" : "a diary favourite, not on \(service)"))
             }
-            if can.holdsDropped, (title?.status == "dropped") != dropped.contains(key), !except.contains("dropped|" + key) {
+            // (A dropped film was a difference for good on Trakt and MDBList, which drop only shows.)
+            if can.holdsDropped(film: key.hasPrefix("movie:")), (title?.status == "dropped") != dropped.contains(key), !except.contains("dropped|" + key) {
                 result.droppedDifferences.append(Difference(title: label, detail: dropped.contains(key) ? "dropped on \(service), not in the diary" : "dropped in the diary, not on \(service)"))
             }
         }

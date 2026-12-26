@@ -86,7 +86,7 @@ enum ServiceSignIn {
         signedIn.refreshToken = tokens.refreshToken; signedIn.tokenExpiresAt = tokens.expiresAt
         signedIn.connection = .signIn; signedIn.enabled = true
         if !signedIn.loggingMethod.includesDirectAPI { signedIn.loggingMethod = .serverAndDirectAPI }
-        guard store.updateProviderConfig(signedIn) else { throw APIError.message(store.error ?? "The sign-in couldn’t be saved.") }
+        guard await store.connect(signedIn) else { throw APIError.message(store.error ?? "The sign-in couldn’t be saved.") }
         if provider == .simkl { await SimklAccount.shared.signedIn(store: store) }
         return .signedIn(provider.displayName)
     }

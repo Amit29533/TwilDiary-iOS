@@ -35,6 +35,11 @@ enum SimklStorage {
     }
     static func file(_ name: String) -> URL { folder.appending(path: name) }
     /// Whether it's safely on the iPhone.
+    /// Look-ups, which Simkl can always be asked again: written in the background, a moment later and once
+    /// for a run of them. Every episode placed wrote every place known, on the main thread.
+    @MainActor static func saveSoon<Value: Encodable & Sendable>(_ value: Value, _ name: String) {
+        BackgroundFiles.save(value, to: file(name), protected: true)
+    }
     @discardableResult static func save<Value: Encodable>(_ value: Value, _ name: String) -> Bool {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(value) else { return false }
@@ -45,9 +50,10 @@ enum SimklStorage {
         return try? JSONDecoder().decode(type, from: data)
     }
     /// Everything Simkl's sync kept on this iPhone. Nothing on Simkl changes.
-    static func removeEverything(defaults: UserDefaults = .standard) {
+    @MainActor static func removeEverything(defaults: UserDefaults = .standard) {
         SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) { defaults.removeObject(forKey: key) }
+        BackgroundFiles.cancel(folder: folder)
         try? FileManager.default.removeItem(at: folder)
     }
 }
@@ -102,13 +108,30 @@ enum SimklStorage {
     /// After a sign-in (`ServiceSignIn`): the account name, then what's waiting goes.
     func signedIn(store: DiaryStore) async {
         adopt(store)
-        if let token = config.accessToken, let data = try? await SimklAPI(token: token).get("/users/settings"),
-           let user = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["user"] as? [String: Any],
-           let name = user["name"] as? String, !name.isEmpty {
-            var named = config; named.username = name
-            store.updateProviderConfig(named)
+        if let token = config.accessToken, let data = try? await SimklAPI(token: token).get("/users/settings") {
+            let who = Self.who(data), before = (id: config.account, name: config.username)
+            // Another account than the last: what's waiting was for that one, and so was the library read here.
+            if Self.isAnother(who, than: before) { SimklMirror.shared.accountChanged(); TrackerPreviewStore.shared.forgetCopy(.simkl) }
+            if who.id != nil || who.name != nil {
+                var named = config
+                if let name = who.name { named.username = name }
+                if let id = who.id { named.account = id }
+                store.updateProviderConfig(named)
+            }
         }
         await SimklMirror.shared.resume(store: store)
+    }
+    /// The account in Simkl's /users/settings: its number (`account.id`), which stays when the name changes.
+    nonisolated static func who(_ data: Data) -> (id: String?, name: String?) {
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let id = ((root?["account"] as? [String: Any])?["id"] as? NSNumber)?.stringValue
+        let name = ((root?["user"] as? [String: Any])?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return (id, name)
+    }
+    nonisolated static func isAnother(_ who: (id: String?, name: String?), than before: (id: String?, name: String?)) -> Bool {
+        if let id = who.id, let last = before.id { return id != last }
+        if let name = who.name, let last = before.name { return name.caseInsensitiveCompare(last) != .orderedSame }
+        return false
     }
 
     /// Signs in on Simkl's page. Returns false if cancelled.
@@ -157,6 +180,7 @@ enum SimklStorage {
     /// Disconnects and removes everything TwilDiary kept for Simkl on this iPhone.
     func removeEverything() {
         SimklMirror.shared.forget()
+        TrackerPreviewStore.shared.forgetCopy(.simkl)
         AccountProfiles.shared.forget(.simkl)
         store?.updateProviderConfig(ExternalProviderConfig(provider: .simkl))
         SimklStorage.removeEverything()

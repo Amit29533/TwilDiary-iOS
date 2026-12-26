@@ -176,8 +176,8 @@ public struct TraktWritePlan: Equatable, Sendable {
                 if title.favorite && !favourites.contains(diaryKey) && !except.contains("favourite|" + diaryKey) { plan.favouritesAdd.append(titleRef) }
                 if !fillOnly && !title.favorite && favourites.contains(diaryKey) { plan.diaryFavourites.append(title.id) }
             }
-            // Dropped is for shows only (a dropped movie stays in the diary's own record).
-            if title.status == "dropped" && title.isSeries && !dropped.contains(diaryKey) && !except.contains("dropped|" + diaryKey) {
+            // On Trakt and MDBList Dropped is for shows only (a dropped film stays in the diary's own record).
+            if title.status == "dropped" && can.holdsDropped(film: !title.isSeries) && !dropped.contains(diaryKey) && !except.contains("dropped|" + diaryKey) {
                 plan.dropped.append(titleRef)
             }
         }

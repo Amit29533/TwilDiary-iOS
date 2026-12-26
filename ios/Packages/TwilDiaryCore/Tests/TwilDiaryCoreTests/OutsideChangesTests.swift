@@ -25,6 +25,23 @@ private let dune = TraktTitleRef(kind: .movie, traktId: 3, tmdbId: 438631, name:
     #expect(OutsideChanges.find(old: old, new: new).isEmpty)
 }
 
+/// A service that keeps the time a little off, into the next minute: still your own watch. Read as one
+/// from elsewhere, it went on to every other service as a second play.
+@Test func aWatchKeptAMinuteOffIsStillYours() {
+    let old = TraktLibrary(plays: [TraktPlay(historyId: 1, title: matrix, watchedAt: "2024-01-01T20:00:00.000Z"),
+                                   TraktPlay(historyId: -77, title: matrix, watchedAt: "2026-11-19T18:30:41.200Z"),
+                                   TraktPlay(historyId: -78, title: frieren, season: 1, episode: 1, watchedAt: "2026-11-19T19:59:50.000Z")], fetchedAt: "2026-11-19T18:00:00Z")
+    var new = TraktLibrary(plays: [TraktPlay(historyId: 1, title: matrix, watchedAt: "2024-01-01T20:00:00.000Z"),
+                                   TraktPlay(historyId: 9, title: matrix, watchedAt: "2026-11-19T18:31:00.000Z"),
+                                   TraktPlay(historyId: 10, title: frieren, season: 1, episode: 1, watchedAt: "2026-11-19T20:00:00.000Z")], fetchedAt: "2026-11-19T20:01:00Z")
+    #expect(OutsideChanges.find(old: old, new: new).isEmpty)
+    // The next episode in the same minutes, and the film again an hour later, are watches of their own.
+    new.plays += [TraktPlay(historyId: 11, title: frieren, season: 1, episode: 2, watchedAt: "2026-11-19T20:00:30.000Z"),
+                  TraktPlay(historyId: 12, title: matrix, watchedAt: "2026-11-19T19:31:00.000Z")]
+    let found = OutsideChanges.find(old: old, new: new)
+    #expect(found.plays.count == 2 && found.plays.contains { $0.episode == 2 } && found.plays.contains { $0.movie && $0.rewatch })
+}
+
 @Test func aRewatchIsMarkedAsOne() {
     let old = TraktLibrary(plays: [TraktPlay(historyId: 1, title: matrix, watchedAt: "2025-01-01T20:00:00.000Z")], fetchedAt: "2026-11-18T21:00:00Z")
     var new = old

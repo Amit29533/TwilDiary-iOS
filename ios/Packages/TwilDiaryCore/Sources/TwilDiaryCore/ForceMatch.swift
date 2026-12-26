@@ -264,6 +264,8 @@ public struct ForceMatchPlan: Equatable, Sendable {
         }
         if droppedToo {
             for k in keys(target.dropped) where byKey[k]?.status != "dropped" && !typedOtherwise(k) {
+                // A dropped film the source can't hold as one isn't different, only not kept there.
+                if k.hasPrefix("movie:"), !sourceHolds.holdsDroppedFilms { continue }
                 if let item = item(k) { plan.dropped.append(item) }
             }
         }

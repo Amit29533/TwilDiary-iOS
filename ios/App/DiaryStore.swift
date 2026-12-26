@@ -207,6 +207,9 @@ import TwilDiaryCore
     var directFlushActive: Bool { !directFlushes.isEmpty }
     /// A send was asked for while one ran: the running one goes round again.
     @ObservationIgnored private var directFlushAgain: Set<SyncProviderKind> = []
+    /// Told already that a service needs signing in again, or has another account's edits waiting.
+    @ObservationIgnored private var toldReconnect: Set<SyncProviderKind> = []
+    @ObservationIgnored private var toldOtherAccount: Set<SyncProviderKind> = []
     @ObservationIgnored private var directFlushEnds: [SyncProviderKind: SyncGate] = [:]
     /// The Live Activity shows one service at a time and ends when the last one does.
     @ObservationIgnored private var directBatch: (provider: SyncProviderKind, completed: Int, total: Int, failed: Bool)?
@@ -926,10 +929,61 @@ import TwilDiaryCore
         let old = providerSettings.config(for: config.provider)
         var saved = config
         let same = old.accessToken == config.accessToken && old.apiKey == config.apiKey
-            && old.clientId == config.clientId && old.username == config.username && old.connection == config.connection
-        saved.deliveryIdentity = same ? old.deliveryIdentity : nil
+            && old.clientId == config.clientId && old.connection == config.connection
+            && (old.username == config.username || config.provider != .trakt)
+        if same {
+            saved.deliveryIdentity = old.deliveryIdentity; saved.account = config.account ?? old.account
+        } else if !saved.isAuthenticated {
+            // Signed out: whose edits are waiting is kept, for `connect`.
+            saved.deliveryIdentity = Self.destination(old) ?? old.deliveryIdentity
+            // (Simkl's is a number, kept when it signs in; a name isn't one.)
+            saved.account = old.account ?? (config.provider == .simkl ? nil : Self.knownAccount(config.provider))
+        } else {
+            // Simkl says itself when it's another account (`SimklAccount.signedIn`).
+            saved.deliveryIdentity = nil; saved.account = config.provider == .simkl ? config.account ?? old.account : nil
+        }
+        if !same { toldReconnect.remove(config.provider); toldOtherAccount.remove(config.provider) }
         var next = providerSettings; next.setConfig(saved)
         return persistProviderSettings(next)
+    }
+    private static func knownAccount(_ provider: SyncProviderKind) -> String? {
+        MainTracker(rawValue: provider.rawValue).flatMap { AccountProfiles.shared.account($0)?.name }
+    }
+
+    /// Saves new MDBList or WeTrakr credentials (a sign-in, or your own key), once the service has said whose
+    /// they are. A new sign-in brings a new token, and the edits waiting were tied to the old one: "Edits
+    /// still waiting go when you sign in again", and they never did, holding up every edit after them. The
+    /// same account carries on where it was. Another one starts with nothing read from the last (see
+    /// `forgetCopy`), and the last one's edits wait for it.
+    func connect(_ config: ExternalProviderConfig) async -> Bool {
+        guard !isPreview, config.isAuthenticated, config.provider == .mdblist || config.provider == .wetrakr,
+              let tracker = MainTracker(rawValue: config.provider.rawValue) else { return updateProviderConfig(config) }
+        let profile = await AccountProfiles.shared.ask(tracker, config: config, client: directClient)
+        let old = providerSettings.config(for: config.provider)
+        let identity = Self.destination(old) ?? old.deliveryIdentity, before = old.account ?? Self.knownAccount(config.provider)
+        var settled = config
+        settled.deliveryIdentity = nil
+        let sameKey = old.accessToken == config.accessToken && old.apiKey == config.apiKey && old.clientId == config.clientId
+        let sameAccount = sameKey || Self.sameAccount(profile?.name, before)
+        if sameAccount { settled.deliveryIdentity = sameKey ? old.deliveryIdentity : identity }
+        settled.account = profile?.name ?? (sameKey ? before : nil)
+        var next = providerSettings; next.setConfig(settled)
+        guard persistProviderSettings(next) else { return false }
+        toldReconnect.remove(config.provider); toldOtherAccount.remove(config.provider)
+        // Its name and picture, not the last account's (they stayed up to six hours).
+        if let profile { AccountProfiles.shared.keep(profile, for: tracker) } else if !sameAccount { AccountProfiles.shared.forget(tracker) }
+        let trackers = TrackerPreviewStore.shared
+        if !sameAccount, identity != nil || trackers.libraries[tracker] != nil {
+            trackers.forgetCopy(tracker)
+            if diaryFromTracker == tracker { applyDiarySource() }
+        }
+        for tracker in MainTracker.others { trackers.flush(tracker, store: self) }
+        Task { await flushDirectProviders() }
+        return true
+    }
+    nonisolated static func sameAccount(_ name: String?, _ before: String?) -> Bool {
+        guard let name, let before, !name.isEmpty else { return false }
+        return name.caseInsensitiveCompare(before) == .orderedSame
     }
     private func persistProviderSettings(_ next: ProviderConnectionSettings) -> Bool {
         do { try providerSettingsStore.save(next) }
@@ -1050,6 +1104,16 @@ import TwilDiaryCore
             let pending = outbox.pending(for: provider).filter { target == nil || target == $0.id }
             var completed = 0
             var blockedTitles = Set<String>()
+            let sender = Self.destination(providerSettings.config(for: provider))
+            // When it last took an edit, once a pass: the settings are written whole, to the Keychain, and
+            // redraw every page that shows them. That was once an edit.
+            defer {
+                if completed > 0, session == sessionGeneration, sender != nil, Self.destination(providerSettings.config(for: provider)) == sender {
+                    var updated = providerSettings.config(for: provider)
+                    updated.lastSyncedAt = now.ISO8601Format()
+                    updateProviderConfig(updated)
+                }
+            }
             if !pending.isEmpty { showDirectBatch(provider, 0, of: pending.count) }
             for entry in pending {
                 if blockedTitles.contains(entry.mutation.titleId) { continue }
@@ -1060,7 +1124,10 @@ import TwilDiaryCore
                     // Older edits may still be approved for this destination. Keep newer
                     // changes to that title behind them so the last edit always wins.
                     if entry.destinations?[provider.rawValue] == nil { blockedTitles.insert(entry.mutation.titleId) }
-                    error = "\(provider.displayName) has pending edits for an unverified or different account. They have not been sent."
+                    // Said once: Sync Centre keeps them listed, and every sync said it again.
+                    if toldOtherAccount.insert(provider).inserted {
+                        error = "\(provider.displayName) has pending edits for an unverified or different account. They have not been sent."
+                    }
                     continue
                 }
                 if SyncActivity.shared.archived(provider, id: entry.id, destination: destination) {
@@ -1132,9 +1199,6 @@ import TwilDiaryCore
                 }
                     completed += 1
                     showDirectBatch(provider, completed, of: pending.count)
-                    var updated = providerSettings.config(for: provider)
-                    updated.lastSyncedAt = now.ISO8601Format()
-                    updateProviderConfig(updated)
                 } catch let deadLetter as OutboxDeadLetter {
                     // Cinopsys's dead letter: the service won't take it, so it's set aside where you can
                     // see why, and the edits behind it carry on.
@@ -1147,7 +1211,13 @@ import TwilDiaryCore
                     // Offline, a pause the service asked for, or a sign-in to renew: the edit waits
                     // and isn't counted. (Counted, a few edits made offline used up the first
                     // one's tries and set it aside before it was ever sent.)
-                    if TraktDelivery.keepsWaiting(error) { break }
+                    if TraktDelivery.keepsWaiting(error) {
+                        // (It stopped without a word: the edits just stayed waiting.)
+                        if TraktDelivery.needsSignIn(error), toldReconnect.insert(provider).inserted {
+                            self.error = "\(provider.displayName) needs you to reconnect. Your changes are kept and sent once it’s reconnected."
+                        }
+                        break
+                    }
                     // A finite retry budget (as Cinopsys has): one that keeps failing is set aside
                     // instead of holding up every edit behind it.
                     if (entry.providerAttempts?[provider.rawValue] ?? (entry.providerAttempts == nil ? entry.attempts : 0)) + 1 >= Self.outboxRetryBudget {
@@ -1270,6 +1340,8 @@ import TwilDiaryCore
             await TraktDirectStore.shared.check(store: self)
             library = TraktDirectStore.shared.library
         } else {
+            // Not at the same time as another service's read: it was left out, and the edit counted a failed try.
+            await TrackerPreviewStore.shared.untilFree()
             await TrackerPreviewStore.shared.check(tracker, store: self)
             library = TrackerPreviewStore.shared.libraries[tracker]
         }

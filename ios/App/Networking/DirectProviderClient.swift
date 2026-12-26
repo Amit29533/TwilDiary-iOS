@@ -182,8 +182,11 @@ enum DeviceCodePollStatus: Equatable, Sendable {
             throw APIError.rejected(status, message)
         }
         catch APIError.rejected(let status, _) where status == 429 {
-            // Too many requests: wait a moment and try once more.
-            try await Task.sleep(for: .seconds(3))
+            // Too many requests: once more, after the pause it asked for (kept in ProviderCooldowns, so asking
+            // sooner was refused here, and the second try never went). A longer pause says until when.
+            let pause = ProviderCooldowns.until(components.url!)?.timeIntervalSinceNow ?? 3
+            if pause > (partial ? 65 : 10) { try ProviderCooldowns.check(components.url!) }
+            try await Task.sleep(for: .seconds(max(3, pause + 0.5)))
             do { return ServiceIDs.reply(try await send(url: components.url!, method: "POST", headers: writeHeaders, rawBody: sending), adding: prepared.missing) }
             catch APIError.rejected(let again, _) where again == 429 {
                 throw APIError.message("\(name) is busy with another change right now. Try again in a minute.")

@@ -63,7 +63,8 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         let started = Date.now, session = generation, editsAtStart = edits
         defer { if session == generation { running = nil } }
         do {
-            // Edits still waiting go first; while they can't, the phone keeps showing them.
+            // Edits still waiting go first; while they can't, the phone keeps showing them. (Those made for
+            // another account stay for it: they held up this one's, and its reads, for good.)
             if !(pending[tracker] ?? []).isEmpty { guard await sendPending(tracker, store: store, session: session) else { return } }
             if tracker == .simkl { try await checkSimkl(store: store, started: started, session: session, editsAtStart: editsAtStart); return }
             let config = await store.freshProviderConfig(tracker.provider)
@@ -212,8 +213,9 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                 }
             }
         }
-        // Diary anime still waiting to be placed: the next read places more.
-        if read.waiting > 0 { refreshSoon(.simkl, store: store, after: 60) }
+        // Diary anime still waiting to be placed: the next read places more. (Only when this one could:
+        // with the day's allowance kept for sending, it asked every minute and used that up too.)
+        if read.waiting > 0, read.placed { refreshSoon(.simkl, store: store, after: 60) }
     }
     /// Diary anime episodes whose place on Simkl isn't known yet (left out of the comparison).
     private(set) var simklWaiting = 0
@@ -289,6 +291,29 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         let wait = slot.timeIntervalSinceNow
         if wait > 0 { try await Task.sleep(for: .seconds(wait)) }
     }
+    /// The next call of a match, a restore or a Force Match. A short pause the service asked for (WeTrakr
+    /// counts writes by the minute, MDBList requests by the five) is waited out: the run stopped there,
+    /// part sent, and had to be started again.
+    private func turn(_ tracker: MainTracker, session: UUID) async throws {
+        if let host = Self.host(tracker), let until = ProviderCooldowns.until(host), Self.waitsOut(until.timeIntervalSinceNow) {
+            let doing = writeProgress
+            writeProgress = "\(tracker.name) asked to wait a moment; carrying on at \(until.diaryTime())."
+            while until > .now, session == generation, !MatchInBackground.shared.expired {
+                try await Task.sleep(for: .seconds(min(5, max(0.5, until.timeIntervalSinceNow + 0.5))))
+            }
+            if session == generation { writeProgress = doing }
+        }
+        try await pace()
+    }
+    private static func host(_ tracker: MainTracker) -> URL? {
+        switch tracker {
+        case .mdblist: URL(string: "https://api.mdblist.com")
+        case .wetrakr: URL(string: "https://api.wetrakr.com")
+        case .trakt, .simkl: nil
+        }
+    }
+    /// Up to MDBList's five minutes; a longer pause (a day's allowance used up) stops the run, which says until when.
+    nonisolated static func waitsOut(_ seconds: TimeInterval) -> Bool { seconds > 0 && seconds <= 330 }
     /// One per service: an edit goes to several at once, and a single shared re-read would leave
     /// all but the last showing the phone's guess until the next sync.
     @ObservationIgnored private var refreshes: [MainTracker: Task<Void, Never>] = [:]
@@ -339,14 +364,20 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         let destination = DiaryStore.destination(store.providerSettings.config(for: tracker.provider))
         if let merge {
             // A newer choice for the same setting replaces one still waiting (not the one being sent).
-            let sendingNow = sending.contains(tracker) ? pending[tracker]?.first?.id : nil
-            pending[tracker]?.removeAll { $0.merge == merge && $0.id != sendingNow && $0.belongs(to: destination) }
+            pending[tracker]?.removeAll { $0.merge == merge && $0.id != inFlight[tracker] && $0.belongs(to: destination) }
         }
         pending[tracker, default: []].append(PendingWrite(path: path, body: data, merge: merge, destination: destination))
         flush(tracker, store: store)
     }
     private(set) var flushing: Set<MainTracker> = []
     @ObservationIgnored private var sending: Set<MainTracker> = []
+    /// The edit being sent to each service right now.
+    @ObservationIgnored private var inFlight: [MainTracker: String] = [:]
+    /// The next edit for the account signed in (`identity`). One made for another account is passed over;
+    /// one from before accounts were kept apart waits where it is until you've said whose it is.
+    func next(_ tracker: MainTracker, for identity: String?) -> PendingWrite? {
+        pending[tracker]?.first { write in write.destination.map { $0.isEmpty || $0 == identity } ?? true }
+    }
     @ObservationIgnored private var retries: [MainTracker: Int] = [:]
     @ObservationIgnored private var retryTasks: [MainTracker: Task<Void, Never>] = [:]
     func confirmLegacy(_ tracker: MainTracker, ids: Set<String>, destination: String, store: DiaryStore) throws {
@@ -367,20 +398,20 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
               let id = write.id, let identity = DiaryStore.destination(store.providerSettings.config(for: tracker.provider)) else { return }
         guard write.belongs(to: identity) else { return }
         if let failure {
-            guard (pending[tracker] ?? []).isEmpty,
+            guard next(tracker, for: identity) == nil,
                   SyncActivity.shared.failed.contains(where: { $0.id == failure && $0.destination == identity && $0.payload == .tracker(tracker, write) }) else { return }
             var restored = write
             restored.attempts = nil
             restored.lastError = nil
             pending[tracker, default: []].append(restored)
             SyncActivity.shared.remove(failure)
-        } else if pending[tracker]?.first != write { return }
+        } else if next(tracker, for: identity) != write { return }
         let session = generation
         flushing.insert(tracker)
         let sent = await sendPending(tracker, store: store, session: session, only: id)
         guard session == generation else { return }
         flushing.remove(tracker)
-        if sent && (pending[tracker] ?? []).isEmpty { refreshSoon(tracker, store: store) }
+        if sent && next(tracker, for: identity) == nil { refreshSoon(tracker, store: store) }
         else if !sent { retryLater(tracker, store: store) }
     }
 
@@ -388,7 +419,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
     /// By its own name: the tries it has had since you were asked make it no other edit.
     func drop(_ tracker: MainTracker, _ write: PendingWrite) -> SyncDeletion {
         guard let index = pending[tracker]?.firstIndex(where: { write.id == nil ? $0 == write : $0.id == write.id }), let now = pending[tracker]?[index] else { return .gone }
-        guard !(index == 0 && (flushing.contains(tracker) || sending.contains(tracker))) else { return .sending }
+        guard now.id == nil || now.id != inFlight[tracker] else { return .sending }
         guard now.body == write.body, now.path == write.path else { return .changed }
         // Your diary shows it already: read whole next time, so that goes too where it's kept there. (Kept with
         // the copy: closed before that read, the app never read again what this service had no news of.)
@@ -424,10 +455,11 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
     private func sendPending(_ tracker: MainTracker, store: DiaryStore, session: UUID, only: String? = nil) async -> Bool {
         guard !sending.contains(tracker) else { return false }
         sending.insert(tracker)
-        defer { if session == generation { sending.remove(tracker) } }
+        defer { if session == generation { sending.remove(tracker); inFlight[tracker] = nil } }
         let config = await store.freshProviderConfig(tracker.provider)
-        let destination = DiaryStore.destination(config)
-        while let next = pending[tracker]?.first, only == nil || next.id == only {
+        guard session == generation, let destination = DiaryStore.destination(config) else { return false }
+        while let next = self.next(tracker, for: destination), only == nil || next.id == only {
+            inFlight[tracker] = next.id
             @MainActor func failed(_ reason: String) -> Bool {
                 SyncActivity.shared.refused(tracker.provider, .tracker(tracker, next), reason: reason, store: store, destination: destination)
             }
@@ -435,7 +467,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
             do {
                 try await pace()
                 guard session == generation else { return false }
-                guard destination != nil, destination == DiaryStore.destination(store.providerSettings.config(for: tracker.provider)),
+                guard destination == DiaryStore.destination(store.providerSettings.config(for: tracker.provider)),
                       next.belongs(to: destination) else { return false }
                 if SyncActivity.shared.archived(tracker.provider, id: next.id, destination: destination) {
                     pending[tracker]?.removeAll { $0.id == next.id }
@@ -602,6 +634,13 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         save(value, tracker)
         store.applyDiarySource()
     }
+    /// One service is read at a time: another's read under way is waited for. (Asked meanwhile, this one's
+    /// was left out, and the screen kept the phone's guess until the next sync.)
+    func untilFree() async {
+        let session = generation
+        var waited = 0
+        while running != nil, waited < 200, session == generation, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)); waited += 1 }
+    }
     /// A quiet re-read a few seconds after an edit.
     func refreshSoon(_ tracker: MainTracker, store: DiaryStore, after seconds: Double = 10) {
         refreshes[tracker]?.cancel()
@@ -609,6 +648,8 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         refreshes[tracker] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled, session == self.generation else { return }
+            await self.untilFree()
+            guard !Task.isCancelled, session == self.generation else { return }
             await self.check(tracker, store: store)
         }
     }
@@ -642,7 +683,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         do {
             for (index, request) in requests.enumerated() {
                 writeProgress = "Adding \(index + 1) of \(requests.count): \(request.count) \(request.summary)…"
-                try await pace()
+                try await turn(tracker, session: session)
                 guard session == generation else { throw CancellationError() }
                 tally.add(try await store.directClient.write(config, path: request.path, body: request.body, partial: true))
                 sent += request.count
@@ -688,7 +729,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                 if MatchInBackground.shared.expired { throw APIError.message("iOS stopped it while TwilDiary was in the background. Open TwilDiary and match again; only what's still missing is sent.") }
                 MatchInBackground.shared.count(index, of: requests.count)
                 writeProgress = "Sending \(index + 1) of \(requests.count): \(request.count) \(request.summary)…"
-                try await pace()
+                try await turn(tracker, session: session)
                 guard session == generation else { return }
                 let reply = try await store.directClient.write(config, path: request.path, body: request.body, partial: true)
                 sent += request.count
@@ -746,8 +787,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
     private func readFresh(_ tracker: MainTracker, store: DiaryStore, full: Bool) async -> Bool {
         let session = generation
         for attempt in 0..<2 {
-            var waited = 0
-            while running != nil, waited < 200, session == generation { try? await Task.sleep(for: .milliseconds(300)); waited += 1 }
+            await untilFree()
             guard session == generation else { return false }
             if full { libraries[tracker]?.activities = nil }
             let before = readCounts[tracker, default: 0]
@@ -791,8 +831,9 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                 errors[tracker] = "Your diary is empty here, so Force Match would take everything off \(tracker.name). Nothing was changed."
                 return nil
             }
-            let holds = (store.diaryService ?? .trakt).capabilities
-            return await Task.detached(priority: .userInitiated) {
+            var holds = (store.diaryService ?? .trakt).capabilities
+            holds.holdsDroppedFilms = true  // The phone keeps them itself where the service can't.
+            return await Task.detached(priority: .userInitiated) { [holds] in
                 ForceMatchPlan.make(target: service, tracker: tracker, source: diary, sourceHolds: holds,
                                     keep: ForceMatchPlan.keepTokens(diary.activeTitles))
             }.value
@@ -970,7 +1011,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                 do {
                     let reply: Data
                     if let config {
-                        try await pace()
+                        try await turn(plan.tracker, session: session)
                         guard session == generation else { throw CancellationError() }
                         if request.method == "DELETE" { reply = try await store.directClient.read(config, path: request.path, method: "DELETE") }
                         else { reply = try await store.directClient.write(config, path: request.path, body: request.body ?? Data(), partial: true) }
@@ -1081,6 +1122,8 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
                 if result.needsFullRead { mustReadAll = true; break }
                 nextMark = result.mark ?? nextMark
                 if result.entries < 1000 { break }
+                // More than this reads in one go: the lists instead (the rest was never read until something changed again).
+                if page == 20 { mustReadAll = true }
             }
         }
         var fetched: [TraktDomain] = mustReadAll ? [.history, .ratings, .watchlist, .favorites, .dropped] : (nextMark != mark ? [.history] : [])
@@ -1164,6 +1207,22 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
     private func save(_ library: TraktLibrary, _ tracker: MainTracker) {
         BackgroundFiles.save(library, to: file(tracker), protected: true, excludeFolderFromBackup: true)
     }
+    /// Another account signed in to this service: the last one's copy goes, and so does anything running for
+    /// it. Only what changed since was read on top of that copy, so one account's diary was shown, and
+    /// matched, with the other's changes. Edits waiting for either account stay.
+    func forgetCopy(_ tracker: MainTracker) {
+        generation = UUID()
+        for task in refreshes.values { task.cancel() }
+        for task in retryTasks.values { task.cancel() }
+        refreshes = [:]; retryTasks = [:]; retries = [:]
+        running = nil; writing = nil; writeProgress = nil
+        flushing = []; sending = []; inFlight = [:]
+        libraries[tracker] = nil; reports[tracker] = nil; errors[tracker] = nil; writeResults[tracker] = nil; plans[tracker] = nil
+        if tracker == .simkl { simklWaiting = 0 }
+        MatchLedger.clear(tracker)
+        BackgroundFiles.cancel(file(tracker))
+        try? FileManager.default.removeItem(at: file(tracker))
+    }
     /// Sign-out: these copies are diary data, so they go with the diary.
     /// Anything already running for this account can no longer save or show its results.
     func forget() {
@@ -1174,7 +1233,7 @@ private func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) as
         libraries = [:]; reports = [:]; errors = [:]; writeResults = [:]; plans = [:]; pending = [:]
         for tracker in MainTracker.others { MatchLedger.clear(tracker) }
         BackgroundFiles.cancel(folder: folder)
-        flushing = []; sending = []; retries = [:]
+        flushing = []; sending = []; inFlight = [:]; retries = [:]
         for task in retryTasks.values { task.cancel() }
         retryTasks = [:]
         try? FileManager.default.removeItem(at: folder)

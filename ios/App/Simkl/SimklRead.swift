@@ -12,14 +12,17 @@ struct SimklPlacement: Codable, Equatable, Sendable {
     /// The placing rules it was made with; older ones are placed again. 2: air dates filled from
     /// TMDB, and the episode titled the same comes before the date. 3: a film goes only into an
     /// entry that is one. 4: a film entry in parts, on the part titled as the film. 5: a special
-    /// titled the same comes before the date too. 6: the anime map asked first (2026-11-15).
+    /// titled the same comes before the date too. 6: the anime map asked first (2026-11-15). 7: "not on
+    /// Simkl" only when Simkl said so; before, a look-up it never answered was kept as that, for good, so
+    /// each of those is looked for once more.
     var rule: Int? = nil
-    static let currentRule = 6
+    static let currentRule = 7
     /// Made with rules that still stand, for the diary's `key`: 5 and 6; 4 except for specials (5
     /// changed only them). One made before the map is placed again only where the map disagrees
     /// (`SimklMirror.settled`): placing again costs Simkl's daily allowance.
     func isCurrent(for key: String) -> Bool {
         guard let rule else { return false }
+        if rule < 7, entry == nil { return false }
         if rule >= 5 { return true }
         let parts = key.split(separator: ":")
         return rule == 4 && !(parts.count == 3 && parts[1] == "0")

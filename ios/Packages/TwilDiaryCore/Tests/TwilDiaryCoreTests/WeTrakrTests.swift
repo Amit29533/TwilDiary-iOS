@@ -54,6 +54,9 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
     // The same page again (an overlapping re-read) changes nothing.
     let again = try WeTrakrDecode.applyJournal(page, to: &library, seen: &seen)
     #expect(again.applied == 0 && library.plays.count == 2)
+    // A play moved to another time there: the copy has the new time, once.
+    let moved = try WeTrakrDecode.applyJournal(data(#"{"journal":[{"entry_id":"h","category":"watched","status":"updated","action_at":"2026-09-26T10:00:00Z","type":"movie","id":126,"ids":{"tmdb":155},"play_id":"p1","watched_at":"2026-09-20T18:00:00.000Z"}]}"#), to: &library, seen: &seen)
+    #expect(moved.applied == 1 && library.plays.filter { $0.remoteId == "p1" }.map(\.watchedAt) == ["2026-09-20T18:00:00.000Z"])
     // An episode of an unknown show can't be placed.
     let unknown = try WeTrakrDecode.applyJournal(data(#"{"journal":[{"entry_id":"g","category":"watched","status":"added","action_at":"2026-09-27T00:00:00Z","type":"episode","media_id":9,"season_number":1,"number":1,"play_id":"p3"}]}"#), to: &library, seen: &seen)
     #expect(unknown.needsFullRead)
@@ -77,8 +80,9 @@ private func data(_ text: String) -> Data { Data(text.utf8) }
     let planned = SyncOutboxEntry(createdAt: "x", mutation: .patchTitle(titleId: movie.id, expectedVersion: 1, status: "planned", score: nil, clearScore: false,
         favorite: true, queued: nil, notes: nil), pendingProviders: [.wetrakr])
     let edits = ProviderDeliveryPlanner.plan(planned, provider: .wetrakr, in: base).deliveries
-    #expect(edits.map(\.path) == ["/sync/tracking", "/sync/favorites"])
-    #expect(((edits[0].body["movies"] as? [[String: Any]])?.first?["status"] as? String) == "planning")
+    // Off Dropped first (nothing changes when it isn't there), then onto Planning.
+    #expect(edits.map(\.path) == ["/sync/tracking/remove", "/sync/tracking", "/sync/favorites"])
+    #expect(edits.prefix(2).map { ($0.body["movies"] as? [[String: Any]])?.first?["status"] as? String } == ["dropped", "planning"])
     #expect(ProviderDeliveryPlanner.confirms(data(#"{"added":{"total":1,"movies":1},"notFound":{"movies":[]},"errored":{}}"#)))
     #expect(!ProviderDeliveryPlanner.confirms(data(#"{"added":{"total":0},"notFound":{"movies":[{"ids":{"tmdb":1}}]}}"#)))
     #expect(!ProviderDeliveryPlanner.confirms(data(#"{"added":{"total":0},"errored":{"movies":[{"error":"Already watched!"}]}}"#)))
