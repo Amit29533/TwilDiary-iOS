@@ -74,3 +74,9 @@ private func event(_ id: String, title: String, recorded: String, watched: Strin
     #expect(GlanceCardText.movie(watched: true, runtimeMinutes: 114).timeLeft == nil)
     #expect(GlanceCardText.movie(watched: false, runtimeMinutes: nil).timeLeft == "Time unknown")
 }
+
+@Test func whatsLeftIsSaidOnce() {
+    #expect(GlanceCardText.left(watched: 1, total: 8, minutes: 252) == "7 left · 4h 12m")
+    #expect(GlanceCardText.left(watched: 1, total: 35, minutes: nil) == "34 left"); #expect(GlanceCardText.left(watched: 1, total: 35, minutes: 0) == "34 left")
+    #expect(GlanceCardText.left(watched: 8, total: 8, minutes: nil) == nil); #expect(GlanceCardText.left(watched: 0, total: 0, minutes: 45) == "45m left")
+}

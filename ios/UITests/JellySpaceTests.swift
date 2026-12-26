@@ -39,7 +39,7 @@ import XCTest
         app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-design-data", "-theme", "native", "-nativeAppearance", look] + extra
         app.launch()
-        let home = app.tabBars.buttons["Home"]
+        let home = app.appTabBars.buttons["Home"]
         XCTAssertTrue(home.waitForExistence(timeout: 30))
         home.tap()
         app.buttons["random-pick-logo"].waitAndTap()
@@ -65,7 +65,7 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Connection"].waitForExistence(timeout: 5))
     }
     private func back() { app.navigationBars.buttons.element(boundBy: 0).tap(); rest(0.7) }
-    private func tab(_ name: String) { app.tabBars.buttons[name].waitAndTap(); rest(0.6) }
+    private func tab(_ name: String) { app.appTabBars.buttons[name].waitAndTap(); rest(0.6) }
     /// The player's ✕. (A tap as the controls fade only brings them back, so it's asked again.)
     private func close(backTo page: XCUIElement) {
         let cross = app.buttons["jellyspace-close"]
@@ -106,8 +106,8 @@ import XCTest
     func testTheTabsAndTheirPages() throws {
         try open()
         rest(4); capture("Home 1")
-        XCTAssertTrue(app.tabBars.buttons["My List"].exists); XCTAssertTrue(app.tabBars.buttons["Diary"].exists)
-        XCTAssertFalse(app.tabBars.buttons["Glance"].exists, "The diary's tabs are away while JellySpace is open")
+        XCTAssertTrue(app.appTabBars.buttons["My List"].exists); XCTAssertTrue(app.appTabBars.buttons["Diary"].exists)
+        XCTAssertFalse(app.appTabBars.buttons["Glance"].exists, "The diary's tabs are away while JellySpace is open")
         for page in 2...6 { app.swipeUp(velocity: .slow); rest(1.2); capture("Home \(page)") }
         tab("Library"); rest(3); capture("Library")
         app.swipeUp(velocity: .slow); rest(1); capture("Library 2")
@@ -117,7 +117,7 @@ import XCTest
         XCTAssertTrue(films.waitForExistence(timeout: 5), "Films, back at the top"); XCTAssertGreaterThan(films.frame.height, 60)
         films.waitAndTap(); rest(2.5); capture("Films")
         app.swipeUp(velocity: .slow); rest(1.2); capture("Films 2")
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-all-'")).firstMatch.exists, "Straight to its rows")
+        XCTAssertTrue(app.descendants(matching: .any)["jellyspace-more-All Films"].firstMatch.exists, "All of it, a row like the others")
         let all = app.descendants(matching: .any)["jellyspace-more-Recently added"].firstMatch
         reveal(all); all.tap(); rest(2.5); capture("Films all")
         let letters = app.descendants(matching: .any)["jellyspace-letters"].firstMatch
@@ -132,8 +132,29 @@ import XCTest
         search("dun"); rest(1); capture("Search typed")
         app.textFields["Search Jellyfin"].firstMatch.typeText("\n"); rest(1.5); capture("Search results")
         tab("Diary")
-        XCTAssertTrue(app.tabBars.buttons["Glance"].waitForExistence(timeout: 5), "Diary goes back to the diary's own tabs")
+        XCTAssertTrue(app.appTabBars.buttons["Glance"].waitForExistence(timeout: 5), "Diary goes back to the diary's own tabs")
         capture("Back in the diary")
+    }
+
+    /// A library behind its chip starts with "All Shows", a row like the others, whose arrow opens all of them (owner, 25 Dec 2026).
+    func testALibraryStartsWithAllOfIt() throws {
+        try open(); rest(3)
+        // The pages' names, as the diary's: the chosen one lit, each easy to hit; a library's, held, can be hidden.
+        let first = app.buttons["jellyspace-for-you"], shows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-library-' AND label == 'Shows'")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10)); XCTAssertTrue(first.isSelected); XCTAssertFalse(shows.isSelected); capture("Home names")
+        for name in [first, shows] { XCTAssertGreaterThanOrEqual(name.frame.height, 44); XCTAssertGreaterThanOrEqual(name.frame.width, 44) }
+        shows.press(forDuration: 1); XCTAssertTrue(app.buttons["Hide library"].waitForExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap(); XCTAssertTrue(app.buttons["Hide library"].waitForNonExistence(timeout: 3)); rest(0.6)
+        shows.waitAndTap(); XCTAssertTrue(shows.isSelected); XCTAssertFalse(first.isSelected)
+        let all = app.descendants(matching: .any)["jellyspace-more-All Shows"].firstMatch, top = app.staticTexts["Top picks in Shows"].firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 10)); XCTAssertEqual(all.label, "View all Shows")
+        XCTAssertTrue(app.staticTexts["All Shows"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-all-'")).firstMatch.exists, "The blue link has gone")
+        XCTAssertTrue(top.waitForExistence(timeout: 20)); XCTAssertGreaterThan(top.frame.minY, all.frame.maxY + 150, "Posters between them")
+        rest(2); capture("All row"); app.swipeUp(velocity: .slow); rest(1); capture("All row 2"); app.swipeDown(velocity: .fast); rest(0.8)
+        all.tap()
+        XCTAssertTrue(app.staticTexts["jellyspace-grid-count"].waitForExistence(timeout: 10), "How many there are, on the page it opens"); rest(1.5); capture("All row opened")
+        back(); XCTAssertTrue(all.waitForExistence(timeout: 5))
     }
 
     /// The same pages by day, and with the largest text: pictures to look at, and every tab still there to tap.
@@ -156,6 +177,14 @@ import XCTest
         let dune = try id("Movie", "Dune: Part Two")
         search("Dune\n")
         item(dune).waitAndTap(); rest(3); capture("Film")
+        // One line of facts, then Play with what's beside it on one row, and the file's picture and sound under it.
+        let facts = app.descendants(matching: .any)["jellyspace-detail-facts"].firstMatch, play = app.buttons["jellyspace-detail-play"], list = app.buttons["jellyspace-detail-my-list"]
+        XCTAssertTrue(facts.waitForExistence(timeout: 5)); XCTAssertTrue(facts.label.hasPrefix("2024 · "), facts.label); XCTAssertTrue(facts.label.contains("Science Fiction"), facts.label)
+        XCTAssertEqual(play.frame.midY, list.frame.midY, accuracy: 1); XCTAssertGreaterThan(play.frame.width, 200); XCTAssertLessThan(play.frame.maxX, list.frame.minX)
+        let trailer = app.buttons["jellyspace-detail-trailer"]
+        if trailer.exists { XCTAssertEqual(trailer.frame.midY, play.frame.midY, accuracy: 1); XCTAssertGreaterThanOrEqual(trailer.frame.width, 44) }
+        let sound = app.descendants(matching: .any)["jellyspace-detail-tracks"].firstMatch
+        XCTAssertTrue((sound.value as? String ?? "").hasPrefix("720p · "), "\(sound.value ?? "")"); XCTAssertLessThan(sound.frame.minY - play.frame.maxY, 24)
         app.swipeUp(velocity: .slow); rest(1); capture("Film 2")
         app.swipeUp(velocity: .slow); rest(1); capture("Film 3")
         app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast); rest(0.8)
@@ -165,7 +194,7 @@ import XCTest
         let tracks = app.descendants(matching: .any)["jellyspace-detail-tracks"].firstMatch
         if tracks.exists { tracks.tap(); rest(1); capture("Film tracks"); app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap(); rest(0.6) }
         app.descendants(matching: .any)["jellyspace-detail-more"].firstMatch.waitAndTap(); rest(0.8); capture("Film more")
-        XCTAssertTrue(app.buttons["Download"].exists)
+        XCTAssertTrue(app.buttons["Share"].exists)
     }
 
     func testAShowsPage() throws {
@@ -175,7 +204,82 @@ import XCTest
         item(show).waitAndTap(); rest(3); capture("Show")
         app.swipeUp(velocity: .slow); rest(1); capture("Show 2")
         app.descendants(matching: .any)["jellyspace-detail-more"].firstMatch.waitAndTap(); rest(0.8); capture("Show more")
-        XCTAssertTrue(app.buttons["Shuffle episodes"].exists); XCTAssertTrue(app.buttons["jellyspace-download-season"].exists)
+        XCTAssertTrue(app.buttons["Shuffle episodes"].exists); XCTAssertTrue(app.buttons["Share"].exists)
+    }
+
+    /// In Continue Watching the picture plays, and the name under it opens the show's or film's page (owner, 25 Dec 2026).
+    func testContinueWatchingPlaysOrOpensThePage() throws {
+        try open(); rest(3)
+        let show = app.buttons["Open Silo"].firstMatch
+        reveal(show); XCTAssertTrue(show.waitForExistence(timeout: 10)); capture("Continue watching")
+        let picture = app.buttons[show.identifier.replacingOccurrences(of: "jellyspace-wide-page-", with: "jellyspace-wide-")]
+        XCTAssertTrue(picture.label.hasPrefix("Play "), picture.label); XCTAssertGreaterThanOrEqual(show.frame.minY, picture.frame.maxY - 1); XCTAssertGreaterThanOrEqual(show.frame.height, 44)
+        show.tap()
+        XCTAssertTrue(app.buttons["jellyspace-detail-play"].waitForExistence(timeout: 10), "The show's page"); XCTAssertFalse(app.buttons["jellyspace-close"].exists, "Nothing plays"); rest(1.5); capture("Opened from its name")
+        back(); XCTAssertTrue(picture.waitForExistence(timeout: 5))
+        picture.tap()
+        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 25), "It plays"); rest(1)
+        close(backTo: picture)
+        // Held, either part has the menu.
+        show.press(forDuration: 1.2); XCTAssertTrue(app.buttons["Remove from Continue Watching"].waitForExistence(timeout: 4)); capture("Continue watching held")
+    }
+
+    /// My List takes titles you add: + beside Play on a title's page, or a held poster (owner, 25 Dec 2026).
+    func testATitleYouAddIsInMyList() throws {
+        try open()
+        let film = try id("Movie", "Past Lives"), row = app.descendants(matching: .any)["jellyspace-more-Added by you"].firstMatch
+        search("Past Lives\n"); item(film).waitAndTap()
+        let add = app.buttons["jellyspace-detail-my-list"], play = app.buttons["jellyspace-detail-play"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10)); rest(1.5)
+        // What an earlier run left.
+        if add.label.hasPrefix("Remove") { add.tap(); rest(0.6) }
+        XCTAssertEqual(add.label, "Add Past Lives to My List"); XCTAssertEqual(add.frame.height, play.frame.height, accuracy: 1); XCTAssertEqual(add.frame.midY, play.frame.midY, accuracy: 1)
+        XCTAssertGreaterThan(add.frame.minX, play.frame.maxX); XCTAssertGreaterThanOrEqual(add.frame.width, 44); capture("My List add")
+        add.tap(); rest(0.5); XCTAssertEqual(add.label, "Remove Past Lives from My List"); capture("My List added")
+        tab("My List")
+        XCTAssertTrue(row.waitForExistence(timeout: 10)); rest(1.5); capture("My List with yours")
+        // Its poster in the row under the heading (it can be in Favourites below too).
+        func yours() -> XCUIElement? { app.buttons.matching(identifier: "jellyspace-title-" + film).allElementsBoundByIndex.first { $0.exists && $0.frame.minY > row.frame.minY && $0.frame.minY < row.frame.maxY + 60 } }
+        let poster = try XCTUnwrap(yours(), "The film is in the row")
+        poster.press(forDuration: 1.2); XCTAssertTrue(app.buttons["Remove from My List"].waitForExistence(timeout: 4)); capture("My List held")
+        app.buttons["Remove from My List"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 6), "The last one taken off, the row goes")
+        // An episode's card adds its show.
+        tab("Home"); rest(2)
+        let show = app.buttons["Open Silo"].firstMatch
+        reveal(show); show.press(forDuration: 1.2); app.buttons["Add to My List"].firstMatch.waitAndTap(); rest(1)
+        tab("My List"); XCTAssertTrue(row.waitForExistence(timeout: 10)); rest(1); capture("My List with a show")
+        row.tap(); rest(2); capture("My List yours opened")
+        let opened = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'jellyspace-title-'")).firstMatch
+        opened.press(forDuration: 1.2); app.buttons["Remove from My List"].firstMatch.waitAndTap(); rest(1)
+        back(); XCTAssertTrue(row.waitForNonExistence(timeout: 6))
+    }
+
+    /// Download is under the story where Share was: a film at a tap, a show asks what.
+    func testTheDownloadButtonOnATitlesPage() throws {
+        try open()
+        let film = try id("Movie", "Past Lives"), show = try id("Series", "Severance")
+        let download = app.descendants(matching: .any)["jellyspace-detail-download"].firstMatch
+        func starts(_ words: String) -> NSPredicate { NSPredicate(format: "label BEGINSWITH %@", words) }
+        search("Past Lives\n"); item(film).waitAndTap(); rest(3); reveal(download)
+        // What an earlier run left.
+        if download.label.hasPrefix("Downloaded") { download.tap(); app.buttons["Remove download"].firstMatch.waitAndTap(); rest(1) }
+        XCTAssertEqual(download.label, "Download Past Lives"); XCTAssertFalse(app.buttons["Share Past Lives"].exists); capture("Film download")
+        download.tap(); rest(0.4); capture("Film downloading")
+        expectation(for: starts("Downloaded"), evaluatedWith: download); waitForExpectations(timeout: 60); rest(0.6); capture("Film downloaded")
+        download.tap(); rest(0.6); capture("Film downloaded menu"); app.buttons["Remove download"].firstMatch.waitAndTap()
+        expectation(for: NSPredicate(format: "label == 'Download Past Lives'"), evaluatedWith: download); waitForExpectations(timeout: 6)
+        back()
+        app.textFields["Search Jellyfin"].firstMatch.waitAndTap(); if app.buttons["Clear search"].exists { app.buttons["Clear search"].tap() }
+        app.textFields["Search Jellyfin"].firstMatch.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + "Severance\n"); rest(1.5)
+        item(show).waitAndTap(); rest(3); reveal(download)
+        download.tap(); let next = app.buttons["jellyspace-download-next"], season = app.buttons["jellyspace-download-season"], remove = app.buttons["Remove season’s downloads"]
+        XCTAssertTrue(next.waitForExistence(timeout: 4) || remove.exists); capture("Show download")
+        if remove.exists { remove.tap(); rest(1); download.tap(); XCTAssertTrue(next.waitForExistence(timeout: 4)) }
+        XCTAssertTrue(season.exists); next.tap()
+        expectation(for: NSPredicate(format: "value BEGINSWITH '1 of '"), evaluatedWith: download); waitForExpectations(timeout: 60); rest(0.6); capture("Show one downloaded")
+        download.tap(); XCTAssertFalse(next.waitForExistence(timeout: 1.5), "It's here already"); remove.waitAndTap(); rest(0.8)
+        XCTAssertEqual(download.label, "Download Severance"); XCTAssertEqual(download.value as? String ?? "", "")
     }
 
     // MARK: Playing
@@ -228,7 +332,7 @@ import XCTest
         let bar = app.otherElements["Position"].firstMatch
         // More while it plays: the menu opens over the video, which carries on where it is. (A tap as the
         // controls fade only brings them back, so it's asked again.)
-        let row = app.buttons["Unlock rotation"].firstMatch
+        let row = app.moreRow("Size")
         var before = 0
         for _ in 0..<4 where !row.exists {
             if !more.exists || !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }
@@ -285,23 +389,28 @@ import XCTest
         }
         XCTAssertTrue(play.exists, "Pause")
         let tracks = app.buttons["jellyspace-tracks"]
+        // A row each, with what's on: the subtitles' own tracks are behind theirs, without the audio's.
         tracks.waitAndTap(); rest(1); capture("Player tracks")
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'English' AND NOT label CONTAINS 'AAC' AND NOT label CONTAINS 'Stereo'")).firstMatch.waitAndTap(); rest(1.5)
+        XCTAssertTrue(app.moreRow("Subtitles").exists); XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'AAC' OR label CONTAINS 'Stereo'")).firstMatch.exists, "No track beside the rows")
+        app.moreRow("Subtitles").tap(); rest(0.8); capture("Player subtitles")
+        XCTAssertTrue(app.buttons["Off"].firstMatch.exists); XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Stereo'")).firstMatch.exists)
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'English'")).firstMatch.waitAndTap(); rest(1.5)
         tracks.waitAndTap(); rest(0.6)
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Second subtitles'")).firstMatch.waitAndTap(); rest(0.8); capture("Player second subtitles")
+        XCTAssertTrue(app.moreRow("Subtitles").label.hasPrefix("Subtitles (English"), app.moreRow("Subtitles").label)
+        app.moreRow("Second subtitles").tap(); rest(0.8); capture("Player second subtitles")
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Spanish'")).firstMatch.waitAndTap(); rest(1.5)
         if !bar.exists { picture.tap(); rest(0.6) }
         play.waitAndTap(); rest(5)
         let second = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Guardé la carta'")).firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 8), "The second language's line"); capture("Player two languages")
         // Quality, under More.
-        let more = app.buttons["jellyspace-settings"], quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Quality'")).firstMatch
-        for _ in 0..<4 where !quality.exists {
+        let more = app.buttons["jellyspace-settings"], size = app.moreRow("Size")
+        for _ in 0..<4 where !size.exists {
             if !more.exists || !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }
             if more.exists { more.tap() }
-            if quality.waitForExistence(timeout: 3) { break }
+            if size.waitForExistence(timeout: 3) { break }
         }
-        quality.waitAndTap(); rest(0.8); capture("Player quality")
+        app.reachMoreRow("Quality").tap(); rest(0.8); capture("Player quality")
         for _ in 0..<2 { away.tap(); rest(0.8) }
         // The credits: how was it?
         if !bar.exists || !bar.isHittable { picture.tap(); _ = bar.waitForExistence(timeout: 3) }
@@ -326,28 +435,28 @@ import XCTest
         app.buttons["jellyspace-detail-play"].waitAndTap()
         let pause = app.buttons["Pause"].firstMatch, picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.3)), away = app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5))
         XCTAssertTrue(pause.waitForExistence(timeout: 25), "It never played"); rest(4)
-        let more = app.buttons["jellyspace-settings"], quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Quality'")).firstMatch
-        for _ in 0..<5 where !quality.exists {
+        let more = app.buttons["jellyspace-settings"], size = app.moreRow("Size")
+        for _ in 0..<5 where !size.exists {
             if !more.exists || !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }
             if more.exists { more.tap() }
-            if quality.waitForExistence(timeout: 3) { break }
+            if size.waitForExistence(timeout: 3) { break }
         }
         // 1080p is more than this 720p video has: it plays on as it is, not opened again.
         let bar = app.otherElements["Position"].firstMatch
         func streams() throws -> Int { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(ask("__log"))) as? [[String]]).filter { $0[1].hasSuffix("PlaybackInfo") || $0[1].hasSuffix("master.m3u8") }.count }
         let opened = try streams()
-        quality.waitAndTap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '1080p'")).firstMatch.waitAndTap(); rest(2); away.tap(); rest(1)
+        app.reachMoreRow("Quality").tap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '1080p'")).firstMatch.waitAndTap(); rest(2); away.tap(); rest(1)
         XCTAssertEqual(try streams(), opened, "Nothing was opened again")
         // On to the middle; at 480p it goes on from there, and keeps going.
         func up() { for _ in 0..<4 where !bar.exists || !bar.isHittable { picture.tap(); if bar.waitForExistence(timeout: 2) { break } } }
         up(); bar.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.1, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))); rest(2)
         up(); let before = seconds(bar); XCTAssertGreaterThan(before, 45)
-        for _ in 0..<5 where !quality.exists {
+        for _ in 0..<5 where !size.exists {
             if !more.exists || !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }
             if more.exists { more.tap() }
-            if quality.waitForExistence(timeout: 3) { break }
+            if size.waitForExistence(timeout: 3) { break }
         }
-        quality.waitAndTap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch.waitAndTap(); rest(6)
+        app.reachMoreRow("Quality").tap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch.waitAndTap(); rest(6)
         let stopped = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'stopped'")).firstMatch
         capture("Player at 480p"); XCTAssertFalse(stopped.exists, stopped.exists ? stopped.label : "")
         away.tap()
@@ -374,8 +483,8 @@ import XCTest
         XCTAssertTrue(item(film).waitForExistence(timeout: 10)); item(film).press(forDuration: 1.2)
         app.buttons["Play"].firstMatch.waitAndTap()
         XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 25), "Play in a poster’s menu"); rest(1.5)
-        close(backTo: app.tabBars.buttons["My List"]); capture("My List after playing")
-        XCTAssertTrue(app.tabBars.buttons["My List"].isSelected)
+        close(backTo: app.appTabBars.buttons["My List"]); capture("My List after playing")
+        XCTAssertTrue(app.appTabBars.buttons["My List"].isSelected)
         search("Severance\n")
         item(show).waitAndTap(); rest(2)
         let more = app.descendants(matching: .any)["jellyspace-detail-more"].firstMatch
@@ -395,7 +504,7 @@ import XCTest
         let turned = Date.now.addingTimeInterval(4)
         while Date.now < turned, app.frame.width < app.frame.height { rest(0.1) }
         XCTAssertGreaterThan(app.frame.width, app.frame.height, "Sideways as it opens")
-        let pause = app.buttons["Pause"].firstMatch, play = app.buttons["Play"].firstMatch, more = app.buttons["jellyspace-settings"], unlock = app.buttons["Unlock rotation"].firstMatch
+        let pause = app.buttons["Pause"].firstMatch, play = app.buttons["Play"].firstMatch, more = app.buttons["jellyspace-settings"], size = app.moreRow("Size")
         let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.3))
         XCTAssertTrue(pause.waitForExistence(timeout: 25), "It never played"); rest(3)
         for _ in 0..<4 where !play.exists {
@@ -416,7 +525,7 @@ import XCTest
             if skip.exists { XCTAssertLessThan(sound.frame.maxY, skip.frame.minY, "Clear of Skip Intro, " + way) }
         }
         levels("sideways")
-        more.waitAndTap(); unlock.waitAndTap(); rest(1)
+        more.waitAndTap(); app.choose("Off", for: "Rotation lock"); rest(1)
         XCUIDevice.shared.orientation = .landscapeLeft; rest(1); XCUIDevice.shared.orientation = .portrait; rest(1.5)
         defer { XCUIDevice.shared.orientation = .portrait }
         XCTAssertLessThan(app.frame.width, app.frame.height); capture("Player upright"); levels("upright")
@@ -434,10 +543,9 @@ import XCTest
         }
         // Locked upright, another quality (another size of picture) leaves it upright.
         func menu(_ row: XCUIElement) { for _ in 0..<4 where !row.exists { if !more.isHittable { picture.tap(); _ = more.waitForExistence(timeout: 3) }; more.tap(); if row.waitForExistence(timeout: 3) { break } } }
-        let hold = app.buttons["Lock rotation"].firstMatch, quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Quality'")).firstMatch
-        menu(hold); hold.waitAndTap(); rest(1); menu(quality); quality.waitAndTap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch.waitAndTap(); rest(7)
+        menu(size); app.choose("On", for: "Rotation lock"); rest(1); menu(size); app.reachMoreRow("Quality").tap(); app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch.waitAndTap(); rest(7)
         XCTAssertLessThan(app.frame.width, app.frame.height, "Locked stays locked"); capture("Player locked upright")
-        menu(unlock); unlock.waitAndTap(); rest(1)
+        menu(size); app.choose("Off", for: "Rotation lock"); rest(1)
         XCUIDevice.shared.orientation = .landscapeLeft; rest(1.5)
         XCTAssertGreaterThan(app.frame.width, app.frame.height); XCTAssertEqual(tracks.frame.width, wide, accuracy: 2, "Named again"); capture("Player sideways again")
         XCUIDevice.shared.orientation = .portrait; rest(1)
@@ -455,7 +563,7 @@ import XCTest
         app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-design-data", "-theme", "native", "-nativeAppearance", "dark", "--ui-jelly-ports=\(port),9,8099"]
         app.launch()
-        app.tabBars.buttons["Home"].waitAndTap(timeout: 30)
+        app.appTabBars.buttons["Home"].waitAndTap(timeout: 30)
         app.buttons["random-pick-logo"].waitAndTap()
         app.buttons["jellyspace-connect"].firstMatch.waitAndTap()
         let home = app.buttons["jellyspace-found-Living Room"], cabin = app.buttons["jellyspace-found-Cabin"]
@@ -520,7 +628,8 @@ import XCTest
         XCTAssertFalse(app.staticTexts["Downloads"].exists, "Nothing downloaded, no row")
         // Both from My List's favourites: a season from its show's page, a film from its poster's menu.
         reveal(item(show)); item(show).tap(); rest(2)
-        app.descendants(matching: .any)["jellyspace-detail-more"].firstMatch.waitAndTap(); app.buttons["jellyspace-download-season"].waitAndTap(); rest(1); back()
+        let download = app.descendants(matching: .any)["jellyspace-detail-download"].firstMatch
+        reveal(download); download.waitAndTap(); app.buttons["jellyspace-download-season"].waitAndTap(); rest(1); back()
         // (On a busy Mac a long press can come out as a tap, and opens the film.)
         reveal(item(film))
         for _ in 0..<3 {

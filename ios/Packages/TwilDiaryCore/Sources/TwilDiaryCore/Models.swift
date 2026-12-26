@@ -215,6 +215,19 @@ public enum DiaryDate {
         let parts = calendar(timeZone: timeZone).dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
+    /// "Today", "Yesterday", the day's name for a week, then "18 Dec" (with the year when it isn't this one).
+    public static func dayName(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        let style = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
+        switch days {
+        case 0: return "Today"
+        case 1: return "Yesterday"
+        case 2...6: return date.formatted(style.weekday(.wide))
+        default:
+            let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+            return date.formatted(sameYear ? style.day().month(.abbreviated) : style.day().month(.abbreviated).year())
+        }
+    }
     public static func duration(_ minutes: Int) -> String {
         if minutes < 60 { return "\(minutes)m" }
         return minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"

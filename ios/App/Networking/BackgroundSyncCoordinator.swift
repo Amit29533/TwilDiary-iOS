@@ -40,23 +40,33 @@ import BackgroundTasks
         #endif
         hasRegisteredBGTasks = true
         #if canImport(BackgroundTasks)
-        struct UncheckedBGTask: @unchecked Sendable { let value: BGTask }
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskIdentifier, using: nil) { rawTask in
-            let wrapped = UncheckedBGTask(value: rawTask)
-            Task { @MainActor in
-                await Self.shared.handleAppRefresh(task: wrapped.value, store: store)
-            }
-        }
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.outboxTaskIdentifier, using: nil) { rawTask in
-            let wrapped = UncheckedBGTask(value: rawTask)
-            Task { @MainActor in
-                await Self.shared.handleOutboxProcessing(task: wrapped.value, store: store)
-            }
-        }
+        Self.register(Self.refreshTaskIdentifier) { await Self.shared.handleAppRefresh(task: $0, store: store) }
+        Self.register(Self.outboxTaskIdentifier) { await Self.shared.handleOutboxProcessing(task: $0, store: store) }
         // Force Match and the other matches register their own background task when they start
         // (see MatchInBackground.begin).
         #endif
     }
+
+    #if canImport(BackgroundTasks)
+    /// Made outside the main actor, as MatchInBackground's are: iOS calls these on a queue of its own, and a closure of
+    /// the main actor called there ends the app under Swift 6. (These two were, so a sync iOS woke the app for ended in a
+    /// crash instead: found 26 Dec 2026.) Each goes to the main actor by itself.
+    private nonisolated static func register(_ identifier: String, _ run: @escaping @MainActor @Sendable (BGTask) async -> Void) {
+        struct Unchecked: @unchecked Sendable { let task: BGTask }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { raw in
+            let wrapped = Unchecked(task: raw)
+            Task { @MainActor in await run(wrapped.task) }
+        }
+    }
+    /// "Time's up", from iOS's queue too: the work is stopped and the task said done at once.
+    nonisolated static func expiry(_ work: Task<Void, Never>, finish: @escaping @Sendable () -> Void, then: @escaping @MainActor @Sendable () -> Void) -> @Sendable () -> Void {
+        {
+            work.cancel()
+            Task { @MainActor in then() }
+            finish()
+        }
+    }
+    #endif
 
     /// Schedules background refresh and outbox processing tasks with `BGTaskScheduler`.
     func scheduleBackgroundTasks(store: DiaryStore) {
@@ -190,11 +200,7 @@ import BackgroundTasks
         // once the work had unwound, and a request slow to notice the cancel kept iOS waiting past its
         // limit, which ends the app.
         let finisher = BackgroundTaskFinisher(task)
-        task.expirationHandler = {
-            work.cancel()
-            Task { @MainActor in store.suspendTraktForBackground() }
-            finisher.finish(success: false)
-        }
+        task.expirationHandler = Self.expiry(work, finish: { finisher.finish(success: false) }, then: { store.suspendTraktForBackground() })
         await work.value
         finisher.finish(success: !work.isCancelled && !store.hasWaitingEdits)
         scheduleBackgroundTasks(store: store)

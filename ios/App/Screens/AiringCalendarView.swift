@@ -30,7 +30,6 @@ struct AiringCalendarView: View {
     @State private var confirmMarkAll = false
     @State private var marking = false
     @State private var markResult: String?
-    @Namespace private var underline
 
     private var range: Int { tab == .catchup ? catchupDays : upcomingDays }
     /// Both schedules, worked out in the background when the diary or the filters change (they read
@@ -104,27 +103,8 @@ struct AiringCalendarView: View {
 
     // MARK: Header pieces
 
-    @ViewBuilder private var tabs: some View {
-        if ThemeStore.current.native {
-            NativeSegmentedControl(segments: Tab.allCases.map { NativeSegment(value: $0, title: $0.title, id: "calendar-tab-" + $0.id) }, selection: $tab)
-                .padding(.vertical, 4)
-        } else {
-            underlinedTabs
-        }
-    }
-    private var underlinedTabs: some View {
-        HStack(spacing: 24) {
-            ForEach(Tab.allCases) { item in
-                let on = tab == item
-                Button { withAnimation(.snappy(duration: 0.25)) { tab = item } } label: {
-                    VStack(spacing: 8) {
-                        Text(item.title).font(.app(size: 16, weight: on ? .bold : .semibold)).foregroundStyle(on ? HomeStyle.primary : HomeStyle.secondary)
-                        ZStack { if on { Capsule().fill(theme.accent).matchedGeometryEffect(id: "line", in: underline) } else { Color.clear } }.frame(height: 3)
-                    }.fixedSize().frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("calendar-tab-" + item.id)
-            }
-            Spacer()
-        }.overlay(alignment: .bottom) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1) }
+    private var tabs: some View {
+        UnderlinedTabs(tabs: Tab.allCases.map { NativeSegment(value: $0, title: $0.title, id: "calendar-tab-" + $0.id) }, selection: $tab)
     }
 
     private func optionsMenu(upcoming: UpcomingSchedule, aired: UpcomingSchedule) -> some View {
@@ -522,7 +502,7 @@ struct AiringCalendarView: View {
         @PosterSizing private var posterSize
         var body: some View {
             Artwork(path: path, title: name, initialsOnly: false).frame(width: posterSize.row, height: posterSize.rowHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(HomeStyle.outline(0.08)))
+                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(10))).overlay(RoundedRectangle(cornerRadius: Studio.corner(10)).strokeBorder(HomeStyle.outline(0.08)))
         }
     }
     /// "Today", "Tomorrow", "In 6d", "2d ago".

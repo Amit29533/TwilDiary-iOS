@@ -128,6 +128,8 @@ struct AniVoiceActorDetail: Sendable {
     let favourites: Int?
     /// Most popular anime first; one entry per character and anime.
     let roles: [AniRole]
+    /// As they gave it on AniList ("Female", "Male", "Non-binary"), when they did.
+    var gender: String? = nil
 }
 /// A row of the AniList stats page "Voice actors": how many of your anime they voice in.
 struct AniVoiceActorStat: Hashable, Sendable, Identifiable {
@@ -621,7 +623,7 @@ actor AniListClient {
             """, ["id": id])
         let node = result.Character
         let detail = AniCharacterDetail(
-            id: node.id, name: node.name.full ?? "Unknown", native: node.name.native, alternative: node.name.alternative ?? [],
+            id: node.id, name: node.name.full ?? node.name.native ?? "Unknown", native: node.name.native, alternative: node.name.alternative ?? [],
             image: node.image?.large, description: node.description ?? "", gender: node.gender, age: node.age,
             birthday: node.dateOfBirth?.text, bloodType: node.bloodType, favourites: node.favourites,
             appearances: node.media.edges.map { edge in
@@ -640,7 +642,7 @@ actor AniListClient {
         if let saved = voiceActors[id] { return saved }
         struct Result: Decodable { let Staff: StaffNode }
         struct StaffNode: Decodable {
-            let id: Int; let name: Name; let image: Image?; let description: String?; let age: Int?
+            let id: Int; let name: Name; let image: Image?; let description: String?; let gender: String?; let age: Int?
             let dateOfBirth: DateParts?; let homeTown: String?; let yearsActive: [Int]?; let favourites: Int?; let characterMedia: Connection
         }
         struct Connection: Decodable { let edges: [Edge] }
@@ -651,7 +653,7 @@ actor AniListClient {
         // characterMedia takes no `type` filter (AniList rejects the whole query), so each role
         // says its media type and only anime are kept.
         let result: Result = try await query("""
-            query($id: Int) { Staff(id: $id) { id name { full native } image { large } description(asHtml: false) age dateOfBirth { year month day } homeTown yearsActive favourites characterMedia(sort: [POPULARITY_DESC], perPage: 25) { edges { characterRole node { id type format averageScore title { romaji english } coverImage { large extraLarge } bannerImage startDate { year } } characters { id name { full } image { large } } } } } }
+            query($id: Int) { Staff(id: $id) { id name { full native } image { large } description(asHtml: false) gender age dateOfBirth { year month day } homeTown yearsActive favourites characterMedia(sort: [POPULARITY_DESC], perPage: 25) { edges { characterRole node { id type format averageScore title { romaji english } coverImage { large extraLarge } bannerImage startDate { year } } characters { id name { full } image { large } } } } } }
             """, ["id": id])
         let node = result.Staff
         var seen = Set<String>()
@@ -665,9 +667,9 @@ actor AniListClient {
             }
         }.filter { seen.insert($0.id).inserted }
         let detail = AniVoiceActorDetail(
-            id: node.id, name: node.name.full ?? "Unknown", native: node.name.native, image: node.image?.large,
+            id: node.id, name: node.name.full ?? node.name.native ?? "Unknown", native: node.name.native, image: node.image?.large,
             description: node.description ?? "", age: node.age, birthday: node.dateOfBirth?.text, homeTown: node.homeTown,
-            yearsActive: node.yearsActive ?? [], favourites: node.favourites, roles: roles)
+            yearsActive: node.yearsActive ?? [], favourites: node.favourites, roles: roles, gender: node.gender)
         voiceActors[id] = detail
         return detail
     }

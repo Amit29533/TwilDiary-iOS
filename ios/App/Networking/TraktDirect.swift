@@ -1209,3 +1209,10 @@ enum PendingMerge {
         try? FileManager.default.removeItem(at: traktFile)
     }
 }
+
+#if DEBUG
+extension TraktDirectStore {
+    /// The screen tests' sample account (see TrackerSamples). Nothing is saved.
+    func sample(_ library: TraktLibrary, _ report: Report) { self.library = library; self.report = report }
+}
+#endif

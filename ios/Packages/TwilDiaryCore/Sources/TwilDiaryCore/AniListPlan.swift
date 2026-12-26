@@ -76,6 +76,7 @@ public enum AniListPlan {
         public let mediaId: Int
         public let title: String
         public let detail: String
+        public init(key: String?, mediaId: Int, title: String, detail: String) { self.key = key; self.mediaId = mediaId; self.title = title; self.detail = detail }
     }
     /// Your AniList list against what the diary expects, entry by entry: progress, status and score.
     public struct Comparison: Equatable, Sendable {

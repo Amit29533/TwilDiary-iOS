@@ -299,7 +299,7 @@ struct YourListCard: View {
                     ForEach(Array(posters.enumerated().reversed()), id: \.offset) { index, poster in
                         Artwork(path: poster, title: list.name, initialsOnly: false)
                             .frame(width: width * 0.48, height: width * 0.72)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
                             .shadow(color: .black.opacity(0.35), radius: 4, x: 2)
                             .offset(x: 10 + CGFloat(index) * width * 0.22)
                     }
@@ -310,7 +310,7 @@ struct YourListCard: View {
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
             Text(list.name).font(.app(size: 16, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
             Text([list.itemCount.counted("title", "titles"), list.privacy.capitalized].joined(separator: " · "))
-                .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
         }.accessibilityElement(children: .combine)
     }
 }
@@ -436,10 +436,10 @@ struct YourListPage: View {
             List {
                 ForEach(entries) { entry in
                     HStack(spacing: 12) {
-                        Artwork(path: entry.item.artwork, title: entry.item.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 6))
+                        Artwork(path: entry.item.artwork, title: entry.item.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8)))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.item.name).font(.app(size: 15, weight: .semibold)).lineLimit(1)
-                            if let year = entry.item.year { Text(String(year)).font(.caption).foregroundStyle(.secondary) }
+                            if let year = entry.item.year { Text(String(year)).font(.footnote).foregroundStyle(.secondary) }
                         }
                     }.listRowBackground(HomeStyle.card)
                 }
@@ -565,7 +565,7 @@ struct AddToListSheet: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(list.name).foregroundStyle(.primary)
-                            Text(list.itemCount.counted("title", "titles")).font(.caption).foregroundStyle(.secondary)
+                            Text(list.itemCount.counted("title", "titles")).font(.footnote).foregroundStyle(.secondary)
                         }
                         Spacer()
                         if waiting { ProgressView() }

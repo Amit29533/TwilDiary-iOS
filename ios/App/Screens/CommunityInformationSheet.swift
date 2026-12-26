@@ -39,7 +39,7 @@ struct CommunityInformationSheet: View {
                                     .accessibilityElement(children: .contain)
                                     .accessibilityIdentifier("community-sentiment-card")
                                 Text("Trakt · \(sentiments.commentCount.formatted()) comments · Updated \(sentiments.analyzedAt.prefix(10))")
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("community-credit")
                             } else { notice(value.sentimentsState, sentiment: true) }
                         }
@@ -50,7 +50,7 @@ struct CommunityInformationSheet: View {
                     if controller.loading && controller.value == nil && identity.flatMap({ store.cachedCommunityInformation($0) }) == nil { DiaryLoadingPlaceholder(height: 300, label: "Loading community information") }
                     if let error = controller.error { RetryNotice(message: error) { retryRevision += 1 } }
                     Text("Community stats and your rating are separate.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(20).padding(.bottom, 20)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }.scrollContentBackground(.hidden).background(.clear)

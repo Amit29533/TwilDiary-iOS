@@ -101,11 +101,11 @@ struct StatsJourneyCard: View {
                     Text("\(coverage.dated.formatted()) watches dated")
                     Spacer(minLength: 6)
                     if coverage.missingRuntime > 0 { Text("\(coverage.missingRuntime.formatted()) no runtime") }
-                }.font(.app(size: 12.5)).foregroundStyle(ink.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.8).padding(.top, coverage.unknown > 0 ? 2 : 14)
+                }.font(.app(size: 13)).foregroundStyle(ink.opacity(0.6)).lineLimit(1).minimumScaleFactor(0.8).padding(.top, coverage.unknown > 0 ? 2 : 14)
             }
             if coverage.future > 0 {
                 Text(coverage.future.counted("future-dated watch waits for its", "future-dated watches wait for their") + " watch day")
-                    .font(.app(size: 12)).foregroundStyle(ink.opacity(0.6)).padding(.top, 6)
+                    .font(.app(size: 13)).foregroundStyle(ink.opacity(0.6)).padding(.top, 6)
             }
         }.padding(.horizontal, 18).padding(.bottom, 16).padding(.top, backdrop != nil ? 122 : 18).frame(maxWidth: .infinity, alignment: .leading)
             .background(alignment: .top) {

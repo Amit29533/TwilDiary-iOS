@@ -33,7 +33,7 @@ struct TrashView: View {
                                 .padding(.horizontal, 12).frame(height: 24).background(HomeStyle.chip, in: Capsule())
                         }.accessibilityLabel("Empty Trash").accessibilityIdentifier("empty-trash")
                 }.padding(17).frame(maxWidth: .infinity, alignment: .leading).modifier(SettingsCard())
-                CategoryPicker(selection: $category, pills: true).padding(.horizontal, -14)
+                CategoryPicker(selection: $category).padding(.horizontal, -14)
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
                         Text("In Trash").foregroundStyle(HomeStyle.secondary)

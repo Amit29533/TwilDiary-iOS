@@ -144,7 +144,8 @@ extension View {
 private struct NativeArtworkPage: ViewModifier {
     func body(content: Content) -> some View {
         if ThemeStore.current.native {
-            content.environment(\.colorScheme, .dark)
+            // (The clock and battery too: in light mode they were black on this dark page.)
+            content.background { ClockMark(white: true).accessibilityHidden(true) }.environment(\.colorScheme, .dark)
         } else {
             content
         }
@@ -174,18 +175,20 @@ struct SendProgressBar: View {
     }
 }
 
-/// One choice of a `NativeSegmentedControl`.
+/// One choice of `UnderlinedTabs` or a `NativeSegmentedControl`.
 struct NativeSegment<Value: Hashable>: Identifiable {
     let value: Value
     let title: String
     /// The accessibility identifier (UI tests find segments by it).
     let id: String
+    /// How many there are of it, smaller beside its name (`UnderlinedTabs` only).
+    var count: Int? = nil
     /// Nothing behind this choice (a filter with no results): its label reads dimmer; it still opens.
     var dimmed = false
 }
 
-/// iOS 26's segmented control on Liquid Glass: the choices share one glass track and the chosen one
-/// sits on a raised thumb that springs across, with a light tap.
+/// iOS 26's segmented control on Liquid Glass, for a choice in Settings: the choices share one glass track and the
+/// chosen one sits on a raised thumb that springs across, with a light tap. (What a page shows: `UnderlinedTabs`.)
 struct NativeSegmentedControl<Value: Hashable>: View {
     let segments: [NativeSegment<Value>]
     @Binding var selection: Value
@@ -214,40 +217,6 @@ struct NativeSegmentedControl<Value: Hashable>: View {
             }
         }.padding(3).frame(maxWidth: .infinity).background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 25))
             .haptic(.selection, trigger: selection)
-    }
-}
-
-/// The same choices on a slim strip, 36 points tall and 44 to tap (owner's choice for Watch time and the Episodes
-/// pages, 24 Dec 2026).
-struct SlimSwitch<Value: Hashable>: View {
-    let segments: [NativeSegment<Value>]
-    @Binding var selection: Value
-    @Namespace private var thumb
-    @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        Group {
-            if size.isAccessibilitySize {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 110))], spacing: 4) { ForEach(segments) { segment($0) } }
-                    .padding(3).background { DiaryControlSurface(shape: RoundedRectangle(cornerRadius: 24), field: true) }
-            } else {
-                HStack(spacing: 0) { ForEach(segments) { segment($0) } }
-                    .padding(.horizontal, 3).background { DiaryControlSurface(shape: Capsule(), field: true).frame(height: 36) }
-            }
-        }
-        .animation(reduceMotion ? nil : .spring(duration: 0.32, bounce: 0.18), value: selection).haptic(.selection, trigger: selection)
-    }
-    private func segment(_ segment: NativeSegment<Value>) -> some View {
-        let on = selection == segment.value
-        return Button { selection = segment.value } label: {
-            Text(segment.title).font(.app(size: 13.5, weight: on ? .semibold : .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-                .padding(.horizontal, 4).frame(maxWidth: .infinity, minHeight: 44)
-                .background { if on { Capsule().fill(Studio.actionFill).frame(height: size.isAccessibilitySize ? nil : 30).matchedGeometryEffect(id: "thumb", in: thumb) } }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(on ? ThemeStore.current.accentInk : segment.dimmed ? HomeStyle.secondary : HomeStyle.primary.opacity(0.85))
-        .accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier(segment.id)
     }
 }
 

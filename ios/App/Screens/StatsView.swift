@@ -40,25 +40,8 @@ struct StatsView: View {
     @State private var genreKind = 0
     @State private var mostPlayedShows = true
     @State private var highestRatedShows = true
-    @ViewBuilder private var tabPicker: some View {
-        if ThemeStore.current.native {
-            // Native: iOS's segmented control on glass.
-            NativeSegmentedControl(segments: Tab.allCases.map { NativeSegment(value: $0, title: $0.rawValue, id: "stats-tab-" + $0.rawValue.lowercased()) }, selection: weeklyShortcut ? $weeklyTab : $savedTab)
-        } else {
-            pillTabs
-        }
-    }
-    private var pillTabs: some View {
-        HStack(spacing: 4) {
-            ForEach(Tab.allCases, id: \.self) { item in
-                Button { tab = item } label: {
-                    Text(item.rawValue).font(.app(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(tab == item ? theme.ink : Color(themed: "#c5c0cf"))
-                        .frame(maxWidth: .infinity).frame(height: 42)
-                        .background { if tab == item { Capsule().fill(theme.accent) } }.contentShape(Capsule())
-                }.buttonStyle(.plain).accessibilityAddTraits(tab == item ? .isSelected : []).accessibilityIdentifier("stats-tab-" + item.rawValue.lowercased())
-            }
-        }.padding(4).background(Color.primary.opacity(0.06), in: Capsule()).overlay(Capsule().strokeBorder(HomeStyle.outline(0.08)))
+    private var tabPicker: some View {
+        UnderlinedTabs(tabs: Tab.allCases.map { NativeSegment(value: $0, title: $0.rawValue, id: "stats-tab-" + $0.rawValue.lowercased()) }, selection: weeklyShortcut ? $weeklyTab : $savedTab)
     }
     var body: some View {
         let data = store.statsProjection(period: period, year: year, at: clock)
@@ -129,7 +112,7 @@ struct StatsView: View {
                     }.buttonStyle(.plain).accessibilityIdentifier("stats-history")
                 }.padding(.horizontal, 16).padding(.bottom, 24)
             }.refreshable { await store.refresh(); clock = store.now }
-        }.navigationTitle("Statistics").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.diaryPageNavigation("Statistics")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -253,7 +236,7 @@ struct StatsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text("\(difference > 0 ? "↑" : difference < 0 ? "↓" : "—") \(DiaryDate.duration(abs(difference)))").font(.app(size: 15, weight: .bold))
                     .foregroundStyle(difference > 0 ? Color(themed: "#5fe0b0") : difference < 0 ? Color(themed: "#ff6b6b") : Color(themed: "#c5c0cf"))
-                Text(value.period == .today ? "vs yesterday" : value.comparison).font(.app(size: 12)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Text(value.period == .today ? "vs yesterday" : value.comparison).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }.padding(.top, 4).opacity(comparable ? 1 : 0).accessibilityHidden(!comparable)
         }
     }
@@ -455,7 +438,7 @@ struct StatsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 heading("Backlog"); Spacer()
-                Button { router.library("all") } label: { RoundChevron() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("Open your library").padding(.trailing, -8)
+                Button { router.library("all") } label: { RoundChevron() }.buttonStyle(SectionMoreStyle()).accessibilityLabel("Open your library")
             }.frame(height: 30)
             VStack(alignment: .leading, spacing: 0) {
                 Text(DiaryDate.duration(value.plannedMinutes)).font(.app(size: 34, weight: .bold)).tracking(-1.2).foregroundStyle(HomeStyle.ink).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
@@ -515,8 +498,8 @@ struct StatsView: View {
         let mix = genreMix(value)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) { heading("Genre mix"); Spacer(); caption(mix.total.formatted() + (genreKind == 1 ? " movies" : genreKind == 2 ? " shows" : " titles"), size: 13) }
-            Picker("Genre mix", selection: $genreKind) { Text("All").tag(0); Text("Movies").tag(1); Text("Shows").tag(2) }
-                .pickerStyle(.segmented).accessibilityIdentifier("stats-genre-kind")
+            UnderlinedTabs(tabs: ["All", "Movies", "Shows"].enumerated().map { NativeSegment(value: $0.offset, title: $0.element, id: "stats-genre-" + $0.element.lowercased()) }, selection: $genreKind, small: true)
+                .accessibilityElement(children: .contain).accessibilityLabel("Genre mix").accessibilityIdentifier("stats-genre-kind")
             VStack(spacing: 0) {
                 ForEach(Array(mix.items.prefix(expandedGenres ? mix.items.count : 5).enumerated()), id: \.offset) { _, item in
                     Button { router.libraryGenre(item.genre) } label: { genreRow(item.genre, count: item.count, share: item.share) }.buttonStyle(.plain)
@@ -575,8 +558,7 @@ private struct StatsRangeSelector: View {
     @Binding var selection: Period
     private let ranges: [Period] = [.today, .week, .month, .ninetyDays, .year, .all]
     var body: some View {
-        // (Six equal parts: "Today" stood in a ball of its own on a tall bar.)
-        SlimSwitch(segments: ranges.map { NativeSegment(value: $0, title: label($0), id: "stats-range-" + $0.rawValue) }, selection: $selection)
+        UnderlinedTabs(tabs: ranges.map { NativeSegment(value: $0, title: label($0), id: "stats-range-" + $0.rawValue) }, selection: $selection, small: true)
             .accessibilityElement(children: .contain).accessibilityLabel("Chart range").accessibilityIdentifier("stats-range")
     }
     private func label(_ value: Period) -> String { switch value { case .week: "Week"; case .month: "Month"; case .ninetyDays: "90D"; case .year: "Year"; case .all: "All"; case .today: "Today" } }

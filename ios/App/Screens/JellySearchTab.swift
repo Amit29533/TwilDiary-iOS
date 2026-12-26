@@ -140,12 +140,9 @@ struct JellySearchTab: View {
         let kinds = kinds, chosen = only.flatMap { kinds.contains($0) ? $0 : nil }
         VStack(alignment: .leading, spacing: 20) {
             if kinds.count > 1 {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        kindChip("All", nil, chosen: chosen)
-                        ForEach(kinds) { kindChip($0.rawValue, $0, chosen: chosen) }
-                    }
-                }.scrollIndicators(.hidden).scrollClipDisabled()
+                UnderlinedTabs(tabs: ([nil] + kinds.map(Optional.init)).map { (kind: Kind?) in
+                    NativeSegment(value: kind, title: kind?.rawValue ?? "All", id: "jellyspace-kind-" + (kind?.rawValue ?? "All"))
+                }, selection: Binding(get: { chosen }, set: { only = $0 }))
             }
             if let failure { RetryNotice(message: failure) { retry += 1 } }
             else if answered.isEmpty { DiaryLoadingPlaceholder(height: 200, label: "Searching") }
@@ -164,11 +161,6 @@ struct JellySearchTab: View {
         }
         .animation(.smooth(duration: 0.22), value: chosen)
     }
-    private func kindChip(_ name: String, _ kind: Kind?, chosen: Kind?) -> some View {
-        Button { only = kind } label: { JellyChip(text: Text(name), on: chosen == kind) }
-            .buttonStyle(.springPress).accessibilityAddTraits(chosen == kind ? .isSelected : []).accessibilityIdentifier("jellyspace-kind-" + name)
-    }
-
     private func search() async {
         let term = term
         guard !term.isEmpty, let client = JellySpace.client else {
@@ -213,11 +205,11 @@ struct JellySearchTab: View {
             ForEach(seerrResults.prefix(12)) { result in
                 HStack(spacing: 12) {
                     Artwork(path: result.posterPath, title: result.label, initialsOnly: false)
-                        .frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 6))
+                        .frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8)))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(result.label).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                         Text([result.year, result.mediaType == "tv" ? "Show" : "Movie"].compactMap { $0 }.joined(separator: " · "))
-                            .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                            .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     }
                     Spacer(minLength: 8)
                     requestButton(result)
@@ -264,7 +256,7 @@ private struct JellySearchRow: View {
     var body: some View {
         switch item.kind {
         case "Person":
-            NavigationLink(value: JellyListRoute(kind: .person, id: item.Id, name: item.Name ?? "")) {
+            SearchLink(value: JellyListRoute(kind: .person, id: item.Id, name: item.Name ?? "")) {
                 row(title: item.Name ?? "", detail: nil) {
                     JellyImage(url: JellyfinClient.imageURL(base: client.base, item: item.Id, type: "Primary", tag: item.ImageTags?["Primary"], width: 200))
                         .frame(width: 48, height: 48)

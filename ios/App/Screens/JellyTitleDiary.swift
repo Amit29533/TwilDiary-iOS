@@ -29,6 +29,12 @@ import TwilDiaryCore
         let date = Self.day(last, now: store.now)
         return !title.isSeries && events.count > 1 ? "Watched \(events.count) times · \(date)" : "Last watched \(date)"
     }
+    /// The day alone, for under the tick: "27 Apr 2021", "Today".
+    static func lastWatched(_ title: MediaTitle, store: DiaryStore) -> String? {
+        guard let last = store.titleScope(title.id).activeEvents.compactMap(\.watchedAt).max().flatMap({ DiaryDate.parse($0) }) else { return nil }
+        let day = Self.day(last, now: store.now)
+        return day.prefix(1).uppercased() + day.dropFirst()
+    }
     nonisolated static func day(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
         if calendar.isDate(date, inSameDayAs: now) { return "today" }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
@@ -253,10 +259,12 @@ struct JellyTrackPlan: Equatable, Sendable {
         var parts: [String] = []
         if let audio {
             let sound = audio.channels > 0 ? JellyPlayerView.channels(audio.channels) : nil
-            parts.append([language(audio) ?? (audio.name.isEmpty ? "Audio" : audio.name), sound].compactMap { $0 }.joined(separator: " "))
+            let name = JellyPlayerView.withoutSites(audio.name)
+            parts.append([language(audio) ?? (name.isEmpty ? "Audio" : name), sound].compactMap { $0 }.joined(separator: " "))
         }
         if let subtitle {
-            parts.append((language(subtitle) ?? (subtitle.name.isEmpty ? "With" : subtitle.name)) + (subtitle.isForced ? " forced subtitles" : " subtitles"))
+            let name = JellyPlayerView.withoutSites(subtitle.name)
+            parts.append((language(subtitle) ?? (name.isEmpty ? "With" : name)) + (subtitle.isForced ? " forced subtitles" : " subtitles"))
         } else if hasSubtitles {
             parts.append("No subtitles")
         }
@@ -271,7 +279,12 @@ struct JellyTracksLine: View {
     @Binding var plan: JellyTrackPlan?
     /// The show whose episodes share the choice.
     let show: String?
+    /// The picture, first on the line: "1080p", "4K Dolby Vision".
+    var quality: String? = nil
 
+    private var line: String {
+        [quality, JellyTracks.line(audio: audioNow, subtitle: subtitleNow, hasSubtitles: !subtitles.isEmpty)].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+    }
     private var audioNow: TrackInfo? {
         if let language = plan?.audio {
             let named = audio.first { JellySubtitlePick.same($0.language, language) && $0.name == plan?.audioName }
@@ -290,28 +303,35 @@ struct JellyTracksLine: View {
     var body: some View {
         if audio.count > 1 || !subtitles.isEmpty {
             Menu {
-                if audio.count > 1 {
+                let sounds = JellyPlayerView.names(audio, audio: true).map { ($0.label, $0.id) }
+                let words = [("Off", -1)] + JellyPlayerView.names(subtitles, audio: false).map { ($0.label, $0.id) }
+                if audio.count > 1, !subtitles.isEmpty {
+                    // A row each, as in the player's menu: in one list nothing said which was which.
+                    JellyMoreRow.choice("Audio", "speaker.wave.2", audioNow?.id ?? -1, sounds) { chooseAudio($0) }
+                    JellyMoreRow.choice("Subtitles", "captions.bubble", subtitleNow?.id ?? -1, words) { chooseSubtitle($0) }
+                } else if subtitles.isEmpty {
                     Picker("Audio", selection: Binding(get: { audioNow?.id ?? -1 }, set: { chooseAudio($0) })) {
-                        ForEach(audio, id: \.id) { Text(JellyPlayerView.label($0, audio: true)).tag($0.id) }
+                        ForEach(sounds, id: \.1) { Text($0.0).tag($0.1) }
                     }.pickerStyle(.inline)
-                }
-                if !subtitles.isEmpty {
+                } else {
                     Picker("Subtitles", selection: Binding(get: { subtitleNow?.id ?? -1 }, set: { chooseSubtitle($0) })) {
-                        Text("Off").tag(-1)
-                        ForEach(subtitles, id: \.id) { Text(JellyPlayerView.label($0, audio: false)).tag($0.id) }
+                        ForEach(words, id: \.1) { Text($0.0).tag($0.1) }
                     }.pickerStyle(.inline)
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Text(JellyTracks.line(audio: audioNow, subtitle: subtitleNow, hasSubtitles: !subtitles.isEmpty)).lineLimit(1)
+                    Text(line).lineLimit(1).minimumScaleFactor(0.85)
                         .contentTransition(.opacity)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.up.chevron.down").font(.app(size: 11, weight: .semibold))
                 }
                 .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).frame(minHeight: 32).contentShape(Rectangle())
             }
-            .accessibilityLabel("Audio and subtitles").accessibilityValue(JellyTracks.line(audio: audioNow, subtitle: subtitleNow, hasSubtitles: !subtitles.isEmpty))
+            .accessibilityLabel("Audio and subtitles").accessibilityValue(line)
             .accessibilityIdentifier("jellyspace-detail-tracks")
+        } else if !line.isEmpty {
+            // One audio and no subtitles: nothing to choose.
+            Text(line).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1).minimumScaleFactor(0.85).frame(minHeight: 32)
         }
     }
     private func chooseAudio(_ id: Int) {
@@ -338,36 +358,81 @@ struct JellyTracksLine: View {
 
 // MARK: Scores
 
-/// IMDb, Rotten Tomatoes and the others' scores on a title page, each with its mark (from MDBList,
-/// when it's connected). Slides sideways when they don't all fit.
+/// Your rating (a tap changes it), then two public scores, each with its mark, and "+4" for the rest, which open in
+/// place (owner, 25 Dec 2026: all six in a row was too much). MDBList's when it's connected, else the server's own.
 struct JellyScoresLine: View {
+    let mine: Double?
     let scores: [MDBListSyncEngine.SourceScore]
-    private struct Entry: Identifiable { let id: String; let text: String }
-    private var entries: [Entry] {
+    /// The server's: the community's out of 10 and the critics' in percent.
+    var community: Double? = nil
+    var critics: Double? = nil
+    let rate: () -> Void
+    @State private var open = false
+
+    struct Entry: Identifiable, Equatable { let id: String; let text: String }
+    static func entries(_ scores: [MDBListSyncEngine.SourceScore]) -> [Entry] {
         var seen = Set<String>()
         let all = scores.map { RatingsStrip<EmptyView>.canonical($0.source) }
         return scores.compactMap { score in
             let key = RatingsStrip<EmptyView>.canonical(score.source)
             guard !RatingsStrip<EmptyView>.isExtra(key, among: all), let text = RatingsStrip<EmptyView>.text(source: key, value: score.value, score: score.score), seen.insert(key).inserted else { return nil }
             return Entry(id: key, text: text)
-        }.sorted { Self.order($0.id) < Self.order($1.id) }
+        }.sorted { order($0.id) < order($1.id) }
     }
+    /// The first two are the ones shown: IMDb and Rotten Tomatoes, or MyAnimeList, which only has anime.
     private static func order(_ source: String) -> Int {
-        ["imdb", "tomatoes", "popcorn", "metacritic", "metacriticuser", "letterboxd", "trakt", "tmdb", "myanimelist", "rogerebert"].firstIndex(of: source) ?? 99
+        ["imdb", "myanimelist", "tomatoes", "popcorn", "metacritic", "metacriticuser", "letterboxd", "trakt", "tmdb", "rogerebert"].firstIndex(of: source) ?? 99
     }
+    /// How many show at first: two, or all three ("+1" would take as much room as the score).
+    static func shown(of count: Int) -> Int { count <= 3 ? count : 2 }
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                ForEach(entries) { entry in
-                    HStack(spacing: 5) {
-                        RatingSourceMark(source: entry.id).frame(width: entry.id == "imdb" ? 30 : 18, height: 18)
-                        Text(entry.text).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).monospacedDigit()
+        let entries = Self.entries(scores), first = Self.shown(of: entries.count), more = entries.count - first
+        let own = mine.flatMap { $0 > 0 ? $0 : nil }
+        if own != nil || !entries.isEmpty || (community ?? 0) > 0 || (critics ?? 0) > 0 {
+            InlineFlowLayout(spacing: 16, rowSpacing: 0) {
+                if let own {
+                    Button(action: rate) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "star.fill").font(.app(size: 13))
+                            Text(own.formatted(.number.precision(.fractionLength(0...1)))).monospacedDigit().contentTransition(.numericText(value: own))
+                        }.font(.app(size: 15, weight: .bold)).foregroundStyle(Color(themed: "#f5c451")).modifier(ScoreHeight())
+                    }.buttonStyle(.springPress).accessibilityLabel("Your rating, " + own.formatted()).accessibilityHint("Changes it").accessibilityIdentifier("jellyspace-detail-my-rating")
+                }
+                if entries.isEmpty {
+                    if let community, community > 0 {
+                        HStack(spacing: 4) { Image(systemName: "star.fill").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary); number(String(format: "%.1f", community)) }
+                            .modifier(ScoreHeight()).accessibilityElement(children: .ignore).accessibilityLabel(String(format: "Community score %.1f", community))
                     }
+                    if let critics, critics > 0 {
+                        HStack(spacing: 5) { Circle().fill(Color(red: 0.98, green: 0.2, blue: 0.04)).frame(width: 9, height: 9); number("\(Int(critics))%") }
+                            .modifier(ScoreHeight()).accessibilityElement(children: .ignore).accessibilityLabel("Critics \(Int(critics))%")
+                    }
+                }
+                ForEach(open ? entries : Array(entries.prefix(first))) { entry in
+                    HStack(spacing: 6) {
+                        RatingSourceMark(source: entry.id).frame(width: entry.id == "imdb" ? 30 : 18, height: 18)
+                        number(entry.text)
+                    }
+                    .modifier(ScoreHeight()).onTapGesture { if more > 0 { toggle() } }
                     .accessibilityElement(children: .ignore).accessibilityLabel(RatingsStrip<EmptyView>.name(entry.id) + " " + entry.text)
                 }
+                if more > 0 {
+                    Button(action: toggle) {
+                        Text(open ? "Less" : "+\(more)").font(.app(size: 15, weight: .medium)).foregroundStyle(HomeStyle.secondary).monospacedDigit().frame(minWidth: 30, alignment: .leading).modifier(ScoreHeight())
+                    }.buttonStyle(.springPress).accessibilityLabel(open ? "Fewer scores" : "\(more) more scores").accessibilityIdentifier("jellyspace-detail-scores-more")
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("jellyspace-detail-scores")
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal).scrollClipDisabled()
-        .accessibilityIdentifier("jellyspace-detail-scores")
+    }
+    private func toggle() { withAnimation(.snappy(duration: 0.25)) { open.toggle() } }
+    private func number(_ text: String) -> some View {
+        Text(text).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).monospacedDigit()
+    }
+    /// High enough to tap, one line's height for them all.
+    private struct ScoreHeight: ViewModifier {
+        func body(content: Content) -> some View { content.lineLimit(1).fixedSize().frame(minHeight: 34).contentShape(Rectangle()) }
     }
 }

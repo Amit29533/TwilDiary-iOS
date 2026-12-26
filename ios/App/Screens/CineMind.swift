@@ -136,7 +136,7 @@ private struct CopyButton: View {
             Task { try? await Task.sleep(for: .seconds(1.4)); withAnimation(.snappy(duration: 0.15)) { copied = false } }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.app(size: 13, weight: .semibold)).contentTransition(.symbolEffect(.replace))
-                .frame(width: 32, height: 32).background(Color.primary.opacity(0.06), in: Circle())
+                .frame(width: 32, height: 32).background(Color.primary.opacity(0.06), in: Circle()).tapArea(32, 32)
         }.buttonStyle(.plain).foregroundStyle(copied ? Color(uiColor: .systemGreen) : Color(uiColor: .secondaryLabel)).accessibilityLabel(copied ? "Copied" : "Copy answer")
             .haptic(.success, trigger: copied) { _, now in now }
     }
@@ -242,7 +242,7 @@ private struct CineEdgeGlow: View {
             .cineGlow(RoundedRectangle(cornerRadius: 36, style: .continuous), active: true, lineWidth: 2.4)
             // Only the breathing animates (it also carried the sheet's resizing: the glow trailed behind
             // a detent change).
-            .transaction { $0.animation = nil }
+            .transaction { @Sendable change in change.animation = nil }
             .phaseAnimator(reduceMotion ? [1.0] : [0.5, 1.0]) { view, strength in view.opacity(strength) } animation: { _ in .smooth(duration: 1.2) }
             .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -317,57 +317,6 @@ struct CineMindView: View {
     @State private var thinking = false
     @State private var spoilerSafe = true
     @State private var addingKey = false
-    @State private var showSharing = false
-    @State private var pendingQuestion: String?
-    @State private var shareProgress = false
-    @State private var allowFallback = false
-    @State private var approvedServices: Set<SemanticSearch.Service> = []
-    private var providers: [SemanticSearch.Service] {
-        #if DEBUG
-        if Self.uiTestReply { return [.gemini, .groq] }
-        #endif
-        let available = Set(SemanticSearch.routes().map(\.service))
-        return SemanticSearch.Service.allCases.filter { available.contains($0) }
-    }
-    /// Before the first answer: what's sent, to whom, and what you'd like to add.
-    private var shareCard: some View {
-        let others = providers.dropFirst().map(\.name).joined(separator: " or ")
-        return VStack(alignment: .leading, spacing: 0) {
-            Text("Before the first answer").font(.app(size: 16, weight: .semibold)).foregroundStyle(Color(uiColor: .label)).accessibilityAddTraits(.isHeader)
-            Text("Your question, this chat and title details go to " + (providers.first?.name ?? "your AI provider") + ".")
-                .font(.app(size: 14)).foregroundStyle(Color(uiColor: .secondaryLabel)).fixedSize(horizontal: false, vertical: true).padding(.top, 3)
-            Toggle("Include my status, rating and progress", isOn: $shareProgress).frame(minHeight: 46).padding(.top, 8).accessibilityIdentifier("cinemind-share-progress")
-            if providers.count > 1 {
-                Divider()
-                Toggle("If it’s busy, use " + others, isOn: $allowFallback).frame(minHeight: 46).accessibilityIdentifier("cinemind-share-fallback")
-            }
-            HStack(spacing: 10) {
-                Button { decline() } label: {
-                    Text("Cancel").frame(maxWidth: .infinity, minHeight: 46).background(Color(uiColor: .tertiarySystemFill), in: Capsule()).contentShape(Capsule())
-                }.foregroundStyle(Color(uiColor: .label)).accessibilityIdentifier("cinemind-share-cancel")
-                Button { approve() } label: {
-                    Text("Send").frame(maxWidth: .infinity, minHeight: 46).background(Self.accent, in: Capsule()).contentShape(Capsule())
-                }.foregroundStyle(.white).disabled(providers.isEmpty).opacity(providers.isEmpty ? 0.45 : 1).accessibilityIdentifier("cinemind-share-send")
-            }.font(.app(size: 16, weight: .semibold)).buttonStyle(.springPress).padding(.top, 10)
-        }
-        .font(.app(size: 15)).padding(16)
-        .background(Self.raised, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .padding(.horizontal, 14).padding(.bottom, 4)
-        .transition(.opacity.combined(with: .move(edge: .bottom)))
-    }
-    private func approve() {
-        approvedServices = Set(allowFallback ? providers : Array(providers.prefix(1)))
-        let question = pendingQuestion
-        pendingQuestion = nil
-        withAnimation(.smooth(duration: 0.3)) { showSharing = false }
-        if let question { ask(question) }
-    }
-    /// Not sent: the question goes back in the field.
-    private func decline() {
-        if let pendingQuestion { draft = pendingQuestion; self.pendingQuestion = nil }
-        withAnimation(.smooth(duration: 0.3)) { showSharing = false }
-    }
     @State private var hasKey = SemanticSearch.key != nil || CineMindView.uiTestKey
     #if DEBUG
     /// UI tests: show the suggestions as if a key were set (nothing is sent).
@@ -405,8 +354,8 @@ struct CineMindView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         if !hasKey { keyCard }
-                        // The keyboard and the sharing step need the room at half height.
-                        else if fresh, !typing, tall || !showSharing && !typeSize.isAccessibilitySize { welcome }
+                        // The keyboard needs the room at half height.
+                        else if fresh, !typing, tall || !typeSize.isAccessibilitySize { welcome }
                         ForEach(messages) { message in bubble(message).id(message.id) }
                         if thinking, messages.last?.fromYou != false {
                             CineStatusLine(text: "Thinking about " + title.name + "…", working: true).id("thinking").transition(.identity)
@@ -431,8 +380,7 @@ struct CineMindView: View {
             .safeAreaBar(edge: .top, spacing: 0) { header }
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
-                    if showSharing { shareCard }
-                    else if fresh, hasKey { suggestions }
+                    if fresh, hasKey { suggestions }
                     inputBar
                 }
             }
@@ -537,7 +485,7 @@ struct CineMindView: View {
             .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
     private static let raised = Color(uiColor: .tertiarySystemFill)
-    private static let hint = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.62, green: 0.71, blue: 1, alpha: 1) : UIColor(red: 0.28, green: 0.36, blue: 0.86, alpha: 1) })
+    private static let hint = Color(uiColor: UIColor { @Sendable traits in traits.userInterfaceStyle == .dark ? UIColor(red: 0.62, green: 0.71, blue: 1, alpha: 1) : UIColor(red: 0.28, green: 0.36, blue: 0.86, alpha: 1) })
     private var keyCard: some View {
         Button { addingKey = true } label: {
             HStack(spacing: 14) {
@@ -590,12 +538,13 @@ struct CineMindView: View {
         }
     }
     private func answerActions(_ message: Message) -> some View {
-        HStack(spacing: 8) {
+        // Far enough apart for each one's 44 points.
+        HStack(spacing: 14) {
             CopyButton(text: message.text)
             if message.id == messages.last?.id, let question = messages.last(where: { $0.fromYou })?.text {
                 Button { askAgain(question) } label: {
                     Image(systemName: "arrow.clockwise").font(.app(size: 13, weight: .semibold)).frame(width: 32, height: 32)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .background(Color.primary.opacity(0.06), in: Circle()).tapArea(32, 32)
                 }.buttonStyle(.plain).foregroundStyle(Color(uiColor: .secondaryLabel)).disabled(thinking).accessibilityLabel("Ask again")
             }
         }
@@ -663,7 +612,7 @@ struct CineMindView: View {
                     .foregroundStyle(thinking ? Color(uiColor: .systemBackground) : canSend ? .white : Color(uiColor: .secondaryLabel))
                     .frame(width: 36, height: 36)
                     .background(thinking ? Color(uiColor: .label) : canSend ? Self.accent : Color.primary.opacity(0.08), in: Circle())
-                    .animation(.snappy(duration: 0.15), value: canSend).animation(.snappy(duration: 0.2), value: thinking)
+                    .animation(.snappy(duration: 0.15), value: canSend).animation(.snappy(duration: 0.2), value: thinking).tapArea(36, 36)
             }.buttonStyle(.plain).disabled(!canSend && !thinking).padding(.trailing, 6).padding(.bottom, 6)
                 .accessibilityLabel(thinking ? "Stop" : "Send").accessibilityIdentifier(thinking ? "cinemind-stop" : "cinemind-send")
         }
@@ -684,7 +633,7 @@ struct CineMindView: View {
     }
     private func startOver() {
         work?.cancel()
-        withAnimation(.smooth) { messages = []; thinking = false; showSharing = false; pendingQuestion = nil }
+        withAnimation(.smooth) { messages = []; thinking = false }
     }
     /// An answer already here stays; a question without one can be asked again.
     private func stop() {
@@ -704,12 +653,8 @@ struct CineMindView: View {
     }
     private func ask(_ question: String, again: Bool = false) {
         guard hasKey, !thinking else { return }
-        if approvedServices.isEmpty {
-            pendingQuestion = question
-            typing = false
-            withAnimation(.smooth(duration: 0.3)) { showSharing = true }
-            return
-        }
+        // The keyboard goes for the first answer, to leave it the room.
+        if messages.isEmpty { typing = false }
         if !again { messages.append(Message(fromYou: true, text: question)) }
         thinking = true
         let history = messages
@@ -722,7 +667,7 @@ struct CineMindView: View {
                 if Self.uiTestReply { try await answerForTest(question); return }
                 #endif
                 guard let key = SemanticSearch.key else { return }
-                let data = try await SemanticSearch.generate(Self.body(system: system, history: history), key: key, allowedServices: approvedServices)
+                let data = try await SemanticSearch.generate(Self.body(system: system, history: history), key: key)
                 let reply = try Self.decode(try SemanticSearch.answerText(data))
                 guard !Task.isCancelled else { return }
                 let token = reply.titles.isEmpty ? nil : TMDBDirect.token(store)
@@ -748,7 +693,7 @@ struct CineMindView: View {
     #if DEBUG
     /// The screen tests' answer: a moment's thought, the words, then two posters. "What is…" gets none.
     private func answerForTest(_ question: String) async throws {
-        try await Task.sleep(for: .seconds(ProcessInfo.processInfo.arguments.contains("--ui-cinemind-slow") ? 12 : 1.6))
+        try await Task.sleep(for: .seconds(ProcessInfo.processInfo.arguments.contains("--ui-cinemind-slow") ? 12 : 3.5))
         if question.hasPrefix("What is") { throw URLError(.notConnectedToInternet) }
         var message = Message(fromYou: false, text: "If the mystery is what holds you, start with **A Quiet Orbit**: another sealed world.\n\n- **The Clockmaker** if you want the puzzle deeper\n- **Midnight Stories** for the same unease",
                               followups: ["Which is closest in mood?", "Something shorter than a season?", "Any films like it?"], expected: 2)
@@ -774,13 +719,17 @@ struct CineMindView: View {
         let long = seasons > 1 ? "Season \(last.season), Episode \(last.number)" : "Episode \(last.number)" + (total > 0 ? " of \(total)" : "")
         return Progress(short: short, long: long, rule: "season \(last.season), episode \(last.number)")
     }
+    /// Your status, rating and place: always told, as the next service always answers when the first is busy (owner,
+    /// 25 Dec 2026: two switches asked for both before the first answer).
+    static func yours(_ title: MediaTitle, upTo place: String?) -> [String] {
+        ["The user's status: \(title.status)" + (title.score.map { ", rated \(Int($0))/10" } ?? "")] + (place.map { ["The user has watched up to \($0)."] } ?? [])
+    }
     private var instruction: String {
         var facts = ["Title: \(title.name)", "Kind: \(title.isSeries ? "TV series" : "movie") (\(title.categoryName))"]
         if let year = title.year { facts.append("Year: \(year)") }
         if !title.genres.isEmpty { facts.append("Genres: " + title.genres.joined(separator: ", ")) }
         if !title.overview.isEmpty { facts.append("Synopsis: " + title.overview) }
-        if shareProgress { facts.append("The user's status: \(title.status)" + (title.score.map { ", rated \(Int($0))/10" } ?? "")) }
-        if shareProgress, let progress { facts.append("The user has watched up to \(progress.rule).") }
+        facts += Self.yours(title, upTo: progress?.rule)
         var rules = """
         You are CineMind, a friendly film and TV expert inside the TwilDiary app. Answer questions about the title below \
         (plot, characters, cast, where to start, similar titles, whether it's worth it). Be concise: a few short paragraphs \
@@ -789,7 +738,7 @@ struct CineMindView: View {
         or three short follow-up questions the user might tap next in "followups".
         """
         if spoilerSafe {
-            rules += (shareProgress ? progress : nil).map { " SPOILER-SAFE: the user has only seen up to \($0.rule). Never reveal anything that happens after that (deaths, twists, endings, later seasons). If a question needs a spoiler, say so and offer a spoiler-free answer." }
+            rules += progress.map { " SPOILER-SAFE: the user has only seen up to \($0.rule). Never reveal anything that happens after that (deaths, twists, endings, later seasons). If a question needs a spoiler, say so and offer a spoiler-free answer." }
                 ?? " SPOILER-SAFE: never reveal twists, deaths or the ending; say so if a question needs a spoiler."
         }
         return rules + "\n\n" + facts.joined(separator: "\n")

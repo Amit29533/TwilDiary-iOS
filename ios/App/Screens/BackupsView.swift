@@ -50,7 +50,7 @@ struct BackupsView: View {
                     }.buttonStyle(SettingsPrimaryButtonStyle()).disabled(working != nil || store.isPreview).accessibilityIdentifier("backup-now")
                 }.padding(17).modifier(SettingsCard())
                 if let message { SettingsFootnote(text: message) }
-                if let failure { Text(failure).font(.app(size: 12)).foregroundStyle(Color(themed: "#ff8a8a")).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4) }
+                if let failure { Text(failure).font(.app(size: 13)).foregroundStyle(Color(themed: "#ff8a8a")).fixedSize(horizontal: false, vertical: true).noteUnderCard() }
                 // The list and its stand-in (a card of rows, as the list) share one place and cross-fade.
                 ZStack(alignment: .topLeading) {
                 if let backups {
@@ -61,7 +61,7 @@ struct BackupsView: View {
                         HStack(alignment: .firstTextBaseline) {
                             Text("RECENT BACKUPS").font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.secondary)
                             Spacer(minLength: 8)
-                            Text("The newest 20 are kept").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                            Text("The newest 20 are kept").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                         }.padding(.horizontal, 4).padding(.top, 4)
                         VStack(spacing: 0) {
                             ForEach(Array(backups.enumerated()), id: \.element.id) { index, backup in
@@ -99,7 +99,7 @@ struct BackupsView: View {
                 Text(date(backup)).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                 Text([backup.label, backup.titles.counted("title", "titles"), backup.watches.counted("watch", "watches"),
                       ByteCountFormatter.string(fromByteCount: Int64(backup.sizeBytes), countStyle: .file)].joined(separator: " · "))
-                    .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2)
+                    .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(2)
             }
             Spacer(minLength: 8)
             Menu {
@@ -273,7 +273,7 @@ struct BackupsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Automatic backups").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                     Text(current.next(after: ServerBackups.last).map { "Next: " + ($0 <= .now ? "due on next launch" : $0.formatted(date: .abbreviated, time: .omitted)) } ?? "Only when you tap Back up now")
-                        .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                        .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Menu {

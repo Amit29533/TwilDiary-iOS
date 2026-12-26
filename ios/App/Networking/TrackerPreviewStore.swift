@@ -1234,3 +1234,12 @@ struct TraktAccountLimit: Identifiable, Hashable, Sendable {
         }
     }
 }
+
+#if DEBUG
+extension TrackerPreviewStore {
+    /// The screen tests' sample account (see TrackerSamples). Nothing is saved.
+    func sample(_ tracker: MainTracker, _ library: TraktLibrary, _ report: TraktDirectStore.Report, plan: TraktWritePlan? = nil) {
+        libraries[tracker] = library; reports[tracker] = report; plans[tracker] = plan
+    }
+}
+#endif

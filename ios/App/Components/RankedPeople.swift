@@ -165,7 +165,7 @@ struct MostWatchedShelf: View {
                                 .overlay(Circle().strokeBorder(HomeStyle.outline(0.1))).padding(.bottom, 4)
                             Text(person.row.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                 .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.85)
-                            Text(person.row.count).font(.app(size: 12.5)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                            Text(person.row.count).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         }.frame(width: Self.face + 6).contentShape(Rectangle()).accessibilityElement(children: .combine)
                     }
                 }
@@ -189,8 +189,8 @@ struct MostWatchedShelf: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Color.clear.aspectRatio(0.83, contentMode: .fit)
                                 .overlay { Artwork(path: person.row.image, title: person.row.name, personPlaceholder: true, alignment: .top) }
-                                .clipShape(RoundedRectangle(cornerRadius: 18))
-                                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HomeStyle.outline(0.08)))
+                                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(18)))
+                                .overlay(RoundedRectangle(cornerRadius: Studio.corner(18)).strokeBorder(HomeStyle.outline(0.08)))
                                 .overlay(alignment: .topLeading) {
                                     Text("#\(index + 1)").font(.app(size: 12, weight: .bold)).monospacedDigit()
                                         .foregroundStyle(ThemeStore.current.accentInk).padding(.horizontal, 8).frame(height: 24)
@@ -198,7 +198,7 @@ struct MostWatchedShelf: View {
                                         .padding(8)
                                 }
                                 .padding(.bottom, 6)
-                            Text(person.row.name).font(.app(size: 16, weight: .bold)).foregroundStyle(HomeStyle.primary)
+                            Text(person.row.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                 .shelfNameLines()
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(person.row.count)
@@ -219,7 +219,7 @@ struct MostWatchedShelf: View {
                             VoiceFavouriteLookup(row: person.row).padding(1)
                         }
                     }
-                    .containerRelativeFrame(.horizontal) { width, _ in min(150, max(100, (width - 36) / 2.85)) }
+                    .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(150, max(100, (width - 36) / 2.85)) }
                 }
             }.scrollTargetLayout()
         }.scrollTargetBehavior(.viewAligned).scrollIndicators(.hidden)
@@ -258,7 +258,7 @@ struct PeopleRankingView: View {
                             Text(String(index + 1)).font(.app(size: 22, weight: .bold)).monospacedDigit()
                                 .foregroundStyle(index < 3 ? HomeStyle.chipText : HomeStyle.secondary).frame(width: 30)
                             Artwork(path: person.row.image, title: person.row.name, alignment: .top).frame(width: 52, height: 64)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(person.row.name).font(.app(size: 18, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
                                 if let detail = person.row.detail, !detail.isEmpty {
@@ -277,6 +277,6 @@ struct PeopleRankingView: View {
                 }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
         }.diaryScreenBackground().tint(Color(themed: "#e6e2ec"))
-            .navigationTitle("Most watched").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+            .diaryPageNavigation("Most watched")
     }
 }

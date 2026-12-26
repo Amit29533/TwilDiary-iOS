@@ -826,7 +826,7 @@ private struct JellyCastRound: View {
         VStack(spacing: 6) {
             Image(systemName: symbol).font(.app(size: 19, weight: .semibold))
                 .frame(width: 48, height: 48).background(.white.opacity(0.15), in: Circle())
-            Text(title).font(.app(size: 12, weight: .semibold)).multilineTextAlignment(.center).lineLimit(1)
+            Text(title).font(.app(size: 13, weight: .semibold)).multilineTextAlignment(.center).lineLimit(1)
         }
         .foregroundStyle(tint).frame(maxWidth: .infinity).contentShape(Rectangle())
     }
@@ -844,7 +844,7 @@ struct JellyCastBar: View {
                     .background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(cast.title).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                    Label(cast.deviceName ?? "TV", systemImage: "dot.radiowaves.left.and.right").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                    Label(cast.deviceName ?? "TV", systemImage: "dot.radiowaves.left.and.right").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 Button { cast.togglePause() } label: {

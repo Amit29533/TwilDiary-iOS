@@ -51,6 +51,11 @@ final class MainThreadStalls: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !running else { return }
         running = true
+        // UI tests that measure ask for each one with its time, in a file the Mac reads.
+        let log = ProcessInfo.processInfo.environment["STALL_LOG"].flatMap { path -> FileHandle? in
+            if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+            let handle = FileHandle(forWritingAtPath: path); _ = try? handle?.seekToEnd(); return handle
+        }
         let thread = Thread { [self] in
             while true {
                 let sent = CACurrentMediaTime()
@@ -63,6 +68,7 @@ final class MainThreadStalls: @unchecked Sendable {
                     stalls.append((sent, ms))
                     if stalls.count > 4000 { stalls.removeFirst(1000) }
                     lock.unlock()
+                    try? log?.write(contentsOf: Data("\(Date.now.timeIntervalSince1970 - ms / 1000) \(Int(ms))\n".utf8))
                 }
                 Thread.sleep(forTimeInterval: 0.005)
             }

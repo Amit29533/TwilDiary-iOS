@@ -31,18 +31,21 @@ enum ProfileFormattingPreview {
     }()
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--ui-profile-format=") }) }
     static func character(_ id: Int) -> AniCharacterDetail? {
+        if let hard = PersonCases.character(id) { return hard }
         guard let sample = samples.first(where: { $0.kind == "character" && $0.id == id }) else { return nil }
         return AniCharacterDetail(id: sample.id, name: sample.name, native: sample.native, alternative: sample.aliases, image: nil,
                                   description: sample.description, gender: sample.gender, age: sample.age, birthday: sample.dateText,
                                   bloodType: sample.bloodType, favourites: sample.favourites, appearances: AniListPreview.detail(2).appearances)
     }
     static func voice(_ id: Int) -> AniVoiceActorDetail? {
+        if let hard = PersonCases.voice(id) { return hard }
         guard let sample = samples.first(where: { $0.kind == "voice" && $0.id == id }) else { return nil }
         return AniVoiceActorDetail(id: sample.id, name: sample.name, native: sample.native, image: nil, description: sample.description,
                                    age: sample.age.flatMap(Int.init), birthday: sample.dateText, homeTown: sample.homeTown,
                                    yearsActive: sample.yearsActive, favourites: sample.favourites, roles: AniListPreview.voiceActor(12).roles)
     }
     static func person(_ id: Int) throws -> PersonResponse? {
+        if let hard = try PersonCases.person(id) { return hard }
         guard let sample = samples.first(where: { $0.kind == "cast" && $0.id == id }) else { return nil }
         let birthday = sample.birthday.flatMap { date -> String? in
             guard let year = date.year, let month = date.month, let day = date.day else { return nil }

@@ -33,7 +33,8 @@ struct CineMindOrb: View {
                 let time = reduceMotion ? 20 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3_600)
                 let liquid = icon == .lens ? nil : (lively ? CineLiquid.quick : CineLiquid.calm).frame(time)
                 let light = scheme == .light, busy = lively
-                Canvas { draw, box in
+                // (@Sendable: while the page animates, iOS may draw on a thread of its own.)
+                Canvas { @Sendable draw, box in
                     let pen = CineMindPen(side: box.width, time: time, busy: busy, light: light, liquid: liquid)
                     switch icon {
                     case .spark: pen.spark(&draw)

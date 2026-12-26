@@ -23,11 +23,10 @@ import OSLog
     }
     final class Controller: UIViewController {
         var onPresented: (@MainActor () -> Void)?
+        /// Only fades the navigation bar in and out: the tab bar stays on every page, title and profile
+        /// pages included (owner's request: one navigation everywhere).
         var detail = false
         var bareRoot = true
-        /// The tab bar stays on every page, title and profile pages included (owner's request:
-        /// one navigation everywhere). `detail` now only fades the navigation bar in and out.
-        private let hidesTabBar = false
         private var publishing: Task<Void, Never>?
         private var transitionPending = false
         private var observing = [UIGestureRecognizer]()
@@ -42,8 +41,6 @@ import OSLog
         }
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            // Settle the bar if appearance ran before this page was attached.
-            applyTabBarVisibility(animated: false)
             publishWhenAttached()
         }
         override func viewIsAppearing(_ animated: Bool) {
@@ -63,22 +60,20 @@ import OSLog
                 fade.duration = min(0.32, coordinator.transitionDuration)
                 navigation.navigationBar.layer.add(fade, forKey: "diaryRootPush")
             }
+            if let navigation = owningNavigation(), let page = navigation.viewControllers.first(where: { $0.viewIfLoaded.map(view.isDescendant(of:)) ?? false }) {
+                ClockInk.dress(navigation.navigationBar, for: page.view)
+            }
             fadeNavigationBar(appearing: true)
-            // viewWillAppear runs before the page is in the hierarchy, so the old
-            // containment check there often failed and title pages kept the tab bar.
-            // viewIsAppearing has the attached view and still runs alongside the
-            // native push/pop, including a cancelled interactive Back.
-            applyTabBarVisibility(animated: animated)
             wholeTabBar()
         }
         /// A page shown from its top has the whole tab bar: one just opened, or gone back to that isn't
-        /// scrolled down (it stayed the small pill there, with nothing to scroll to bring it back).
+        /// scrolled down (it stayed slim there, with nothing to scroll to bring it back).
         private func wholeTabBar() {
-            guard let tabs = tabBarController ?? owningNavigation()?.tabBarController, let navigation = owningNavigation(),
+            guard let tabs = (tabBarController ?? owningNavigation()?.tabBarController) as? DiaryTabController, let navigation = owningNavigation(),
                   let coordinator = navigation.transitionCoordinator, let from = coordinator.viewController(forKey: .from) else { return }
             let opened = navigation.viewControllers.contains(from)
             guard opened || coordinator.viewController(forKey: .to).map({ Self.atTop($0.view) }) ?? false else { return }
-            TabBarScrollUpRestorer.bringBack(in: tabs)
+            tabs.bar.grow()
         }
         /// Whether the page's own list (its largest that scrolls up and down) is at its start.
         static func atTop(_ page: UIView) -> Bool {
@@ -89,19 +84,6 @@ import OSLog
             }
             guard let list = lists.max(by: { $0.bounds.height < $1.bounds.height }) else { return true }
             return list.contentOffset.y + list.adjustedContentInset.top < 24
-        }
-        private func applyTabBarVisibility(animated: Bool) {
-            // The cheap check first: the bar is almost always already right, and walking the view
-            // tree on every page update (it runs while scrolling) showed up in the profile.
-            guard let tabs = tabBarController, tabs.isTabBarHidden != hidesTabBar, let selected = tabs.selectedViewController,
-                  view.isDescendant(of: selected.view) else { return }
-            let previous = tabs.isTabBarHidden
-            tabs.setTabBarHidden(hidesTabBar, animated: animated)
-            _ = transitionCoordinator?.animate(alongsideTransition: nil) { context in
-                guard context.isCancelled else { return }
-                // Completion runs on the main thread: restore in the same frame.
-                MainActor.assumeIsolated { tabs.setTabBarHidden(previous, animated: false) }
-            }
         }
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
@@ -218,10 +200,6 @@ import OSLog
                 if registered { return }
                 transitionPending = false
             }
-            // Scrolling/toolbar updates can make UIKit reveal the tab bar again.
-            // Only the attached top destination may reassert its ownership.
-            top.hidesBottomBarWhenPushed = hidesTabBar
-            applyTabBarVisibility(animated: false)
             onPresented?()
             #if DEBUG
             let gestures: [(UIGestureRecognizer?, String)] = [(navigation.interactivePopGestureRecognizer, "edge"), (navigation.interactiveContentPopGestureRecognizer, "content")]

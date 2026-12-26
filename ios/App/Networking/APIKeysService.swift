@@ -33,7 +33,7 @@ struct APIKeyCheck: Decodable, Sendable, Equatable { let ok: Bool; let message: 
             let page: Page = try await store.read("/api/settings/apis")
             keys = page.keys; loaded = true; error = nil
         } catch is CancellationError { }
-        catch APIError.rejected(404, _) { self.error = "Your server doesn’t have Settings → APIs yet. It arrives with the next server update."; loaded = true }
+        catch APIError.rejected(404, _) { self.error = "Your server can’t keep keys yet. That comes with its next update."; loaded = true }
         catch { self.error = FriendlyError.message(error); loaded = true }
     }
     /// Saves the new key, then asks its service whether it works.

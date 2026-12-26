@@ -42,27 +42,37 @@ private struct SteadyCover<Item: Identifiable, Cover: View>: ViewModifier {
         content.onChange(of: item?.id, initial: true) { _, _ in
             guard let item else { stage.close(); return }
             // This opening's own: one that was closing went on asking for a second, and closed the next too.
-            let ticket = UUID()
-            stage.open(AnyView(SteadyCoverScene { cover(item) }
+            let ticket = UUID(), place = SteadyCoverPlace()
+            stage.open(AnyView(SteadyCoverScene(place: place) { cover(item) }
                 .environment(store).environment(router).environment(\.locale, locale).dynamicTypeSize(textSize)
                 .environment(\.closeCover, { [weak stage] in stage?.leave(ticket) })
                 .tint(ThemeStore.accent).buttonBorderShape(.capsule)),
-                ticket: ticket, still: still, slides: slides, closing: { self.item = nil }, closed: onDismiss)
+                ticket: ticket, place: place, still: still, slides: slides, closing: { self.item = nil }, closed: onDismiss)
         }
     }
 }
 
+/// The scene a cover is shown in (known once it's presented).
+@MainActor final class SteadyCoverPlace {
+    weak var scene: AnyObject?
+    /// Picture in Picture's window is a scene of the app's too, and says it goes to the background as it closes.
+    /// Taken for the app leaving, that turned mpv's picture off for good, its sound playing on (owner's recording,
+    /// 25 Dec 2026).
+    func isOwn(_ note: Notification) -> Bool { scene == nil || (note.object as? NSObject) === scene }
+}
+
 /// The app's coming and going, which a controller presented by UIKit isn't told as `scenePhase`.
-private struct SteadyCoverScene<Content: View>: View {
+struct SteadyCoverScene<Content: View>: View {
+    let place: SteadyCoverPlace
+    var center = NotificationCenter.default
     @ViewBuilder let content: () -> Content
     @State private var phase = ScenePhase.active
     var body: some View {
-        let center = NotificationCenter.default
         content().environment(\.scenePhase, phase)
-            .onReceive(center.publisher(for: UIScene.didActivateNotification)) { _ in phase = .active }
-            .onReceive(center.publisher(for: UIScene.willDeactivateNotification)) { _ in phase = .inactive }
-            .onReceive(center.publisher(for: UIScene.didEnterBackgroundNotification)) { _ in phase = .background }
-            .onReceive(center.publisher(for: UIScene.willEnterForegroundNotification)) { _ in phase = .inactive }
+            .onReceive(center.publisher(for: UIScene.didActivateNotification)) { if place.isOwn($0) { phase = .active } }
+            .onReceive(center.publisher(for: UIScene.willDeactivateNotification)) { if place.isOwn($0) { phase = .inactive } }
+            .onReceive(center.publisher(for: UIScene.didEnterBackgroundNotification)) { if place.isOwn($0) { phase = .background } }
+            .onReceive(center.publisher(for: UIScene.willEnterForegroundNotification)) { if place.isOwn($0) { phase = .inactive } }
     }
 }
 
@@ -71,7 +81,7 @@ private struct SteadyCoverScene<Content: View>: View {
     private var waiting: Task<Void, Never>?
     private var ticket: UUID?
 
-    func open(_ content: AnyView, ticket: UUID, still: Bool, slides: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
+    func open(_ content: AnyView, ticket: UUID, place: SteadyCoverPlace, still: Bool, slides: Bool, closing: @escaping () -> Void, closed: @escaping () -> Void) {
         waiting?.cancel()
         let next = SteadyCoverController(rootView: content)
         next.still = still
@@ -90,7 +100,7 @@ private struct SteadyCoverScene<Content: View>: View {
         waiting = Task { [weak self] in
             for _ in 0..<120 {
                 guard !Task.isCancelled, let self, self.shown === next else { return }
-                if Self.present(next) { return }
+                if Self.present(next, place: place) { return }
                 try? await Task.sleep(for: .milliseconds(25))
             }
             next.closing(); next.closed()
@@ -107,7 +117,7 @@ private struct SteadyCoverScene<Content: View>: View {
         guard let shown, shown.presentingViewController != nil, !shown.isBeingDismissed else { return }
         shown.dismiss(animated: true)
     }
-    private static func present(_ next: SteadyCoverController) -> Bool {
+    private static func present(_ next: SteadyCoverController, place: SteadyCoverPlace) -> Bool {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.windows.first(where: \.isKeyWindow)
         guard var top = window?.rootViewController else { return false }
@@ -117,6 +127,7 @@ private struct SteadyCoverScene<Content: View>: View {
             top = over
         }
         guard !top.isBeingPresented else { return false }
+        place.scene = window?.windowScene
         top.present(next, animated: next.slides)
         return true
     }

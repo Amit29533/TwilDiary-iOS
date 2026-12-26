@@ -67,6 +67,23 @@ import WebKit
         XCTAssertEqual(asked, "aqz-KE-bpKQ@30")
         player.stop()
     }
+    /// Its still stays until the video's own picture has come, and through the clip starting again at its end
+    /// (it went as soon as YouTube said "playing": a blur for up to a second, 26 Dec 2026).
+    func testTheStillWaitsForTheVideosPicture() async throws {
+        let quiet = Self.good.replacingOccurrences(of: "send({e:'time',t:s+30,d:120})", with: "0")
+        let (player, _) = try player([quiet], patience: Self.patient)
+        func says(_ message: String) async throws { _ = try await player.web.evaluateJavaScript("send({\(message)});0"); try await Task.sleep(for: .milliseconds(120)) }
+        player.play("aqz-KE-bpKQ")
+        let started = try await becomes { player.playing }
+        XCTAssertTrue(started); XCTAssertEqual(player.pictured, .none, "playing, says YouTube: nothing to see yet")
+        try await says("e:'time',t:0.4,d:120"); XCTAssertEqual(player.pictured, .coming)
+        try await says("e:'time',t:1.2,d:120"); XCTAssertEqual(player.pictured, .coming, "the still under it a while longer")
+        try await says("e:'time',t:1.9,d:120"); XCTAssertEqual(player.pictured, .there)
+        try await says("e:'state',v:2"); XCTAssertEqual(player.pictured, .there, "paused: the picture stays")
+        try await says("e:'state',v:0"); XCTAssertEqual(player.pictured, .there, "round again: no still in between")
+        player.play("dQw4w9WgXcQ"); XCTAssertEqual(player.pictured, .none, "another clip")
+        player.stop(); XCTAssertEqual(player.pictured, .none)
+    }
     /// The player answers but the video never starts: after two reloads of the clip, the page is new.
     func testAPlayerThatNeverPlaysGetsANewPage() async throws {
         let mute = Self.good.replacingOccurrences(of: "send({e:'state',v:1})", with: "0").replacingOccurrences(of: "send({e:'time',t:s+30,d:120})", with: "0")

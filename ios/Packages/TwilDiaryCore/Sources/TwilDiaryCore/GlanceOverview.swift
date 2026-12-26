@@ -98,6 +98,13 @@ public struct GlanceCardText: Equatable, Sendable {
             counter: watched ? "1 / 1" : "0 / 1")
     }
 
+    /// What's left of the season, once and in words: "7 left · 4h 12m", "34 left" where the length isn't known; nil when nothing is.
+    public static func left(watched: Int, total: Int, minutes: Int?) -> String? {
+        let left = max(0, total - watched), time = minutes.flatMap { $0 > 0 ? DiaryDate.duration($0) : nil }
+        if left == 0 { return time.map { $0 + " left" } }
+        return ["\(left) left", time].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private static func timeLeft(_ minutes: Int?, done: Bool) -> String? {
         if done { return nil }
         guard let minutes else { return "Time unknown" }

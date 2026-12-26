@@ -57,9 +57,9 @@ private struct LayoutFade<Value: Equatable & Sendable>: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         if reduceMotion {
-            content.transaction(value: value) { $0.animation = nil }
+            content.transaction(value: value) { @Sendable change in change.animation = nil }
         } else {
-            content.transaction(value: value) { $0.animation = nil }
+            content.transaction(value: value) { @Sendable change in change.animation = nil }
                 .keyframeAnimator(initialValue: 1.0, trigger: value) { view, opacity in view.opacity(opacity) } keyframes: { _ in
                     KeyframeTrack {
                         MoveKeyframe(0.2)
@@ -189,8 +189,9 @@ enum PhotoMotion {
     static func shouldClose(distance: CGFloat, velocity: CGFloat) -> Bool {
         distance > 110 || (distance > 0 && velocity > 900)
     }
+    /// `flies`: let go, it goes on down by itself. (Not in the viewer, which puts the photo back in its tile.)
     @MainActor static func pull(_ pan: UIPanGestureRecognizer, in scroll: UIScrollView,
-                                target: UIView, progress: (CGFloat) -> Void, close: () -> Void) {
+                                target: UIView, flies: Bool = true, progress: (CGFloat) -> Void, close: () -> Void) {
         let delta = pan.translation(in: scroll.superview)
         let down = max(0, delta.y)
         let share = min(1, down / 320)
@@ -203,7 +204,7 @@ enum PhotoMotion {
             progress(share)
         case .ended, .cancelled, .failed:
             if pan.state == .ended, shouldClose(distance: down, velocity: pan.velocity(in: scroll.superview).y) {
-                if !reduced {
+                if flies, !reduced {
                     UIView.animate(withDuration: 0.2, delay: 0, options: .curveEaseIn) {
                         target.transform = CGAffineTransform(translationX: delta.x * 0.4, y: scroll.bounds.height)
                             .scaledBy(x: 0.88, y: 0.88)

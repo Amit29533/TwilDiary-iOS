@@ -225,7 +225,7 @@ struct JellyServerGroups: View {
                 } message: {
                     Text(playing.isEmpty ? "It's back in a minute or so." : playing.count.counted("stream is", "streams are") + " playing; they'll stop. It's back in a minute or so.")
                 }
-                if let restartNotice { Text(restartNotice).font(.footnote).foregroundStyle(HomeStyle.secondary).padding(.horizontal, 4) }
+                if let restartNotice { Text(restartNotice).font(.footnote).foregroundStyle(HomeStyle.secondary).noteUnderCard() }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 160)
             }
@@ -252,7 +252,7 @@ struct JellyServerGroups: View {
         }.accessibilityElement(children: .combine)
     }
     private func chip(_ text: String, color: Color) -> some View {
-        Text(text).font(.app(size: 12, weight: .semibold)).foregroundStyle(color)
+        Text(text).font(.app(size: 13, weight: .semibold)).foregroundStyle(color)
             .padding(.horizontal, 9).frame(height: 24).background(color.opacity(0.16), in: Capsule())
     }
     private func tile(_ label: String, _ value: String) -> some View {
@@ -338,7 +338,7 @@ private struct JellyAdminSessionRow: View {
             Image(systemName: symbol).font(.app(size: 17)).foregroundStyle(HomeStyle.secondary).frame(width: 24)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title(item)).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                Text(detail).font(.app(size: 12)).foregroundStyle(converted ? Color.orange : HomeStyle.secondary).lineLimit(1)
+                Text(detail).font(.app(size: 13)).foregroundStyle(converted ? Color.orange : HomeStyle.secondary).lineLimit(1)
                 if let progress { ProgressView(value: progress).tint(accent).padding(.top, 2) }
             }
         }
@@ -444,7 +444,7 @@ struct JellyAdminTasksPage: View {
         EdgeToEdgeScroll {
             LazyVStack(alignment: .leading, spacing: 22) {
                 if let tasks {
-                    if let notice { Text(notice).font(.footnote).foregroundStyle(.red).padding(.horizontal, 4) }
+                    if let notice { Text(notice).font(.footnote).foregroundStyle(.red).noteUnderCard() }
                     let categories = Dictionary(grouping: tasks, by: { $0.Category ?? "Other" })
                     ForEach(categories.keys.sorted(), id: \.self) { category in
                         SettingsGroup(label: category) {
@@ -481,7 +481,7 @@ struct JellyAdminTasksPage: View {
                 if task.running {
                     ProgressView(value: min(100, max(0, task.CurrentProgressPercentage ?? 0)), total: 100).tint(theme.accent)
                 } else {
-                    Text(last(task)).font(.app(size: 12)).foregroundStyle(failed(task) ? Color.red : HomeStyle.secondary).lineLimit(1)
+                    Text(last(task)).font(.app(size: 13)).foregroundStyle(failed(task) ? Color.red : HomeStyle.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -570,7 +570,7 @@ struct JellyAdminLibrariesPage: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(library.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                                     // Always a line (a library with no count keeps the same height as the rest).
-                                    Text(counts[library.id] ?? " ").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                                    Text(counts[library.id] ?? " ").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                                 }
                                 Spacer(minLength: 8)
                                 let id = library.id
@@ -581,7 +581,7 @@ struct JellyAdminLibrariesPage: View {
                             }.padding(.horizontal, 16).padding(.vertical, 12)
                         }
                     }
-                    if let notice { Text(notice).font(.footnote).foregroundStyle(HomeStyle.secondary).padding(.horizontal, 4) }
+                    if let notice { Text(notice).font(.footnote).foregroundStyle(HomeStyle.secondary).noteUnderCard() }
                 } else if let failure {
                     RetryNotice(message: failure) { Task { await load() } }
                 } else {

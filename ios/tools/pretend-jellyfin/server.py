@@ -12,6 +12,15 @@ ANIME = {"Frieren: Beyond Journey's End","Call of the Night","Attack on Titan","
 G = {"Dune: Part Two":["Science Fiction","Adventure"],"Arrival":["Science Fiction","Drama"],"Interstellar":["Science Fiction","Drama"],"Blade Runner 2049":["Science Fiction","Thriller"],"Past Lives":["Romance","Drama"],"Parasite":["Thriller","Comedy"],"Inception":["Science Fiction","Action"],"Oppenheimer":["History","Drama"],"Your Name":["Animation","Romance"],"Spirited Away":["Animation","Fantasy"],"Ex Machina":["Science Fiction","Thriller"],"Her":["Romance","Science Fiction"],"Whiplash":["Drama","Music"],"Knives Out":["Mystery","Comedy"],"Suzume":["Animation","Fantasy"],"Weathering with You":["Animation","Romance"],"A Silent Voice":["Animation","Drama"],"The Martian":["Science Fiction","Adventure"],"Gravity":["Science Fiction","Thriller"],"Annihilation":["Science Fiction","Horror"],"The Dark Knight":["Action","Crime"]}
 ALL = ["Action","Adventure","Animation","Comedy","Crime","Documentary","Drama","Family","Fantasy","History","Horror","Music","Mystery","Romance","Science Fiction","Thriller","War"]
 PEOPLE = [("Denis Villeneuve","Director"),("Christopher Nolan","Director"),("Makoto Shinkai","Director"),("Bong Joon Ho","Director"),("Amy Adams","Actor"),("Ryan Gosling","Actor"),("Cillian Murphy","Actor"),("Zendaya","Actor"),("Song Kang-ho","Actor"),("Greta Lee","Actor"),("Oscar Isaac","Actor"),("Ana de Armas","Actor")]
+# What a real server says of a person: most have a birthday and a birthplace, one is all long words, one is only a name.
+def person(name):
+    d = {"Id":h("person",name),"Name":name,"Type":"Person","ImageTags":{},"ProviderIds":{}}
+    n = [x for x,_ in PEOPLE].index(name)
+    if n % 4 == 3: return d
+    d.update({"Overview":name+" has worked in film since the nineties, first on small stages and then in some very large pictures. The parts have been comic, tragic and everything between, and the reviews mostly kind. Nobody has counted them all.","PremiereDate":f"19{60+n:02}-0{1+n%9}-1{n%9}T00:00:00.0000000Z","ProductionLocations":["Snainton, North Riding of Yorkshire, England, UK"],"ImageTags":{"Primary":"p1"},"ProviderIds":{"Tmdb":"990005" if n % 2 else "990001"}})
+    if n % 4 == 2: d.update({"EndDate":"2020-02-29T00:00:00.0000000Z","ProductionLocations":["Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch, Isle of Anglesey, Wales, United Kingdom"]})
+    return d
+
 def h(*a): return hashlib.md5("|".join(map(str,(SID,)+a)).encode()).hexdigest()
 def iso(d): return d.strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
 NOW = datetime.datetime.now(datetime.timezone.utc)
@@ -251,7 +260,7 @@ class H(BaseHTTPRequestHandler):
         if w[0]=="Items" and len(w)==2:
             if w[1] in items: return self.send(out(items[w[1]],True))
             for x,kind in PEOPLE:
-                if h("person",x)==w[1]: return self.send({"Id":w[1],"Name":x,"Type":"Person","Overview":x+" has worked in film since the nineties.","ImageTags":{},"ProviderIds":{}})
+                if h("person",x)==w[1]: return self.send(person(x))
             return self.send({},code=404)
         if w[0]=="Videos":
             if p=="Videos/ActiveEncodings": return self.send({})

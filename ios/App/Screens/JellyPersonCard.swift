@@ -39,38 +39,33 @@ import SwiftUI
     }
 }
 
-/// "In JellySpace · 2 titles on your server" on the diary's profile, under From: the titles' names and
-/// posters; a tap opens their JellySpace page (only what's on your server). Styled as the From card.
+/// "Schindler's List · On your JellySpace server" on the diary's profile, or how many there are with their names; a tap
+/// opens their JellySpace page (only what's on your server).
 struct JellyPersonCard: View {
     let found: JellyPersonLinks.Found
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
 
     var body: some View {
         let client = JellySpace.client
         NavigationLink(value: JellyListRoute(kind: .person, id: found.id, name: found.name)) {
-            HStack(spacing: 12) {
-                Image("jellyfin-mark").resizable().scaledToFit().frame(width: 22, height: 22)
-                    .frame(width: 36, height: 36).background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+            HStack(spacing: 13) {
+                HStack(spacing: -14) {
+                    ForEach(Array(found.titles.prefix(2).enumerated()), id: \.element.Id) { index, title in
+                        ZStack {
+                            Rectangle().fill(HomeStyle.chip)
+                            Image("jellyfin-mark").resizable().scaledToFit().frame(width: 18, height: 18)
+                            if let client { JellyImage(url: JellyfinClient.posterURL(base: client.base, item: title.Id, tag: title.ImageTags?["Primary"])) }
+                        }.frame(width: 38, height: 57).clipShape(RoundedRectangle(cornerRadius: Studio.corner(7), style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Studio.corner(7), style: .continuous).strokeBorder(HomeStyle.card, lineWidth: found.titles.count > 1 ? 2 : 0))
+                            .zIndex(Double(-index))
+                    }
+                }.accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("IN JELLYSPACE").font(.app(size: 11, weight: .bold)).tracking(0.6).foregroundStyle(Color(themed: "#a9a7b6"))
-                    Text(found.count == 1 ? "1 title on your server" : "\(found.count) titles on your server")
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                    Text(found.titles.prefix(3).compactMap(\.Name).joined(separator: " · "))
-                        .font(.caption).foregroundStyle(Color(themed: "#a9a7b6")).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                if let client {
-                    HStack(spacing: 4) {
-                        ForEach(found.titles.prefix(2), id: \.Id) { title in
-                            ZStack {
-                                Rectangle().fill(HomeStyle.card)
-                                JellyImage(url: JellyfinClient.posterURL(base: client.base, item: title.Id, tag: title.ImageTags?["Primary"]))
-                            }
-                            .frame(width: 26, height: 38).clipShape(RoundedRectangle(cornerRadius: 5))
-                        }
-                    }.accessibilityHidden(true)
-                }
-                Image(systemName: "chevron.right").font(.app(size: 13, weight: .semibold)).foregroundStyle(Color(themed: "#a9a7b6"))
+                    let names = found.titles.compactMap { ProfileText.line($0.Name) }
+                    Text(found.count == 1 ? names.first ?? "1 title" : "\(found.count.formatted()) titles").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2)
+                    Text("On your JellySpace server").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                    if found.count > 1, !names.isEmpty { Text(names.prefix(3).joined(separator: ", ")).font(.app(size: 13)).foregroundStyle(HomeStyle.muted).lineLimit(1) }
+                }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.muted)
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -8,35 +8,6 @@ struct PersonPhotosRoute: Hashable {
     let photos: [PersonPhoto]
 }
 
-/// "Photos · See all": tall cards in a sideways row; a tap opens the picture full screen.
-struct PersonPhotoShelf: View {
-    let name: String
-    let photos: [PersonPhoto]
-    @State private var viewing: Int?
-    var body: some View {
-        if photos.count >= 2 {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("Photos").font(.app(size: 24, weight: .bold)).tracking(-0.6)
-                    Spacer(minLength: 8)
-                    SeeAllLink(value: PersonPhotosRoute(name: name, photos: photos), destination: "photos", identifier: "profile-photos-all")
-                }
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 12) {
-                        ForEach(Array(photos.prefix(12).enumerated()), id: \.element.id) { index, photo in
-                            Button { viewing = index } label: {
-                                Artwork(path: photo.link(size: "w500"), title: name, initialsOnly: false, alignment: .top)
-                                    .frame(width: 156, height: 200).clipShape(RoundedRectangle(cornerRadius: 18))
-                            }.buttonStyle(.springPress).accessibilityLabel(photo.title.map { "Photo from " + $0 } ?? "Photo of " + name)
-                        }
-                    }
-                }.scrollIndicators(.hidden).scrollClipDisabled()
-            }.steadyCover(item: Binding(get: { viewing.map(PhotoIndex.init) }, set: { viewing = $0?.value }), still: true) { start in
-                PersonPhotoViewer(name: name, photos: photos, start: start.value)
-            }
-        }
-    }
-}
 struct PhotoIndex: Identifiable { let value: Int; var id: Int { value } }
 
 /// Every photo, in two staggered columns, with All / Posters / Stills / Off set.
@@ -45,6 +16,7 @@ struct PersonPhotosPage: View {
     private enum Filter: String, CaseIterable { case all = "All", posters = "Posters", stills = "Stills", portraits = "Off set" }
     @State private var filter = Filter.all
     @State private var viewing: Int?
+    @State private var places = PhotoPlaces()
     private var shown: [PersonPhoto] {
         switch filter {
         case .all: route.photos
@@ -57,13 +29,11 @@ struct PersonPhotosPage: View {
         let shown = shown
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(Filter.allCases, id: \.self) { item in
-                            if item == .all || !photos(for: item).isEmpty { ShowFilterChip(label: item.rawValue, on: filter == item) { filter = item } }
-                        }
-                    }
-                }.scrollIndicators(.hidden)
+                let kinds = Filter.allCases.filter { $0 != .all && !photos(for: $0).isEmpty }
+                // (Of one kind only: nothing to choose.)
+                if kinds.count > 1 {
+                    UnderlinedTabs(tabs: ([.all] + kinds).map { NativeSegment(value: $0, title: $0.rawValue, id: "person-photos-" + $0.rawValue, count: photos(for: $0).count) }, selection: $filter)
+                }
                 HStack(alignment: .top, spacing: 12) {
                     column(shown, even: true)
                     column(shown, even: false)
@@ -72,7 +42,7 @@ struct PersonPhotosPage: View {
         }.diaryScreenBackground().navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
             .toolbar { ShowPageTitle(title: "Photos", subtitle: route.name) }
             .steadyCover(item: Binding(get: { viewing.map(PhotoIndex.init) }, set: { viewing = $0?.value }), still: true) { start in
-                PersonPhotoViewer(name: route.name, photos: shown, start: start.value)
+                PersonPhotoViewer(name: route.name, photos: shown, start: start.value, places: places)
             }
     }
     private func photos(for filter: Filter) -> [PersonPhoto] {
@@ -83,13 +53,22 @@ struct PersonPhotosPage: View {
         case .portraits: route.photos.filter { $0.kind == "portrait" }
         }
     }
+    static var corner: CGFloat { Studio.corner(14) }
+    /// (Without the cover's own slide: the photo comes from its tile.)
+    private func open(_ index: Int) {
+        var instant = Transaction(); instant.disablesAnimations = true
+        withTransaction(instant) { viewing = index }
+    }
     private func column(_ photos: [PersonPhoto], even: Bool) -> some View {
         LazyVStack(spacing: 12) {
             ForEach(Array(photos.enumerated()).filter { ($0.offset % 2 == 0) == even }, id: \.element.id) { index, photo in
-                Button { viewing = index } label: {
+                Button { open(index) } label: {
                     Color.clear.aspectRatio(max(0.55, min(1.8, photo.aspectRatio)), contentMode: .fit)
                         .overlay { Artwork(path: photo.link(size: "w500"), title: route.name, initialsOnly: false, alignment: .top) }
-                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .clipShape(RoundedRectangle(cornerRadius: Self.corner))
+                        // Its place, for the viewer to grow it from and put it back in; empty while it's out.
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { places.frames[photo.id] = $0 }
+                        .opacity(places.out == photo.id ? 0 : 1)
                 }.buttonStyle(.springPress).accessibilityLabel(photo.title.map { "Photo from " + $0 } ?? "Photo of " + route.name)
             }
         }.frame(maxWidth: .infinity)
@@ -98,7 +77,8 @@ struct PersonPhotosPage: View {
 
 /// Full screen, one photo at a time: the picture fills the screen. A tap hides or shows the
 /// controls (✕, "3 / 12" and ••• with Save, Share and Download); swiping to the next photo leaves
-/// them as they are. Pinch or double-tap to zoom; drag to look around while zoomed.
+/// them as they are. Pinch or double-tap to zoom; drag to look around while zoomed. From a grid, a
+/// photo grows out of its tile, and goes back into it as you close (`PhotoPage`).
 struct PersonPhotoViewer: View {
     let name: String
     let photos: [PersonPhoto]
@@ -110,30 +90,49 @@ struct PersonPhotoViewer: View {
     @State private var zoomed = false
     /// How far a photo is pulled down to close it (0…1): the page fades and the controls step aside.
     @State private var pulled: CGFloat = 0
-    /// Closing: everything fades out before the cover goes (see close()).
+    /// Closing: the black and the buttons fade while the photo leaves, then the cover goes (see close()).
     @State private var closing = false
-    /// It fades in the same way (the cover itself doesn't slide).
+    /// They fade in the same way (the cover itself doesn't slide).
     @State private var arrived = false
-    @Environment(\.dismiss) private var dismiss
-    init(name: String, photos: [PersonPhoto], start: Int) { self.name = name; self.photos = photos; _index = State(initialValue: start) }
+    @State private var pages = PhotoPages()
+    /// The grid it was opened from.
+    private let places: PhotoPlaces?
+    private let start: Int
+    /// The tile the first photo grows out of (nil: it fades in).
+    @State private var tile: CGRect?
+    @Environment(\.closeCover) private var closeCover
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    init(name: String, photos: [PersonPhoto], start: Int, places: PhotoPlaces? = nil) {
+        self.name = name; self.photos = photos; self.places = places; self.start = start; _index = State(initialValue: start)
+        let photo = photos.indices.contains(start) ? photos[start] : nil
+        // (Only with its picture at hand: an empty page has nothing to grow.)
+        _tile = State(initialValue: UIAccessibility.isReduceMotionEnabled ? nil : photo.flatMap { photo in
+            ZoomablePhoto.atHand(photo.link(size: "w780") ?? photo.path) == nil ? nil : places?.place(of: photo.id, on: Self.screen)
+        })
+    }
+    private static var screen: CGRect {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.bounds }.first ?? .zero
+    }
     private var current: PersonPhoto? { photos.indices.contains(index) ? photos[index] : nil }
     /// TMDB's full-size picture of the current photo.
     private var original: URL? { current?.originalURL }
     var body: some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(PhotoMotion.opacity(pulled)).ignoresSafeArea()
+            Color.black.opacity(arrived && !closing ? PhotoMotion.opacity(pulled) : 0).ignoresSafeArea()
             TabView(selection: $index) {
                 ForEach(Array(photos.enumerated()), id: \.element.id) { offset, photo in
                     ZoomablePhoto(path: photo.link(size: "w780") ?? photo.path, name: name, active: offset == index, zoomed: $zoomed,
                                   onTap: { withAnimation(PhotoMotion.controls) { controls.toggle() } },
-                                  onPull: { pulled = $0 }, onClose: { close() })
+                                  onPull: { pulled = $0 }, onClose: { close(pulledDown: true) },
+                                  tile: offset == start ? tile : nil, made: { pages[offset] = $0 })
                         // Each page fills the whole screen (not just the safe area), so a zoomed
                         // photo reaches the edges instead of being clipped to an inner box.
                         .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()
                         .tag(offset)
                 }
-            }.tabViewStyle(.page(indexDisplayMode: .never)).scrollDisabled(zoomed).ignoresSafeArea()
-            if controls && pulled == 0 { topBar.transition(.opacity) }
+            }.tabViewStyle(.page(indexDisplayMode: .never)).scrollDisabled(zoomed || closing).ignoresSafeArea()
+                .opacity(tile != nil || arrived ? 1 : 0)
+            if controls && pulled == 0 { topBar.opacity(arrived && !closing ? 1 : 0).transition(.opacity) }
             if controls, let message {
                 VStack {
                     Spacer()
@@ -142,21 +141,32 @@ struct PersonPhotoViewer: View {
                 }.transition(.opacity).allowsHitTesting(false)
             }
         }
-        .opacity(arrived && !closing ? 1 : 0)
-        .onAppear { withAnimation(.easeOut(duration: 0.2)) { arrived = true } }
+        .onAppear {
+            if tile != nil { places?.out = current?.id }
+            withAnimation(.easeOut(duration: 0.24)) { arrived = true }
+        }
+        .onDisappear { places?.out = nil }
         .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(controls ? .automatic : .hidden)
-            .onChange(of: index) { _, _ in message = nil; zoomed = false }
+            // The grid's empty tile is always the photo you're on.
+            .onChange(of: index) { _, _ in message = nil; zoomed = false; places?.out = current?.id }
     }
-    /// Closing in one motion: the viewer fades (a photo let go carries on down meanwhile), then the
-    /// cover goes without its slide down, which ran after the photo had already gone down (it looked
-    /// like closing twice).
-    private func close() {
+    /// The photo goes back into its tile, or (its tile off screen) on down from under the finger, or fades; the black and
+    /// the buttons fade meanwhile. Then the cover goes at once, without a slide of its own.
+    private func close(pulledDown: Bool = false) {
         guard !closing else { return }
-        withAnimation(.easeIn(duration: 0.2)) { closing = true }
+        withAnimation(.easeOut(duration: 0.24)) { closing = true }
+        guard let page = pages[index] else { gone(); return }
+        if !reduceMotion, !zoomed, let photo = current, let place = places?.place(of: photo.id, on: Self.screen) {
+            page.leave(to: place, corner: PersonPhotosPage.corner) { gone() }
+        } else if pulledDown, !reduceMotion { page.fall { gone() } } else { page.fade { gone() } }
+    }
+    private func gone() {
+        // Its tile first, under it; then the cover, a frame or two later (the other way round the tile blinked empty).
+        places?.out = nil
         Task {
-            try? await Task.sleep(for: .milliseconds(200))
-            var instant = Transaction(); instant.disablesAnimations = true
-            withTransaction(instant) { dismiss() }
+            try? await Task.sleep(for: .milliseconds(40))
+            // (`dismiss` slides the cover down whatever it's told: a second photo fell off the bottom of the screen.)
+            closeCover()
         }
     }
     private var topBar: some View {
@@ -236,10 +246,23 @@ private struct ZoomablePhoto: UIViewRepresentable {
     /// How far the photo is pulled down (0…1), while closing by a drag.
     let onPull: (CGFloat) -> Void
     let onClose: () -> Void
+    /// The tile it grows out of.
+    let tile: CGRect?
+    let made: (PhotoPage) -> Void
+
+    /// This photo in memory: the full one, or a page's smaller copy.
+    static func atHand(_ path: String?) -> UIImage? {
+        #if DEBUG
+        // Use the same offline artwork as the gallery grid in interaction tests, and the previews' own.
+        if let image = Artwork.fixtureImage(path) ?? path.flatMap({ $0.hasPrefix("asset:") || $0.hasPrefix("/demo/") ? DemoArtwork.image($0) : nil }) { return image }
+        #endif
+        return (full(path).flatMap { PublicArtworkCache.shared.cached($0) } ?? PublicArtworkCache.shared.inMemory(path)).map { UIImage(cgImage: $0.image) }
+    }
+    static func full(_ path: String?) -> PublicArtworkRequest? { PublicArtworkRequest(path: path, pixels: 1536, prefersOriginal: true) }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeUIView(context: Context) -> PhotoScrollView {
-        let view = PhotoScrollView()
+    func makeUIView(context: Context) -> PhotoPage {
+        let page = PhotoPage(), view = page.scroll
         view.delegate = context.coordinator
         view.minimumZoomScale = 1; view.maximumZoomScale = 5
         view.showsVerticalScrollIndicator = false; view.showsHorizontalScrollIndicator = false
@@ -253,28 +276,33 @@ private struct ZoomablePhoto: UIViewRepresentable {
         let pull = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pull(_:)))
         pull.delegate = context.coordinator
         [double, single, pull].forEach(view.addGestureRecognizer)
-        context.coordinator.load(path, into: view)
-        return view
+        context.coordinator.load(path, into: page)
+        if let tile { page.grow(from: tile, corner: PersonPhotosPage.corner) }
+        made(page)
+        return page
     }
-    func updateUIView(_ view: PhotoScrollView, context: Context) {
+    func updateUIView(_ page: PhotoPage, context: Context) {
         context.coordinator.parent = self
-        if !active, view.zoomScale != 1 { view.setZoomScale(1, animated: false) }
+        if !active, page.scroll.zoomScale != 1 { page.scroll.setZoomScale(1, animated: false) }
     }
 
     @MainActor final class Coordinator: NSObject, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         var parent: ZoomablePhoto
         init(_ parent: ZoomablePhoto) { self.parent = parent }
 
-        func load(_ path: String?, into view: PhotoScrollView) {
-            #if DEBUG
-            // Use the same offline artwork as the gallery grid in interaction tests, and the previews' own.
-            if let image = Artwork.fixtureImage(path) ?? path.flatMap({ $0.hasPrefix("asset:") || $0.hasPrefix("/demo/") ? DemoArtwork.image($0) : nil }) { view.show(image); return }
-            #endif
-            guard let request = PublicArtworkRequest(path: path, pixels: 1536, prefersOriginal: true) else { return }
-            if let bitmap = PublicArtworkCache.shared.cached(request) { view.show(UIImage(cgImage: bitmap.image)); return }
-            Task { [weak view] in
-                guard let bitmap = await PublicArtworkCache.shared.image(request) else { return }
-                view?.show(UIImage(cgImage: bitmap.image))
+        /// The copy a page already drew, at once; then the full one. (It waited for the full one alone, on a black screen:
+        /// two seconds on a slow connection, with the same picture in the grid under it.)
+        func load(_ path: String?, into page: PhotoPage) {
+            if let image = ZoomablePhoto.atHand(path) { page.show(image) }
+            guard let request = ZoomablePhoto.full(path) else { if page.scroll.imageView.image == nil { page.fail() }; return }
+            guard PublicArtworkCache.shared.cached(request) == nil else { return }
+            if page.scroll.imageView.image == nil, let small = PublicArtworkRequest(path: path, pixels: 1024, width: 512) {
+                Task { [weak page] in
+                    if let bitmap = await PublicArtworkCache.shared.image(small), let page, page.scroll.imageView.image == nil { page.show(UIImage(cgImage: bitmap.image)) }
+                }
+            }
+            Task { [weak page] in
+                if let bitmap = await PublicArtworkCache.shared.image(request) { page?.show(UIImage(cgImage: bitmap.image)) } else { page?.fail() }
             }
         }
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { (scrollView as? PhotoScrollView)?.imageView }
@@ -299,7 +327,7 @@ private struct ZoomablePhoto: UIViewRepresentable {
         }
         @objc func pull(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view as? PhotoScrollView else { return }
-            PhotoMotion.pull(gesture, in: view, target: view, progress: parent.onPull, close: parent.onClose)
+            PhotoMotion.pull(gesture, in: view, target: view, flies: false, progress: parent.onPull, close: parent.onClose)
         }
     }
 }

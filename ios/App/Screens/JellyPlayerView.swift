@@ -877,8 +877,8 @@ struct JellyPlayerView: View {
             }
             // mpv draws its own subtitles (and the app's, translated or filled, follow its line), so the
             // player's subtitle clock isn't needed here.
-            .onReceive(mpv.$time) { seconds in tick(seconds) }
-            .onReceive(mpv.$duration) { seconds in duration = seconds; updateSystem(duration: seconds) }
+            .onReceive(mpv.$time) { seconds in tick(seconds); pip.follow(seconds) }
+            .onReceive(mpv.$duration) { seconds in duration = seconds; updateSystem(duration: seconds); pip.changed() }
             .onReceive(mpv.$buffering) { buffering = $0; updateSystem(stalled: $0) }
             .onReceive(mpv.$audioTracks) { tracks in audioTracks = tracks; pickRememberedAudio(tracks) }
             .onReceive(mpv.$subtitleTracks) { tracks in subtitleTracks = tracks; pickDefaultSubtitle(tracks); pickRememberedSecond(tracks) }
@@ -2485,6 +2485,11 @@ struct JellyPlayerView: View {
                 }
             }
             .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            // Hung under it, so the buttons beside it stay where they are as signs come and go. (From a line at its
+            // foot: an alignment guide inside an `if` counts for nothing here, and they sat on the title.)
+            .overlay(alignment: .bottomLeading) {
+                if compact { Color.clear.frame(height: 0).overlay(alignment: .topLeading) { pictureSigns.padding(.top, 5) } }
+            }
         }
         let buttonSide = HStack(alignment: .center, spacing: 10) {
             AnyView(sleepBadge)
@@ -2512,6 +2517,7 @@ struct JellyPlayerView: View {
                     VStack(spacing: 2) {
                         HStack(alignment: .center, spacing: 10) { titleSide; Spacer(minLength: 10); buttonSide }
                         HStack(alignment: .firstTextBaseline, spacing: 8) { JellyClock(); endsLine }
+                        pictureSigns.padding(.top, 6)
                     }
                 }
             }
@@ -2696,8 +2702,10 @@ struct JellyPlayerView: View {
 
     /// What the menus show now (they redraw only when this changes, not on every tick of playback).
     private var menuState: JellyMenuState {
-        JellyMenuState(subtitles: subtitleTracks.map { JellyTrackChoice(id: $0.id, label: Self.label($0, audio: false)) },
-                       audio: audioTracks.count > 1 ? audioTracks.map { JellyTrackChoice(id: $0.id, label: Self.label($0, audio: true)) } : [],
+        let subtitles = Self.names(subtitleTracks, audio: false).map { JellyTrackChoice(id: $0.id, label: $0.label) }
+        let pictures = Set(subtitleTracks.filter { Self.isPicture($0) }.map(\.id))
+        return JellyMenuState(subtitles: subtitles,
+                       audio: audioTracks.count > 1 ? Self.names(audioTracks, audio: true).map { JellyTrackChoice(id: $0.id, label: $0.label) } : [],
                        subtitle: activeSubtitle ?? -1, audioTrack: activeAudio ?? -1, sleep: sleepChoice, speed: Double(speed),
                        upscale: upscaleMode, episode: current.item.kind == "Episode",
                        dialogue: dialogueBoost, night: nightMode, boost: volumeBoost,
@@ -2705,7 +2713,7 @@ struct JellyPlayerView: View {
                        chapters: current.item.kind == "Episode" && chapters.count > 1,
                        advancedSubtitles: !usesMPV && advancedTrack == subtitleIdentity, decoder: usesMPV ? .mpv : (decodePath == .software ? .app : .auto), mpv: usesMPV, smooth: smoothRate,
                        superResolution: superResolution,
-                       second: subtitleTracks.filter { !Self.isPicture($0) }.map { JellyTrackChoice(id: $0.id, label: Self.label($0, audio: false)) },
+                       second: subtitles.filter { !pictures.contains($0.id) },
                        secondSubtitle: heavy.secondSubtitle ?? -1, previous: previousEpisode != nil,
                        motion: aiMotion, hdr: hdrBoost, glow: glowOn, canSmooth: JellyEnhancer.canSmooth, canHDR: JellyEnhancer.canHDR,
                        quality: usesMPV || current.url.isFileURL ? nil : heavy.transcode?.quality ?? .original)
@@ -2886,18 +2894,20 @@ struct JellyPlayerView: View {
         let place = [item.ParentIndexNumber.map { "S\($0)" }, item.IndexNumber.map { "E\($0)" }].compactMap { $0 }.joined(separator: ":")
         return [place.isEmpty ? nil : place, item.Name.map { "“" + $0 + "”" }].compactMap { $0 }.joined(separator: " ")
     }
-    /// The show's name for an episode; "2000 · Drama · 1080p HEVC" for a film; then "Upscaled from
-    /// 720p" while the upscaler runs.
+    /// The show's name for an episode; "2000 · Drama · 1080p HEVC" for a film.
     private var infoLine: String {
         let item = current.item
-        let base = item.kind == "Episode" ? (item.SeriesName ?? "")
+        return item.kind == "Episode" ? (item.SeriesName ?? "")
             : [item.ProductionYear.map(String.init), item.Genres?.first, quality].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        return [base, upscaleLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
-    /// "Upscaled from 720p", only while the upscaler is running.
-    private var upscaleLabel: String? {
-        guard let upscale, upscale.disabledReason == nil, upscale.sourceSize.height > 0 else { return nil }
-        return "Upscaled from \(Int(upscale.sourceSize.height))p"
+    /// The video's own height, only while the upscaler is running.
+    private var upscaledFrom: Int? {
+        guard !usesMPV, let upscale, upscale.disabledReason == nil, upscale.sourceSize.height > 0 else { return nil }
+        return Int(upscale.sourceSize.height)
+    }
+    private var pictureSigns: some View {
+        JellyPictureSigns(enhancer: usesMPV ? nil : heavy.enhancer, enhanced: fill != .original, upscaledFrom: upscaledFrom, fps: frameRate, smooth: usesMPV ? activeSmooth : 0,
+                          resolution: usesMPV ? Self.superResolutions.first { $0.1 == activeSuperResolution && $0.1 != "off" }?.0 : nil)
     }
     /// Where the video is and which audio and subtitles are on, for the player that takes it over
     /// (the other engine, or mpv on its other output): it opens there, in the same languages (the
@@ -3607,13 +3617,44 @@ struct JellyPlayerView: View {
     }
 
     /// "English · AC3 5.1", "Japanese (Forced)", or the track's own name.
+    /// The tracks by name, each one's own: a second "Spanish" is "Spanish 2".
+    static func names(_ tracks: [TrackInfo], audio: Bool) -> [(id: Int, label: String)] {
+        Array(zip(tracks.map(\.id), numbered(tracks.map { label($0, audio: audio) }))).map { (id: $0.0, label: $0.1) }
+    }
+    static func numbered(_ labels: [String]) -> [String] {
+        var times: [String: Int] = [:]
+        return labels.map { label in
+            times[label, default: 0] += 1
+            guard let time = times[label], time > 1 else { return label }
+            // After the language: "Spanish 2 · SRT".
+            var parts = label.components(separatedBy: " · ")
+            parts[0] += " \(time)"
+            return parts.joined(separator: " · ")
+        }
+    }
+    /// A name without the website it came from: "English - MoviesMod.org" is "English". (It was on every
+    /// subtitle, which then took two lines each.)
+    static func withoutSites(_ name: String) -> String {
+        guard name.contains(".") else { return name }
+        var left = name
+        for word in name.split(whereSeparator: { " []()|,:/·–".contains($0) }) {
+            let parts = word.split(separator: ".")
+            guard parts.count > 1, let end = parts.last?.lowercased(), siteEndings.contains(end),
+                  parts.dropLast().allSatisfy({ part in part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" } && part.contains(where: \.isLetter) }) else { continue }
+            left = left.replacingOccurrences(of: String(word), with: "")
+        }
+        guard left != name else { return name }
+        for empty in ["https://", "http://", "[]", "()"] { left = left.replacingOccurrences(of: empty, with: "") }
+        return left.split(separator: " ").joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " -–·,:|"))
+    }
+    private static let siteEndings: Set<String> = ["com", "org", "net", "info", "biz", "io", "co", "me", "tv", "cc", "to", "in", "ws", "xyz", "site", "online", "club", "mx", "lol", "vip", "pro", "link", "fun", "icu", "top", "app", "dev", "se", "ru", "is"]
     static func label(_ track: TrackInfo, audio: Bool) -> String {
-        let language = track.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }
-        var parts = [language ?? (track.name.isEmpty ? "Track \(track.id)" : track.name)]
+        let language = track.language.flatMap { Locale.current.localizedString(forLanguageCode: $0) }, name = withoutSites(track.name)
+        var parts = [language ?? (name.isEmpty ? "Track \(track.id)" : name)]
         if audio {
             parts.append([track.codec.uppercased(), track.channels > 0 ? Self.channels(track.channels) : nil].compactMap { $0 }.joined(separator: " "))
         } else if let language {
-            parts.append(Self.rest(of: track.name, after: [language, track.language ?? ""]))
+            parts.append(Self.rest(of: name, after: [language, track.language ?? ""]))
         }
         var text = parts.filter { !$0.isEmpty }.joined(separator: " · ")
         if track.isForced { text += " (Forced)" }
@@ -4540,8 +4581,14 @@ private struct JellyVolumeView: UIViewRepresentable {
         controller?.delegate = self
         controller?.canStartPictureInPictureAutomaticallyFromInline = true
     }
-    /// Played, paused, moved or its length came: the window's buttons and bar follow.
-    func changed() { if feed != nil { controller?.invalidatePlaybackState() } }
+    /// Played, paused, moved or its length came: the window's buttons and bar follow. A moment later: mpv says so
+    /// just before it changes, and the window asked then was told how it was (▶ over a video that played, and "LIVE").
+    func changed() {
+        guard feed != nil else { return }
+        Task { @MainActor [weak self] in self?.controller?.invalidatePlaybackState() }
+    }
+    /// The window counts on by itself from what it was last told: told again when that's off (a jump, another speed).
+    func follow(_ time: Double) { if active, feed?.isOff(from: time) == true { changed() } }
     func rebuildIfNeeded() { if controller == nil { rebuild() } }
     func rebuild() {
         guard let engine, AVPictureInPictureController.isPictureInPictureSupported() else { release(); return }
@@ -4564,6 +4611,7 @@ private struct JellyVolumeView: UIViewRepresentable {
         controller = nil
         builtFor = nil
         feed = nil
+        mpv?.inWindow = false
         mpv = nil
         active = false
     }
@@ -4576,14 +4624,29 @@ private struct JellyVolumeView: UIViewRepresentable {
             active = true
             engine?.pictureInPictureActive = true
             engine?.setNativeSubtitleRendering(true)
+            // Opened by leaving the app, mpv's picture may be off already.
+            mpv?.inWindow = true
+            mpv?.showVideo(true)
+            changed()
         }
     }
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        MainActor.assumeIsolated {
-            active = false
-            engine?.pictureInPictureActive = false
-            engine?.setNativeSubtitleRendering(false)
-        }
+        MainActor.assumeIsolated { stopped() }
+    }
+    /// It never opened: nothing is in the window.
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: any Error) {
+        MainActor.assumeIsolated { stopped() }
+    }
+    /// Back to the app: the player is still there to go back into.
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
+                                                restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(true)
+    }
+    private func stopped() {
+        active = false
+        engine?.pictureInPictureActive = false
+        engine?.setNativeSubtitleRendering(false)
+        mpv?.leftWindow()
     }
 }
 
@@ -4591,6 +4654,8 @@ private struct JellyVolumeView: UIViewRepresentable {
 @MainActor final class JellyMPVPiPFeed: NSObject, AVPictureInPictureSampleBufferPlaybackDelegate {
     private weak var mpv: JellyMPV?
     private weak var layer: AVSampleBufferDisplayLayer?
+    /// Where the video's 0 was on the layer's clock when the window last asked.
+    private var start: Double?
     init(mpv: JellyMPV, layer: AVSampleBufferDisplayLayer) { self.mpv = mpv; self.layer = layer }
 
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
@@ -4599,9 +4664,17 @@ private struct JellyVolumeView: UIViewRepresentable {
     nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
         MainActor.assumeIsolated {
             guard let mpv, let layer, mpv.duration > 0 else { return CMTimeRange(start: .negativeInfinity, duration: .positiveInfinity) }
-            return Self.range(now: CMTimebaseGetTime(layer.sampleBufferRenderer.timebase).seconds, time: mpv.time, duration: mpv.duration)
+            let range = Self.range(now: CMTimebaseGetTime(layer.sampleBufferRenderer.timebase).seconds, time: mpv.time, duration: mpv.duration)
+            start = range.start.seconds
+            return range
         }
     }
+    /// Whether the window's place, counted on from what it was told, isn't the video's any more. (Paused, it stands still.)
+    func isOff(from time: Double) -> Bool {
+        guard let start, let layer, mpv?.state == .playing else { return false }
+        return Self.isOff(now: CMTimebaseGetTime(layer.sampleBufferRenderer.timebase).seconds, start: start, time: time)
+    }
+    static func isOff(now: Double, start: Double, time: Double) -> Bool { now.isFinite && abs(now - start - time) > 0.75 }
     /// The whole video on the layer's own clock, which needn't start at the video's 0.
     static func range(now: Double, time: Double, duration: Double) -> CMTimeRange {
         CMTimeRange(start: CMTime(seconds: (now.isFinite ? now : 0) - time, preferredTimescale: 600), duration: CMTime(seconds: duration, preferredTimescale: 600))
@@ -4714,17 +4787,13 @@ private enum JellyRowForm: CaseIterable {
         .foregroundStyle(.white).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         .shadow(color: .black.opacity(0.45), radius: 6)
     }
-    @ViewBuilder static func subtitleOptions(_ choices: [JellyTrackChoice]) -> some View {
-        Text("Off").tag(-1)
-        ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
-    }
-    static func audioOptions(_ choices: [JellyTrackChoice]) -> some View {
-        ForEach(choices, id: \.id) { Text($0.label).tag($0.id) }
-    }
 }
 
-/// More: the picture, rotation, the sleep timer, upscaling, the sound, and Advanced options. (Speed and
+/// More: the picture, the sound, how it plays, then Previous episode, Chapters and Advanced options. (Speed and
 /// Audio & Subtitles have buttons of their own; the subtitles' look is in Settings → JellySpace.)
+/// Every setting works one way (owner, 25 Dec 2026): its name with what it's set to, as in "Speed (1x)", and a ›
+/// that opens its choices, On and Off too. (Some opened On and Off, others switched at a tap, and one changed
+/// its name.)
 private struct JellyMoreMenu: View, Equatable {
     let state: JellyMenuState
     let actions: JellyMenuActions
@@ -4737,78 +4806,18 @@ private struct JellyMoreMenu: View, Equatable {
                 Button("Use mpv for subtitles", systemImage: "captions.bubble") { actions.decoder(.mpv) }
             }
             Group {
-                Picker(selection: Binding(get: { state.fill }, set: { actions.fill($0) })) {
-                    ForEach(state.pictures, id: \.self) { Label($0.rawValue, systemImage: $0.symbol).tag($0) }
-                } label: { Label("Picture", systemImage: state.fill.symbol) }.pickerStyle(.menu)
-                Button { actions.rotation() } label: {
-                    Label(state.rotationLocked ? "Unlock rotation" : "Lock rotation",
-                          systemImage: state.rotationLocked ? "lock.rotation" : "lock.rotation.open")
-                }
+                picture
+                if !state.mpv { sound }
+                playing
                 Section {
-                    Picker(selection: Binding(get: { state.sleep }, set: { actions.sleep($0) })) {
-                        Text("Off").tag(-1)
-                        Text("15 minutes").tag(15)
-                        Text("30 minutes").tag(30)
-                        Text("60 minutes").tag(60)
-                        Text(state.episode ? "End of episode" : "End of film").tag(0)
-                    } label: { Label("Sleep timer", systemImage: "moon.zzz") }.pickerStyle(.menu)
-                    if state.mpv {
-                        Picker(selection: Binding(get: { state.smooth }, set: { actions.smooth($0) })) {
-                            Text("Off").tag(0)
-                            Text("60 Hz").tag(60)
-                            Text("120 Hz").tag(120)
-                        } label: { Label("Smooth motion", systemImage: "wand.and.sparkles") }.pickerStyle(.menu)
-                        Picker(selection: Binding(get: { state.superResolution }, set: { actions.superResolution($0) })) {
-                            ForEach(JellyPlayerView.superResolutions, id: \.1) { Text($0.0).tag($0.1) }
-                        } label: { Label("Super resolution", systemImage: "sparkles") }.pickerStyle(.menu)
-                    } else {
-                        Picker(selection: Binding(get: { state.upscale }, set: { actions.upscale($0) })) {
-                            ForEach(JellyUpscale.allCases, id: \.self) { Text($0.title).tag($0) }
-                        } label: { Label("Upscaling", systemImage: "sparkles") }.pickerStyle(.menu)
-                        if state.canSmooth {
-                            Toggle(isOn: Binding(get: { state.motion }, set: { actions.motion($0) })) { Label("AI motion", systemImage: "wand.and.sparkles") }
-                        }
-                        if state.canHDR {
-                            Toggle(isOn: Binding(get: { state.hdr }, set: { actions.hdr($0) })) { Label("HDR boost", systemImage: "sun.max") }
-                        }
-                        Toggle(isOn: Binding(get: { state.glow }, set: { actions.glow($0) })) { Label("Ambient glow", systemImage: "light.max") }
+                    if state.previous {
+                        Button { actions.previous() } label: { Label("Previous episode", systemImage: "backward.end") }
                     }
-                    if let quality = state.quality {
-                        Picker(selection: Binding(get: { quality }, set: { actions.quality($0) })) {
-                            ForEach(JellyQuality.allCases, id: \.self) { Text($0.title).tag($0) }
-                        } label: { Label("Quality", systemImage: "antenna.radiowaves.left.and.right") }.pickerStyle(.menu)
+                    if state.chapters {
+                        Button { actions.chapters() } label: { Label("Chapters", systemImage: "list.bullet") }
                     }
-                    Picker(selection: Binding(get: { state.decoder }, set: { actions.decoder($0) })) {
-                        ForEach(JellyDecoder.allCases, id: \.self) { Text($0.title).tag($0) }
-                    } label: { Label("Decoder", systemImage: "cpu") }.pickerStyle(.menu)
+                    Button { actions.advanced() } label: { Label("Advanced options", systemImage: "slider.horizontal.3") }
                 }
-                if !state.mpv {
-                Section {
-                    Picker(selection: Binding(get: { state.dialogue }, set: { actions.dialogue($0) })) {
-                        ForEach(JellySound.dialogue, id: \.1) { Text($0.0).tag($0.1) }
-                    } label: { Label("Dialogue boost", systemImage: "person.wave.2") }.pickerStyle(.menu)
-                    Picker(selection: Binding(get: { state.night }, set: { actions.night($0) })) {
-                        Text("On").tag(true)
-                        Text("Off").tag(false)
-                    } label: { Label("Night mode", systemImage: "moon.stars") }.pickerStyle(.menu)
-                    Picker(selection: Binding(get: { state.boost }, set: { actions.boost($0) })) {
-                        ForEach(JellySound.boost, id: \.1) { Text($0.0).tag($0.1) }
-                    } label: { Label("Volume boost", systemImage: "speaker.plus") }.pickerStyle(.menu)
-                }
-                if !state.mpv {
-                    Picker(selection: Binding(get: { state.info }, set: { actions.info($0) })) {
-                        Text("On").tag(true)
-                        Text("Off").tag(false)
-                    } label: { Label("Playback info", systemImage: "info.circle") }.pickerStyle(.menu)
-                }
-                }
-                if state.previous {
-                    Button { actions.previous() } label: { Label("Previous episode", systemImage: "backward.end") }
-                }
-                if state.chapters {
-                    Button { actions.chapters() } label: { Label("Chapters", systemImage: "list.bullet") }
-                }
-                Button { actions.advanced() } label: { Label("Advanced options", systemImage: "slider.horizontal.3") }
             }
             .onAppear { actions.opened() }.onDisappear { actions.closed() }
         } label: {
@@ -4816,6 +4825,114 @@ private struct JellyMoreMenu: View, Equatable {
         }
         .menuOrder(.fixed).menuIndicator(.hidden)
         .accessibilityLabel("More").accessibilityIdentifier("jellyspace-settings")
+    }
+    private var picture: some View {
+        Section {
+            choice("Size", state.fill.symbol, state.fill, state.pictures.map { ($0.rawValue, $0) }, actions.fill)
+            if state.mpv {
+                choice("Smooth motion", "wand.and.sparkles", state.smooth, [("Off", 0), ("60 Hz", 60), ("120 Hz", 120)], actions.smooth)
+                choice("Super resolution", "sparkles", state.superResolution, JellyPlayerView.superResolutions, actions.superResolution)
+            } else {
+                choice("Upscaling", "sparkles", state.upscale, JellyUpscale.allCases.map { ($0.title, $0) }, actions.upscale)
+                if state.canSmooth { onOff("AI motion", "wand.and.sparkles", state.motion, actions.motion) }
+                if state.canHDR { onOff("HDR boost", "sun.max", state.hdr, actions.hdr) }
+                onOff("Ambient glow", "light.max", state.glow, actions.glow)
+            }
+        }
+    }
+    private var sound: some View {
+        Section {
+            choice("Dialogue boost", "person.wave.2", state.dialogue, JellySound.dialogue, actions.dialogue)
+            onOff("Night mode", "moon.stars", state.night, actions.night)
+            choice("Volume boost", "speaker.plus", state.boost, JellySound.boost, actions.boost)
+        }
+    }
+    private var playing: some View {
+        Section {
+            if let quality = state.quality {
+                choice("Quality", "antenna.radiowaves.left.and.right", quality, JellyQuality.allCases.map { ($0.title, $0) }, actions.quality)
+            }
+            choice("Decoder", "cpu", state.decoder, JellyDecoder.allCases.map { ($0.title, $0) }, actions.decoder)
+            choice("Sleep timer", "moon.zzz", state.sleep, [("Off", -1), ("15 minutes", 15), ("30 minutes", 30), ("60 minutes", 60),
+                                                            (state.episode ? "End of episode" : "End of film", 0)], actions.sleep)
+            onOff("Rotation lock", state.rotationLocked ? "lock.rotation" : "lock.rotation.open", state.rotationLocked) { locked in
+                if locked != state.rotationLocked { actions.rotation() }
+            }
+            if !state.mpv { onOff("Playback info", "info.circle", state.info, actions.info) }
+        }
+    }
+    private func choice<Value: Hashable>(_ name: String, _ symbol: String, _ value: Value, _ choices: [(String, Value)], _ set: @escaping (Value) -> Void) -> some View {
+        JellyMoreRow.choice(name, symbol, value, choices, set)
+    }
+    private func onOff(_ name: String, _ symbol: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> some View {
+        choice(name, symbol, on, [("Off", false), ("On", true)], set)
+    }
+}
+
+/// A row of the player's menus: "Upscaling (Auto)", "Quality (1080p)", "Audio (Japanese)", short enough for one line.
+enum JellyMoreRow {
+    static func title(_ name: String, _ value: String?) -> String {
+        guard let value else { return name }
+        let short = value.components(separatedBy: " · ")[0].replacingOccurrences(of: " minutes", with: " min").replacingOccurrences(of: "End of ", with: "end of ")
+        return name + " (" + short + ")"
+    }
+    /// The row, opening its choices.
+    @MainActor static func choice<Value: Hashable>(_ name: String, _ symbol: String, _ value: Value, _ choices: [(String, Value)], _ set: @escaping (Value) -> Void) -> some View {
+        Picker(selection: Binding(get: { value }, set: { set($0) })) {
+            ForEach(choices, id: \.1) { Text($0.0).tag($0.1) }
+        } label: {
+            Label(title(name, choices.first { $0.1 == value }?.0), systemImage: symbol)
+        }.pickerStyle(.menu)
+    }
+}
+
+/// Small signs under the title for what's changing the picture as it plays (owner, 25 Dec 2026): "From 720p" while
+/// it's upscaled, "24 → 48 fps", "SDR → HDR". Only what's really working on this video, not what's only turned on.
+/// A view of its own: what it watches changes on its own, and the player isn't drawn again for it.
+struct JellyPictureSigns: View {
+    /// AI motion and HDR boost; nil on mpv.
+    let enhancer: JellyEnhancer?
+    /// The enhanced picture is the one shown (at its original size it's the player's own).
+    let enhanced: Bool
+    let upscaledFrom: Int?
+    let fps: Double
+    /// mpv's own: frames a second (0: off), and what sharpens the picture.
+    let smooth: Int
+    let resolution: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    struct Sign: Equatable, Identifiable {
+        let symbol: String, text: String, spoken: String
+        var id: String { symbol }
+    }
+    static func signs(upscaledFrom: Int?, fps: Double, motion: Bool, hdr: Bool, smooth: Int, resolution: String?) -> [Sign] {
+        var signs: [Sign] = []
+        if let upscaledFrom, upscaledFrom > 0 { signs.append(Sign(symbol: "sparkles", text: "From \(upscaledFrom)p", spoken: "Upscaled from \(upscaledFrom)p")) }
+        else if let resolution { signs.append(Sign(symbol: "sparkles", text: resolution, spoken: "Super resolution, " + resolution)) }
+        let from = Int(fps.rounded()), to = motion ? Int((fps * 2).rounded()) : smooth
+        if to > from, motion || smooth > 0 {
+            signs.append(Sign(symbol: "wand.and.sparkles", text: from > 0 ? "\(from) → \(to) fps" : "\(to) fps", spoken: from > 0 ? "\(from) to \(to) frames a second" : "\(to) frames a second"))
+        }
+        if hdr { signs.append(Sign(symbol: "sun.max", text: "SDR → HDR", spoken: "SDR to HDR")) }
+        return signs
+    }
+    var body: some View {
+        let working = enhanced && enhancer?.visible == true
+        let signs = Self.signs(upscaledFrom: upscaledFrom, fps: fps, motion: working && enhancer?.plan.motion == true, hdr: working && enhancer?.plan.hdr == true,
+                               smooth: smooth, resolution: resolution)
+        HStack(spacing: 5) {
+            ForEach(signs) { sign in
+                HStack(spacing: 4) {
+                    Image(systemName: sign.symbol).font(.system(size: 9, weight: .bold))
+                    Text(sign.text).font(.system(size: 11, weight: .semibold)).monospacedDigit()
+                }
+                .foregroundStyle(.white).padding(.horizontal, 7).frame(height: 19).background(.white.opacity(0.18), in: Capsule())
+                .transition(.scale(scale: 0.8).combined(with: .opacity))
+            }
+        }
+        .fixedSize().animation(reduceMotion ? nil : .snappy(duration: 0.25), value: signs)
+        .accessibilityElement(children: .ignore).accessibilityHidden(signs.isEmpty)
+        .accessibilityLabel(signs.map(\.spoken).joined(separator: ", ")).accessibilityIdentifier("jellyspace-signs")
     }
 }
 
@@ -4843,7 +4960,9 @@ private struct JellySpeedMenu: View, Equatable {
     }
 }
 
-/// Audio & Subtitles: the tracks, and subtitles to download.
+/// Audio & Subtitles: the audio, the subtitles and a second line of them, a row each that opens its tracks, as
+/// More's settings do (owner, 25 Dec 2026: ten subtitles ran into the audio in one list, with nothing to say
+/// which was which); then the subtitles' size and timing, and more of them to download or open.
 private struct JellyTracksMenu: View, Equatable {
     let state: JellyMenuState
     let actions: JellyMenuActions
@@ -4853,26 +4972,24 @@ private struct JellyTracksMenu: View, Equatable {
     var body: some View {
         Menu {
             Group {
-                if !state.subtitles.isEmpty {
-                    Picker(selection: Binding(get: { state.subtitle }, set: { actions.subtitle($0) })) {
-                        JellyMenuParts.subtitleOptions(state.subtitles)
-                    } label: { Text("Subtitles") }.pickerStyle(.inline)
+                Section {
+                    if !state.audio.isEmpty {
+                        JellyMoreRow.choice("Audio", "speaker.wave.2", state.audioTrack, state.audio.map { ($0.label, $0.id) }, actions.audio)
+                    }
+                    if !state.subtitles.isEmpty {
+                        JellyMoreRow.choice("Subtitles", "captions.bubble", state.subtitle, off + state.subtitles.map { ($0.label, $0.id) }, actions.subtitle)
+                    }
+                    if state.second.count > 1 || state.secondSubtitle >= 0 {
+                        JellyMoreRow.choice("Second subtitles", "text.line.first.and.arrowtriangle.forward", state.secondSubtitle, off + state.second.map { ($0.label, $0.id) }, actions.second)
+                    }
                 }
-                if !state.audio.isEmpty {
-                    Picker(selection: Binding(get: { state.audioTrack }, set: { actions.audio($0) })) {
-                        JellyMenuParts.audioOptions(state.audio)
-                    } label: { Text("Audio") }.pickerStyle(.inline)
+                Section {
+                    if !state.subtitles.isEmpty {
+                        Button { actions.advanced() } label: { Label("Subtitle size and timing", systemImage: "textformat.size") }
+                    }
+                    Button { actions.download() } label: { Label("Download subtitles", systemImage: "arrow.down.circle") }
+                    Button { actions.openFile() } label: { Label("Open a subtitle file", systemImage: "folder") }
                 }
-                if state.second.count > 1 || state.secondSubtitle >= 0 {
-                    Picker(selection: Binding(get: { state.secondSubtitle }, set: { actions.second($0) })) {
-                        JellyMenuParts.subtitleOptions(state.second)
-                    } label: { Label("Second subtitles", systemImage: "text.line.first.and.arrowtriangle.forward") }.pickerStyle(.menu)
-                }
-                if !state.subtitles.isEmpty {
-                    Button { actions.advanced() } label: { Label("Subtitle size and timing", systemImage: "textformat.size") }
-                }
-                Button { actions.download() } label: { Label("Download subtitles", systemImage: "arrow.down.circle") }
-                Button { actions.openFile() } label: { Label("Open a subtitle file", systemImage: "folder") }
             }
             .onAppear { actions.opened() }.onDisappear { actions.closed() }
         } label: {
@@ -4881,6 +4998,7 @@ private struct JellyTracksMenu: View, Equatable {
         .menuOrder(.fixed).menuIndicator(.hidden)
         .accessibilityLabel("Audio and subtitles").accessibilityIdentifier("jellyspace-tracks")
     }
+    private var off: [(String, Int)] { [("Off", -1)] }
 }
 
 /// The Download subtitles panel's language: its own view, so the menu isn't rebuilt (and sent back

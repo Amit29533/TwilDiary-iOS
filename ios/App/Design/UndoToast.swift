@@ -27,7 +27,7 @@ struct UndoToast: View {
     var body: some View {
         HStack(spacing: 5) {
             DiaryIcon(name: "check", size: 15).foregroundStyle(Color(themed: "#79d8bc"))
-            Text(label).font(.app(size: 12, weight: .semibold)).foregroundStyle(Color(themed: "#f5f5f7"))
+            Text(label).font(.app(size: 13, weight: .semibold)).foregroundStyle(Color(themed: "#f5f5f7"))
                 .lineLimit(1).layoutPriority(1)
             if store.canUndo {
                 Button { Haptics.play(.light); Task { await store.undo() } } label: {

@@ -50,7 +50,7 @@ struct SearchTVDBListShelf: View {
                 LazyHStack(alignment: .top, spacing: Gap.item) {
                     ForEach(lists) { list in
                         SearchTVDBListLink(list: list)
-                            .containerRelativeFrame(.horizontal) { width, _ in min(210, width * 0.44) }
+                            .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(210, width * 0.44) }
                     }
                 }.padding(.horizontal, 14)
             }.scrollIndicators(.hidden).padding(.horizontal, -14)
@@ -201,7 +201,7 @@ private struct SearchTVDBListLink: View {
     }
 
     var body: some View {
-        NavigationLink(value: SearchBrowseRoute.tvdbFranchise(list)) {
+        SearchLink(value: SearchBrowseRoute.tvdbFranchise(list)) {
             VStack(alignment: .leading, spacing: 0) {
                 let art = preview?.posters ?? []
                 let fallback = preview?.cover ?? TVDBDirect.artworkURL(list.image)
@@ -396,12 +396,12 @@ private struct SearchTVDBTitleCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Color.clear.aspectRatio(2 / 3, contentMode: .fit)
                 .overlay { Artwork(path: title.image, title: title.name) }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
             ProfileCardCaption(title: title.name)
             if let id = title.tmdbID, let saved = store.libraryIdentity(CatalogItem(id: id, mediaType: entry.kind, name: title.name)),
                let status = store.title(saved)?.status {
                 Text(status == "completed" ? "Watched" : status.capitalized).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            } else if let year = title.year, !year.isEmpty { Text(year).font(.caption).foregroundStyle(.secondary) }
+            } else if let year = title.year, !year.isEmpty { Text(year).font(.footnote).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 

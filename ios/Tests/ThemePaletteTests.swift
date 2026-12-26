@@ -137,9 +137,9 @@ final class ThemePaletteTests: XCTestCase {
         DesignLabMigration.run(defaults)
         XCTAssertEqual(defaults.string(forKey: "theme"), "native")
         let on = Set(defaults.stringArray(forKey: DesignLabKeys.on) ?? [])
-        // A switch that was turned off stays off (the name's colour was part of "personFacts").
+        // A switch that was turned off stays off (the name's colour was one too: it's white for everyone now).
         XCTAssertFalse(on.contains("heroTrack")); XCTAssertFalse(on.contains("personName")); XCTAssertFalse(on.contains("homeHeaderLeft"))
-        XCTAssertEqual(on.count, StudioChange.allCases.count - 3)
+        XCTAssertEqual(on.count, StudioChange.allCases.count - 2)
         XCTAssertEqual(defaults.string(forKey: DesignLabKeys.badge), DesignBadge.topLeft.rawValue)
         XCTAssertNil(defaults.stringArray(forKey: "studio.lab.off"))
         // Any other theme is left alone.
@@ -168,5 +168,21 @@ final class ThemePaletteTests: XCTestCase {
         lab.apply(.original)
         lab.setCorners(.rounder)
         XCTAssertEqual(lab.preset, .custom); XCTAssertEqual(Studio.corner(16), 22)
+    }
+
+    /// A switch whose name is hidden shows only the switch, in every theme. (Rows that have the name already said it
+    /// twice in all but Native: "Your server  Your server", 26 Dec 2026.)
+    @MainActor func testASwitchWithItsNameHiddenIsOnlyTheSwitch() {
+        let before = DiaryTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .twilight
+        defer { ThemeStore.shared.apply(before) }
+        func width(_ hidden: Bool) -> CGFloat {
+            let toggle = Toggle("A name that takes a good part of the row", isOn: .constant(true)).toggleStyle(SettingsToggleStyle())
+            let size = CGSize(width: 1_000, height: 200)
+            return hidden ? UIHostingController(rootView: toggle.labelsHidden().fixedSize()).sizeThatFits(in: size).width : UIHostingController(rootView: toggle.fixedSize()).sizeThatFits(in: size).width
+        }
+        for theme in DiaryTheme.allCases {
+            ThemeStore.shared.apply(theme)
+            XCTAssertLessThan(width(true), 80, "\(theme)"); XCTAssertGreaterThan(width(false), 200, "\(theme)")
+        }
     }
 }

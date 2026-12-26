@@ -58,7 +58,7 @@ struct SettingsRowTitle: View {
             // No subtitle given: the name alone (an empty second line still took its height).
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.app(size: 15, weight: .semibold))
-                if !subtitle.isEmpty { Text(subtitle).font(.app(size: 12)).foregroundStyle(.secondary) }
+                if !subtitle.isEmpty { Text(subtitle).font(.app(size: 13)).foregroundStyle(.secondary) }
             }
         }
     }
@@ -76,33 +76,6 @@ extension View {
         return foregroundStyle(ink ?? (prominent ? .white : accent))
             .background(prominent ? accent : Color(uiColor: .tertiarySystemFill), in: Capsule())
             .contentShape(Capsule())
-    }
-}
-
-/// A settings row that does something: its title (and a short line), with a small glass button on the
-/// right, as iOS Settings' "Force sync · Run" (owner's reference, in place of full-width buttons).
-struct SettingsActionRow: View {
-    let title: String
-    var subtitle: String? = nil
-    let button: String
-    var destructive = false
-    var busy = false
-    var disabled = false
-    let identifier: String
-    let action: () -> Void
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.app(size: 17)).foregroundStyle(HomeStyle.primary).lineLimit(1).minimumScaleFactor(0.85)
-                if let subtitle { Text(subtitle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
-            }
-            Spacer(minLength: 8)
-            if busy { ProgressView().controlSize(.small) }
-            Button(action: action) {
-                Text(button).font(.app(size: 15, weight: .semibold)).lineLimit(1).padding(.horizontal, 14).frame(height: 34)
-                    .nativeSmallGlass(prominent: !destructive, ink: destructive ? Color(uiColor: .systemRed) : nil)
-            }.buttonStyle(.plain).disabled(disabled || busy).opacity(disabled || busy ? 0.5 : 1).accessibilityIdentifier(identifier)
-        }.frame(height: 52).accessibilityElement(children: .contain)
     }
 }
 
@@ -146,7 +119,7 @@ struct SettingsRow<Leading: View, Trailing: View>: View {
             VStack(alignment: .leading, spacing: native ? 1 : 2) {
                 // Native: a list row's 17 pt body title and 13 pt secondary line, 52 pt tall.
                 Text(title).font(.app(size: native ? 17 : 15, weight: native ? .regular : .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                if let subtitle { Text(subtitle).font(.app(size: native ? 13 : 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
+                if let subtitle { Text(subtitle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
             }.frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }.padding(.horizontal, native ? 16 : 15).padding(.vertical, native ? 8 : 10).frame(minHeight: native ? 52 : 64).contentShape(Rectangle())
@@ -169,17 +142,18 @@ struct SettingsChevron: View {
 /// "Run", "Connect", "Save": a small pill button inside a row.
 struct SettingsPillButtonStyle: ButtonStyle {
     var outlined = false
+    @Environment(\.isEnabled) private var enabled
     @ViewBuilder func makeBody(configuration: Configuration) -> some View {
         if ThemeStore.current.native {
             configuration.label.font(.app(size: 15, weight: .semibold)).padding(.horizontal, 14).frame(height: 34)
-                .nativeSmallGlass(prominent: !outlined)
+                .nativeSmallGlass(prominent: !outlined).opacity(enabled ? configuration.isPressed ? 0.7 : 1 : 0.5)
         } else {
             configuration.label.font(.app(size: 13, weight: outlined ? .semibold : .bold))
                 .foregroundStyle(outlined ? HomeStyle.primary : HomeStyle.chipText)
                 .padding(.horizontal, 14).frame(height: 34)
                 .background(outlined ? HomeStyle.round : HomeStyle.chip, in: Capsule())
                 .overlay(Capsule().strokeBorder(outlined ? HomeStyle.dateChipBorder : .clear, lineWidth: HomeStyle.hairline))
-                .opacity(configuration.isPressed ? 0.7 : 1)
+                .opacity(enabled ? configuration.isPressed ? 0.7 : 1 : 0.5)
         }
     }
 }
@@ -201,25 +175,10 @@ struct SettingsPrimaryButtonStyle: ButtonStyle {
     }
 }
 
-/// "Disconnect Trakt", "Sign out": a 52 pt dark pill with pink text.
-struct SettingsDestructiveButtonStyle: ButtonStyle {
-    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
-        if ThemeStore.current.native {
-            configuration.label.font(.app(size: 17, weight: .regular)).frame(maxWidth: .infinity).frame(height: 50)
-                .nativeGlassCapsule(prominent: false, ink: Color(uiColor: .systemRed))
-        } else {
-            configuration.label.font(.app(size: 15, weight: .bold)).foregroundStyle(Color(themed: "#ffb3c0"))
-                .frame(maxWidth: .infinity).frame(height: 52)
-                .pillSurface(border: nil)
-                .overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
-                .opacity(configuration.isPressed ? 0.75 : 1)
-        }
-    }
-}
-
 /// The design's switch: a 46 × 28 track, the accent with a dark knob when on, #3a3a46 with a light knob when off.
 struct SettingsToggleStyle: ToggleStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.labelsVisibility) private var labels
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     @ViewBuilder func makeBody(configuration: Configuration) -> some View {
         if ThemeStore.current.native {
@@ -231,23 +190,26 @@ struct SettingsToggleStyle: ToggleStyle {
     }
     private func custom(_ configuration: Configuration) -> some View {
         HStack(spacing: 12) {
-            configuration.label
+            // (A row that has its name already hides the switch's: it was there twice, 26 Dec 2026.)
+            if labels != .hidden { configuration.label.frame(maxWidth: .infinity, alignment: .leading) }
             Button { configuration.isOn.toggle() } label: {
                 ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                     Capsule().fill(configuration.isOn ? theme.accent : Color(themed: "#3a3a46")).frame(width: 46, height: 28)
                     Circle().fill(configuration.isOn ? ThemeStore.current.accentInk : HomeStyle.primary).frame(width: 22, height: 22).padding(3)
                 }.animation(reduceMotion ? nil : .snappy(duration: 0.2), value: configuration.isOn)
             }.buttonStyle(.plain).haptic(.selection, trigger: configuration.isOn)
-        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isToggle)
-            .accessibilityValue(configuration.isOn ? "On" : "Off")
-            .accessibilityAction { configuration.isOn.toggle() }
+        }.accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
     }
 }
 
 /// A 12 pt #9a9aa8 note under a card.
 struct SettingsFootnote: View {
     let text: String
-    var body: some View { Text(text).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4) }
+    var body: some View { Text(text).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true).noteUnderCard() }
+}
+extension View {
+    /// A note under a settings card starts where the heading over the card does.
+    func noteUnderCard() -> some View { padding(.horizontal, ThemeStore.current.native ? 16 : 4) }
 }
 
 // MARK: Service pages (Trakt, MDBList, WeTrakr, AniList, TMDB, APIs): boards 4 and 6–13.
@@ -296,19 +258,6 @@ struct SettingsServiceHeader<Extra: View>: View {
     }
 }
 extension SettingsServiceHeader where Extra == EmptyView {
-}
-
-/// A group label with something beside it ("DIRECT FROM MDBLIST  Preview  ⓘ").
-struct SettingsLabel<Accessory: View>: View {
-    let text: String
-    @ViewBuilder var accessory: Accessory
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(text.uppercased()).font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
-            accessory
-            Spacer(minLength: 0)
-        }.frame(minHeight: 30).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-    }
 }
 
 /// The design's ⓘ: a 30 pt circle that shows its explanation in a small popover.

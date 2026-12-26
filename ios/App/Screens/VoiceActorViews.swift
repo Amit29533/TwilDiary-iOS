@@ -66,7 +66,7 @@ struct VoiceActorRoleCard: View {
     let role: AniRole
     let grid: Bool
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
             NavigationLink(value: CharacterRoute(id: role.character.id, sourceTitle: nil)) {
                 if grid {
                     VStack(alignment: .leading, spacing: 6) {
@@ -109,12 +109,12 @@ struct VoiceActorRoleCard: View {
                         RatingBadge(score: score, source: "AniList")
                             .accessibilityIdentifier("voice-actor-anime-rating-\(role.animeID)-\(role.character.id)")
                     }
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("voice-actor-anime-\(role.animeID)-\(role.character.id)")
         }.multilineTextAlignment(.leading)
     }
     private var artwork: some View {
-        Artwork(path: role.character.image, title: role.character.name, alignment: .top).clipShape(RoundedRectangle(cornerRadius: 12))
+        Artwork(path: role.character.image, title: role.character.name, alignment: .top).clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
     }
 }
 
@@ -165,7 +165,7 @@ struct AniListMostWatched: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Add your AniList profile").font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary)
-                    Text("Settings → Connections and data → AniList").font(.app(size: 13)).foregroundStyle(.secondary)
+                    Text("Profile → Connections → AniList").font(.app(size: 13)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 DiaryIcon(name: "chevron-right", size: 14).foregroundStyle(.secondary)
@@ -210,28 +210,6 @@ struct AniListMostWatched: View {
     private static func characterRow(_ stat: AniCharacterStat) -> RankedRow {
         RankedRow(id: stat.id, name: stat.person.name, detail: stat.native, image: stat.person.image, number: stat.count,
                   count: stat.count.counted("anime", "anime"), extra: nil)
-    }
-}
-
-/// Settings → Connections and data → AniList: the public profile Favourites ranks characters and
-/// voice actors from. A username or a pasted profile link; nothing else is asked or stored.
-struct AniListSettingsView: View {
-    @AppStorage(AniListMostWatched.userKey) private var user = ""
-    @State private var account = AniListSyncAccount.shared
-    var body: some View {
-        EdgeToEdgeScroll {
-            // Top to bottom as Simkl's page: the header with what AniList keeps, then the sync
-            // (Account, Direct from AniList, Options, Waiting, Not kept, Disconnect). Characters
-            // ranks from the signed-in account (its name is the profile, filled in at sign-in).
-            VStack(alignment: .leading, spacing: 16) {
-                SettingsServiceHeader(logo: .anilist, title: "AniList",
-                                      subtitle: account.username.map { "@" + $0 } ?? (user.isEmpty ? "" : "@" + user),
-                                      badge: account.signedIn ? ("Connected", .good) : nil) {
-                    EmptyView()
-                }
-                AniListSyncSection()
-            }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("AniList").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
     }
 }
 

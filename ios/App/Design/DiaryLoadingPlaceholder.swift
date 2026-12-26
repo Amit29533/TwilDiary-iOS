@@ -15,11 +15,15 @@ enum PlaceholderLayout {
     /// One sideways shelf of posters, sized as the real shelf: posters a column wide (as many to a
     /// screen as Posters' size) with the two-line name and details line `CatalogPoster` keeps.
     case posterShelf
+    /// Search's Top 10: posters alone, each with room for its number (`RankedPoster`).
+    case rankedShelf
     /// The same shelf with `StandardPoster`'s one-line name and subtitle (Explore's seasonal and
     /// coming-soon rows).
     case standardShelf
     /// Home's shelf of fixed-width posters (`HomePoster`).
     case homeShelf
+    /// Home's Recommended: one wide picture, then that shelf.
+    case spotlightShelf
     /// A portrait beside a few lines, then a paragraph (person and character pages).
     case profile
     /// Rows of a name and a count over a thin bar (Statistics' Studios).
@@ -49,7 +53,7 @@ struct DiaryLoadingPlaceholder: View {
             // Only the pulse animates. Its animation also carried any change of the shapes' size or
             // place, so a shelf that settled a moment after appearing grew and slid up into place
             // over most of a second (Search's Most searched today, owner's video).
-            .transaction { $0.animation = nil }
+            .transaction { @Sendable change in change.animation = nil }
             .phaseAnimator(reduceMotion ? [1.0] : [1.0, 0.45]) { view, strength in view.opacity(strength) } animation: { _ in .easeInOut(duration: 0.9) }
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore).accessibilityLabel(label)
@@ -69,7 +73,13 @@ struct DiaryLoadingPlaceholder: View {
         case .posterGrid(let columns, let rows): grid(columns: columns, rows: rows)
         case .posterShelf: shelf(oneLine: false)
         case .standardShelf: shelf(oneLine: true)
+        case .rankedShelf: rankedShelf
         case .homeShelf: homeShelf
+        case .spotlightShelf:
+            VStack(alignment: .leading, spacing: Gap.heading) {
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(fill).aspectRatio(16 / 9, contentMode: .fit)
+                homeShelf
+            }
         case .profile: profile
         case .bars(let rows): bars(rows)
         case .peopleShelf: peopleShelf
@@ -126,7 +136,7 @@ struct DiaryLoadingPlaceholder: View {
                         Text(" ").font(.app(size: 13)).lineLimit(1).hidden().frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .leading) { Capsule().fill(faint).frame(width: 50, height: 9) }
                     }
-                    .containerRelativeFrame(.horizontal) { width, _ in min(150, max(100, (width - 36) / 2.85)) }
+                    .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(150, max(100, (width - 36) / 2.85)) }
                 }
             }
         }.scrollDisabled(true).scrollIndicators(.hidden)
@@ -216,19 +226,28 @@ struct DiaryLoadingPlaceholder: View {
         // phone) and the whole page grew past the screen's edge (CastPlaceholder's note).
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
+    private var rankedShelf: some View {
+        HStack(alignment: .top, spacing: Gap.item) {
+            ForEach(1..<5, id: \.self) { rank in
+                RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner), style: .continuous).fill(fill).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
+                    .padding(.leading, RankedPoster.lead(rank, width: posterSize.shelf))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false).frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
     /// The caption's height comes from hidden text in the real fonts (it follows Dynamic Type as the
     /// real caption does); the grey bars sit over it.
     private func caption(oneLine: Bool) -> some View {
         Group {
             if oneLine {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(" ").font(.app(size: 15, weight: .semibold)).shelfNameLines().padding(.top, 8)
-                    Text(" ").font(.app(size: 12)).lineLimit(1).frame(height: 18).padding(.top, 4)
+                    Text(" ").posterTitle()
+                    Text(" ").posterMetadata()
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(" ").font(.app(size: 15, weight: .semibold)).lineLimit(1).padding(.top, 8)
-                    Text(" ").font(.app(size: 13)).lineLimit(1).padding(.top, 3)
+                    Text(" ").posterTitle()
+                    Text(" ").posterMetadata()
                 }
             }
         }.hidden().frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .topLeading) { captionBars }
@@ -248,8 +267,8 @@ struct DiaryLoadingPlaceholder: View {
                     RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner), style: .continuous).fill(fill).frame(width: width, height: width * 1.5)
                     if TilePrefs.shared.posterCaptions {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(" ").font(.app(size: 14, weight: .semibold)).lineLimit(1).padding(.top, 9)
-                            Text(" ").font(.app(size: 12)).lineLimit(1).padding(.top, 3)
+                            Text(" ").posterTitle()
+                            Text(" ").posterMetadata()
                         }.hidden().frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .topLeading) { captionBars }
                     }
                 }.frame(width: width)
@@ -286,15 +305,17 @@ struct DiaryLoadingPlaceholder: View {
 
     private var profile: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 16) {
-                RoundedRectangle(cornerRadius: 24, style: .continuous).fill(fill).frame(width: 128, height: 186)
+            // As the page is: the photo on the left, the name beside it, the facts under both.
+            HStack(alignment: .bottom, spacing: 14) {
+                RoundedRectangle(cornerRadius: 22, style: .continuous).fill(fill).frame(width: 146, height: 212)
                 VStack(alignment: .leading, spacing: 12) {
-                    Capsule().fill(line).frame(width: 150, height: 18)
-                    Capsule().fill(faint).frame(width: 90, height: 12)
-                    Capsule().fill(faint).frame(width: 120, height: 12).padding(.top, 14)
-                    Capsule().fill(faint).frame(width: 70, height: 12)
-                }.padding(.top, 40)
+                    Capsule().fill(line).frame(width: 130, height: 26)
+                    Capsule().fill(line).frame(width: 160, height: 26)
+                    Capsule().fill(faint).frame(width: 60, height: 12).padding(.top, 4)
+                    Capsule().fill(faint).frame(width: 140, height: 11)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 14)
             }
+            RoundedRectangle(cornerRadius: 20, style: .continuous).fill(fill).frame(height: 70)
             VStack(alignment: .leading, spacing: 9) {
                 ForEach(0..<4, id: \.self) { index in Capsule().fill(faint).frame(height: 10).padding(.trailing, index == 3 ? 120 : 0) }
             }
@@ -313,7 +334,7 @@ private struct LoadingPulse: ViewModifier {
     func body(content: Content) -> some View {
         content
             // Only the pulse animates (as DiaryLoadingPlaceholder).
-            .transaction { $0.animation = nil }
+            .transaction { @Sendable change in change.animation = nil }
             .phaseAnimator(reduceMotion ? [1.0] : [1.0, 0.45]) { view, strength in view.opacity(strength) } animation: { _ in .easeInOut(duration: 0.9) }
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore).accessibilityLabel(label)

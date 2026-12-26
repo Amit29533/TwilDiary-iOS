@@ -150,23 +150,25 @@ struct SettingMatch: Identifiable {
             let path = "Connections > " + tracker.name
             page(.tracker(tracker), "Connections", nil, [tracker.name], "tracker sign in account connect disconnect key username")
             if MainTracker.offered.contains(tracker) { entries.append(Self("Main tracker", path, .app(.connections), "where your diary lives switch")) }
-            let options = ["Source of truth", "Force Match", "Compare with your diary"]
-            page(.tracker(tracker), path, "Options", tracker == .trakt ? options : options + ["Last sync report"], "tracker check match sync")
+            if tracker != .trakt { page(.tracker(tracker), path, "Options", ["Source of truth", "Force Match", "Last sync report"], "tracker match sync") }
+            // (While Trakt holds the diary its card is Sync, not a comparison.)
+            page(.tracker(tracker), path, tracker == .trakt ? nil : "Compared with your diary", ["Compared with your diary"], "tracker check differences matches")
             page(.limits(tracker), path, nil, ["Account limits"], "quota rate requests")
             if tracker == .simkl {
-                page(.tracker(tracker), path, nil, ["Also save my activity to Simkl"], "sync")
+                page(.tracker(tracker), path, "Options", ["Send my edits to Simkl"], "sync save activity")
                 page(.tracker(tracker), path, "Not kept on Simkl", ["Not kept on Simkl"], "retry waiting")
                 page(.tracker(tracker), path, "Check on Simkl", ["Check on Simkl"], "conflict")
             } else {
                 if tracker == .trakt {
                     page(.tracker(tracker), path, "Options", ["Instant sync", "Pending requests", "Force sync"], "tracker queue")
                 }
-                page(.mirror(tracker), path, "Options", ["Send my edits to " + tracker.name, "Review older edits"], "tracker sync waiting retry")
+                if tracker != .trakt { page(.mirror(tracker), path, "Options", ["Send my edits to " + tracker.name], "tracker sync waiting retry") }
             }
         }
         page(.anime, "Connections", nil, ["AniList"], "anime tracker sign in account disconnect")
         page(.animeLimits, "Connections > AniList", nil, ["Account limits", "Entries on your list", "Sign out"], "requests quota disconnect")
-        page(.anime, "Connections > AniList", "Options", ["Source of truth", "Compare with your diary", "Send my notes", "Keep entries private on AniList", "Also save my activity to AniList", "Force Match", "Make AniList match"], "sync tracker privacy")
+        page(.anime, "Connections > AniList", "Options", ["Source of truth", "Send my notes", "Keep entries private", "Send my edits to AniList", "Force Match"], "sync tracker privacy save activity")
+        page(.anime, "Connections > AniList", "Compared with your diary", ["Compared with your diary"], "check differences matches")
         page(.anime, "Connections > AniList", "Not kept on AniList", ["Not kept on AniList"], "waiting retry")
         page(.jelly, library, nil, ["JellySpace"], "jellyfin")
         page(.jelly, "JellySpace", "Account", ["Quick Connect", "Sign in with password", "Watching as", "Sign out"], "jellyfin profile")
@@ -323,14 +325,11 @@ struct SettingsMatches: View {
     }
 
     private func open<Value: Hashable>(_ value: Value) {
-        // Keep the query, but resign the field before UIKit snapshots this page.
-        dismissKeyboard()
+        // The query stays; the keyboard goes before the page opens (KeyboardAway).
         let tab = router.selectedTab
-        Task { @MainActor in
-            await Task.yield()
-            guard tab == router.selectedTab, router.paths[tab]?.isEmpty != false else { return }
-            router.paths[tab, default: NavigationPath()].append(value)
-        }
+        guard router.paths[tab]?.isEmpty != false else { return }
+        router.push(value, tab: tab)
+        dismissKeyboard()
     }
 
     private func row(_ item: SettingMatch) -> some View {

@@ -44,6 +44,27 @@ final class FolderRowsTests: XCTestCase {
         }
         XCTAssertGreaterThan(names.count, 7, "\(names)")
     }
+    /// "All Shows": from the whole library, others each day, and not what Top picks has already.
+    func testTheAllRowIsAnotherMixEachDay() throws {
+        let many = try (1...165).map { try video("s\($0)", "Show \($0)", kind: "Series") }, index = JellyLibraryIndex.build([("shows", many), ("mine", try clips())])
+        let first = JellyRecommender.mix("shows", in: index, day: "2026-12-25").map(\.Id)
+        XCTAssertEqual(first, JellyRecommender.mix("shows", in: index, day: "2026-12-25").map(\.Id), "The same all day"); XCTAssertEqual(Set(first).count, 80)
+        XCTAssertTrue(first.allSatisfy { $0.hasPrefix("s") }, "Only this library's")
+        let days = (1...10).map { day in Set(JellyRecommender.mix("shows", in: index, day: "2026-12-\(day)").prefix(20).map(\.Id)) }
+        XCTAssertGreaterThan(days.reduce(Set()) { $0.union($1) }.count, 90, "Ten days show most of it")
+        let mix = JellyRecommender.mix("shows", in: index, day: "2026-12-25"), top = Set(first.prefix(12))
+        let row = JellyRecommender.spread(mix, without: top)
+        XCTAssertEqual(row.count, 20); XCTAssertTrue(row.allSatisfy { !top.contains($0.Id) })
+        // A small library: all of it, Top picks' last.
+        let small = JellyRecommender.mix("mine", in: index), most = Set(small.prefix(8).map(\.Id)), all = JellyRecommender.spread(small, without: most)
+        XCTAssertEqual(all.count, small.count); XCTAssertFalse(most.contains(all.first?.Id ?? ""))
+        XCTAssertTrue(JellyRecommender.mix("gone", in: index).isEmpty)
+        // The same film twice (two versions) comes once.
+        let twice = try ["a", "b"].map { id in
+            try JSONDecoder().decode(JellyfinClient.Item.self, from: JSONSerialization.data(withJSONObject: ["Id": id, "Name": "Heat", "Type": "Movie", "ProviderIds": ["Tmdb": "949"]]))
+        }
+        XCTAssertEqual(JellyRecommender.mix("films", in: JellyLibraryIndex.build([("films", twice)])).count, 1)
+    }
     func testOnlyThisFoldersVideosAndNotItsOwnName() throws {
         let other = try (1...6).map { try video("o\($0)", "River other \($0)", folder: "Else") }
         let index = JellyLibraryIndex.build([("mine", try clips()), ("else", other)])

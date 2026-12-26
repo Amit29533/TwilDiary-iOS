@@ -166,7 +166,8 @@ struct JellyLibraryHome: View {
     var pushed = false
     @AppStorage(JellyPrefs.hiddenKey) private var hiddenRaw = "{}"
     @State private var newest: [JellyfinClient.Item] = []
-    @State private var total: Int?
+    /// Posters from all over the library, others each day (nil: not read yet).
+    @State private var mix: [JellyfinClient.Item]?
     @State private var themes: [JellyTheme] = []
     @State private var loaded = false
     @State private var failure: String?
@@ -178,22 +179,8 @@ struct JellyLibraryHome: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            // (Its own page has the name in the bar, and starts with its rows: "17 unwatched · All 17" on a line
-            // of its own looked odd there, owner's screenshots. Recently added's › opens everything.)
-            if !pushed {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(library.name).font(.app(size: 28, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary).lineLimit(1).minimumScaleFactor(0.7)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    NavigationLink(value: grid) {
-                        HStack(spacing: 4) {
-                            Text("All" + (total.map { " " + $0.formatted() } ?? "")).contentTransition(.numericText())
-                            Image(systemName: "chevron.right").font(.app(size: 12, weight: .bold))
-                        }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText).frame(minHeight: 36).contentShape(Rectangle())
-                    }.buttonStyle(.springPress).accessibilityLabel("Everything in " + library.name).accessibilityIdentifier("jellyspace-all-" + library.id)
-                }.padding(.bottom, -8)
-            }
-            if let failure { RetryNotice(message: failure) { Task { await load() } } }
+            everything
+            if let failure { RetryNotice(message: failure) { Task { await load(); await loadMix() } } }
             if known, let picks {
                 if let top = picks.top { JellyPickRowView(row: top, title: "Top picks in " + library.name, client: client, playing: $playing) }
                 if let planned = picks.planned { JellyPickRowView(row: planned, client: client, playing: $playing) }
@@ -225,24 +212,56 @@ struct JellyLibraryHome: View {
             let recent = visible(newest)
             if !recent.isEmpty {
                 JellyPosterRow(title: "Recently added", items: recent, client: client, playing: $playing, more: grid)
-            } else if !loaded { DiaryLoadingPlaceholder(height: 220, label: "Loading") }
-            else if failure == nil, picks?.top == nil, themes.isEmpty { Text("Nothing in here yet.").font(.subheadline).foregroundStyle(.secondary) }
+            } else if loaded, failure == nil, picks?.top == nil, themes.isEmpty, mix?.isEmpty == true { Text("Nothing in here yet.").font(.subheadline).foregroundStyle(.secondary) }
         }
         .task(id: library.id + String(JellyIndexStore.Signal.shared.count)) { await load() }
+        .task(id: library.id + String(JellyIndexStore.Signal.shared.count)) { await loadMix() }
         .onChange(of: playing?.id) { _, now in if now == nil { Task { await load() } } }
+    }
+    /// "All Shows": posters from the whole library and the round arrow to all of them (owner, 25 Dec 2026, in place of
+    /// the name again in large with a blue "All 165"). The arrow is there while the posters are still coming.
+    @ViewBuilder private var everything: some View {
+        let title = "All " + library.name, label = "View all " + library.name
+        let shown = JellyRecommender.spread(visible(mix ?? []), without: topPicks)
+        if !shown.isEmpty {
+            JellyPosterRow(title: title, items: shown, client: client, playing: $playing, more: grid, moreLabel: label)
+        } else if mix == nil || !newest.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                JellyRowHeading(title: title) { SectionMoreLink(label: label, value: grid, identifier: "jellyspace-more-" + title) }
+                if mix == nil { DiaryLoadingPlaceholder(label: "Loading", layout: .homeShelf) }
+            }
+        }
+    }
+    /// What the Top picks row under it shows.
+    private var topPicks: Set<String> {
+        let row = known ? picks?.top?.items : nil
+        return Set((row ?? themes.first { $0.title.hasPrefix("Top picks") }?.items ?? []).map(\.Id))
     }
     private func visible(_ items: [JellyfinClient.Item]) -> [JellyfinClient.Item] {
         let hidden = JellyHidden.decode(hiddenRaw)
         return items.filter { hidden[$0.Id] == nil && !JellyServerEdits.shared.isDeleted($0) }
     }
 
+    private func loadMix() async {
+        let id = library.id, user = await JellyfinUser.id(client)
+        var found: [JellyfinClient.Item] = []
+        if let index = await JellyIndexStore.index(client: client, user: user) {
+            found = await Task.detached(priority: .userInitiated) { JellyRecommender.mix(id, in: index) }.value
+        }
+        // (Albums and books aren't in the index: the server mixes those. Once, not again at every visit.)
+        if found.isEmpty, !Task.isCancelled {
+            if mix?.isEmpty == false { return }
+            let kinds = switch library.type { case "music": "MusicAlbum"; case "books": "Book"; default: "Movie,Series,Video,MusicVideo,Photo" }
+            found = (try? await client.items([URLQueryItem(name: "ParentId", value: id), URLQueryItem(name: "IncludeItemTypes", value: kinds)], user: user, sort: .random, limit: 20)) ?? []
+        }
+        guard !Task.isCancelled else { return }
+        withAnimation(.smooth(duration: 0.25)) { mix = found }
+    }
     private func load() async {
         if newest.isEmpty { newest = JellyHomeCache.latest[library.id] ?? [] }
-        if total == nil { total = JellyHomeCache.counts[library.id] }
         defer { if !Task.isCancelled { loaded = true } }
         guard let user = await JellyfinUser.id(client) else { return }
         let id = library.id
-        async let all = pushed ? nil : client.libraryCount(id, type: library.type, user: user)
         do {
             let items = try await client.latest(in: id, user: user)
             guard !Task.isCancelled else { return }
@@ -251,10 +270,7 @@ struct JellyLibraryHome: View {
         } catch {
             if !Task.isCancelled, newest.isEmpty { failure = FriendlyError.message(error) }
         }
-        let nowAll = try? await all
-        guard !Task.isCancelled else { return }
-        if let nowAll { withAnimation(.smooth(duration: 0.25)) { total = nowAll }; JellyHomeCache.counts[id] = nowAll }
-        guard let index = await JellyIndexStore.index(client: client, user: user) else { return }
+        guard !Task.isCancelled, let index = await JellyIndexStore.index(client: client, user: user) else { return }
         // (Your own videos in a library set up as films too: Jellyfin knows none of them, so the diary has no
         // rows for it, and only Recently added was left.)
         let known = known, name = library.name
@@ -315,31 +331,38 @@ private struct JellyNothingListed: View {
             VStack(spacing: 8) {
                 Image(systemName: "bookmark").font(.app(size: 34, weight: .light)).foregroundStyle(HomeStyle.secondary)
                 Text("Nothing here yet").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                Text("Titles you plan or favourite show up here.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
+                Text("Titles you add, plan or favourite show up here.").font(.app(size: 14)).foregroundStyle(HomeStyle.secondary)
             }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 120)
         }
     }
 }
 
-/// JellySpace's My List tab: what you planned and can play now, your favourites, what's worth
-/// watching again, and collections.
+/// JellySpace's My List tab: what you added yourself, what you planned and can play now, your favourites, what's
+/// worth watching again, and collections.
 struct JellyMyListTab: View {
     @AppStorage(JellyPrefs.hiddenKey) private var hiddenRaw = "{}"
     @AppStorage("jellyspace.userID") private var watchingAs = ""
     @AppStorage("jellyspace.account.user") private var signedInAs = ""
     @State private var favourites = JellyHomeCache.favourites
     @State private var collections: [JellyfinClient.Item] = []
+    /// The titles you added, in the list's order; `addedRead` once they've been asked for.
+    @State private var added: [JellyfinClient.Item] = []
+    @State private var addedRead = false
     @State private var loaded = false
     @State private var failure: String?
     @State private var playing: JellyPlayback?
 
     var body: some View {
         let store = JellyPickStore.shared, liked = visible(favourites), sets = visible(collections)
+        let ids = JellySpace.client.map { JellyMyList.shared.ids(on: $0.place) } ?? [], mine = visible(added).filter { ids.contains($0.Id) }
         JellyTabScroll(tab: .jellyList) {
             VStack(alignment: .leading, spacing: 22) {
                 if let client = JellySpace.client {
                     JellyDownloadsRow(playing: $playing)
                     if let failure, liked.isEmpty, sets.isEmpty { RetryNotice(message: failure) { Task { await load() } } }
+                    if !mine.isEmpty {
+                        JellyPosterRow(title: "Added by you", items: mine, client: client, playing: $playing, more: JellyShelfRoute(title: "Added by you", ids: ids, listed: true))
+                    }
                     if let planned = store.home.planned { JellyPickRowView(row: planned, client: client, playing: $playing) }
                     if !liked.isEmpty {
                         JellyPosterRow(title: "Favourites", items: liked, client: client, playing: $playing, more: JellyListRoute(kind: .favourites, name: "Favourites"))
@@ -348,20 +371,29 @@ struct JellyMyListTab: View {
                     if !sets.isEmpty {
                         JellyPosterRow(title: "Collections", items: sets, client: client, playing: $playing, more: JellyListRoute(kind: .collections, name: "Collections"))
                     }
-                    if store.home.planned == nil, store.home.again == nil, liked.isEmpty, sets.isEmpty, failure == nil {
-                        if loaded, store.ready { JellyNothingListed() } else { DiaryLoadingPlaceholder(label: "Loading") }
+                    if store.home.planned == nil, store.home.again == nil, liked.isEmpty, sets.isEmpty, mine.isEmpty, failure == nil {
+                        if loaded, store.ready, ids.isEmpty || addedRead { JellyNothingListed() } else { DiaryLoadingPlaceholder(label: "Loading") }
                     }
                 } else { JellyConnectRow() }
             }.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 110)
-                .animation(.smooth(duration: 0.3), value: store.home)
+                .animation(.smooth(duration: 0.3), value: store.home).animation(.smooth(duration: 0.3), value: mine.map(\.Id))
         }
         .diaryScreenBackground()
         .jellyTabTitle("My List")
         .jellyFaceLock().jellyPicks()
         .safeAreaInset(edge: .bottom) { JellyMiniPlayer().padding(.bottom, 4) }
         .task(id: watchingAs + "|" + signedInAs + "|\(JellyServers.shared.turn)|\(JellyRoute.shared.away)") { await load() }
-        .refreshable { await load() }
-        .steadyCover(item: $playing, onDismiss: { Task { await load() } }) { JellyPlayerView(playback: $0) }
+        .task(id: ids) { await loadAdded(ids) }
+        .refreshable { await load(); await loadAdded(ids) }
+        .steadyCover(item: $playing, onDismiss: { Task { await load(); await loadAdded(ids) } }) { JellyPlayerView(playback: $0) }
+    }
+    /// The row's titles as the server has them now (the arrow's page reads the rest).
+    private func loadAdded(_ ids: [String]) async {
+        guard let client = JellySpace.client, !ids.isEmpty else { added = []; return }
+        let first = Array(ids.prefix(30))
+        guard let found = try? await client.items(ids: first, user: JellyfinUser.id(client)), !Task.isCancelled else { return }
+        added = found.sorted { (first.firstIndex(of: $0.Id) ?? .max) < (first.firstIndex(of: $1.Id) ?? .max) }
+        addedRead = true
     }
     private func visible(_ items: [JellyfinClient.Item]) -> [JellyfinClient.Item] {
         let hidden = JellyHidden.decode(hiddenRaw)

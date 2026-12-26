@@ -15,7 +15,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
     // Title page
     case parentalSeverity
     // People
-    case personHero, personName
+    case personHero
 
     var id: Self { self }
 
@@ -37,7 +37,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
         case .homeHeaderLeft, .heroTrack, .groupedRecent: .home
         case .lastWatchedTrack, .glanceRows: .glance
         case .parentalSeverity: .title
-        case .personHero, .personName: .people
+        case .personHero: .people
         }
     }
 
@@ -49,7 +49,7 @@ enum StudioChange: String, CaseIterable, Identifiable {
         case .lastWatchedTrack: "Last watched"
         case .glanceRows: "The list"
         case .parentalSeverity: "Parental guide"
-        case .personHero, .personName: "Header"
+        case .personHero: "Header"
         }
     }
 
@@ -62,7 +62,6 @@ enum StudioChange: String, CaseIterable, Identifiable {
         case .glanceRows: "Rows"
         case .parentalSeverity: "Colours"
         case .personHero: "Backdrop"
-        case .personName: "Name"
         }
     }
 
@@ -75,7 +74,6 @@ enum StudioChange: String, CaseIterable, Identifiable {
         case .glanceRows: ("Cards", "Compact")
         case .parentalSeverity: ("By category", "By severity")
         case .personHero: ("Title art", "Own photo")
-        case .personName: ("Two-tone", "White")
         }
     }
 
@@ -85,7 +83,6 @@ enum StudioChange: String, CaseIterable, Identifiable {
         case .glanceRows: "Compact uses smaller posters and a lower progress bar."
         case .parentalSeverity: "Moderate is amber. Severe is red."
         case .personHero: "Blur the person’s photo behind their name."
-        case .personName: "Use the accent colour for the second name."
         default: nil
         }
     }
@@ -133,8 +130,6 @@ enum DesignLabMigration {
         guard defaults.string(forKey: "theme") == "studio" else { return }
         defaults.set("native", forKey: "theme")
         var off = Set(defaults.stringArray(forKey: "studio.lab.off") ?? [])
-        // The name's colour was part of "personFacts" then; it's its own choice now.
-        if off.contains("personFacts") { off.insert("personName") }
         // The old homeHeader flag opted into the now-default trailing star.
         if !off.contains("homeHeader") { off.insert("homeHeaderLeft") }
         defaults.set(StudioChange.allCases.map(\.rawValue).filter { !off.contains($0) }, forKey: DesignLabKeys.on)
@@ -166,9 +161,11 @@ enum DesignLabMigration {
         reload()
     }
 
+    /// Choices that are no longer one: how the app looks now.
+    private static let gone: Set<String> = ["homeHeader", "personName"]
     func reload() {
         let defaults = UserDefaults.standard
-        on = Set(defaults.stringArray(forKey: DesignLabKeys.on) ?? []).subtracting(["homeHeader"])
+        on = Set(defaults.stringArray(forKey: DesignLabKeys.on) ?? []).subtracting(Self.gone)
         badge = DesignBadge(rawValue: defaults.string(forKey: DesignLabKeys.badge) ?? "") ?? .original
         corners = DesignCorners(rawValue: defaults.string(forKey: DesignLabKeys.corners) ?? "") ?? .standard
         match = DesignMatch(rawValue: defaults.string(forKey: DesignLabKeys.match) ?? "") ?? .onPoster
@@ -211,7 +208,7 @@ enum DesignLabMigration {
             on = []; badge = .original; corners = .standard; match = .onPoster
         case .custom:
             guard self.preset == .original, let saved = defaults.stringArray(forKey: DesignLabKeys.savedOn) else { return }
-            on = Set(saved).subtracting(["homeHeader"])
+            on = Set(saved).subtracting(Self.gone)
             badge = DesignBadge(rawValue: defaults.string(forKey: DesignLabKeys.savedBadge) ?? "") ?? .original
             corners = DesignCorners(rawValue: defaults.string(forKey: DesignLabKeys.savedCorners) ?? "") ?? .standard
             match = DesignMatch(rawValue: defaults.string(forKey: DesignLabKeys.savedMatch) ?? "") ?? .onPoster
@@ -486,7 +483,9 @@ struct DesignLabAreaView: View {
 private struct DesignLabHeading: View {
     let text: String
     var body: some View {
-        Text(text.uppercased()).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).padding(.leading, 16)
+        // (As a group's own heading, in every theme.)
+        let native = ThemeStore.current.native
+        Text(text.uppercased()).font(.app(size: 13, weight: native ? .regular : .bold)).foregroundStyle(HomeStyle.secondary).padding(.leading, native ? 16 : 0)
     }
 }
 
@@ -500,7 +499,7 @@ private struct DesignLabChoice<Value: Hashable>: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.app(size: 16)).foregroundStyle(HomeStyle.primary)
             NativeSegmentedControl(segments: segments, selection: $selection)
-            if let note { Text(note).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true) }
+            if let note { Text(note).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true) }
         }.padding(.horizontal, 14).padding(.vertical, 12)
     }
 }

@@ -390,10 +390,12 @@ struct CinesView: View {
     /// the video in the player (a Short is tall, a trailer wide), so the still is placed the same way.
     private func stage(_ clip: CinesClip, active: Bool) -> some View {
         let refused = player.refused.contains(clip.id)
-        let showing = active && !refused && player.playing && player.current == clip.id
+        let own = active && !refused && player.playing && player.current == clip.id
+        let showing = own && player.pictured != .none
         return ZStack {
             if !clip.short { Color.clear } else { Color.black }
-            if !showing {
+            // (Under the video's first moments too: its page is clear until the first frames are drawn.)
+            if !showing || player.pictured != .there {
                 Color.clear.aspectRatio(clip.short ? CGFloat(9) / 16 : CGFloat(16) / 9, contentMode: .fit)
                     .overlay {
                         // Through the app's picture cache (decoded at the screen's size and kept): the

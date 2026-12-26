@@ -97,13 +97,13 @@ struct HomeEpisodeCard: View {
         Group {
             if cards {
                 WatchActivityCard(model: model)
-                    .containerRelativeFrame(.horizontal) { width, _ in
-                        typeSize.isAccessibilitySize ? width : model.isUpcoming ? (width - 12) / 2 : min(220, width * 0.44)
+                    .containerRelativeFrame(.horizontal) { @Sendable [largeType = typeSize.isAccessibilitySize, upcoming = model.isUpcoming] width, _ in
+                        largeType ? width : upcoming ? (width - 12) / 2 : min(220, width * 0.44)
                     }
             } else {
                 HStack(spacing: 12) {
                     artwork.aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .containerRelativeFrame(.horizontal) { width, _ in min(120, width * 0.3) }
+                        .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(120, width * 0.3) }
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     VStack(alignment: .leading, spacing: 5) {
                         title.lineLimit(1).fixedSize(horizontal: false, vertical: true)
@@ -131,9 +131,9 @@ struct HomeEpisodeCard: View {
         VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 4) {
             if model.isUpcoming { Text(model.status).font(.caption.weight(.semibold)).foregroundStyle(theme.accent) }
             if let date = model.date {
-                Text(date, format: .dateTime.day().month(.abbreviated)).font(.caption).foregroundStyle(.secondary)
-                if !model.isUpcoming { Text(date, format: .dateTime.year()).font(.caption2).foregroundStyle(.secondary) }
-            } else { Text("Watch date\nunknown").font(.caption2).foregroundStyle(.secondary) }
+                Text(date, format: .dateTime.day().month(.abbreviated)).font(.footnote).foregroundStyle(.secondary)
+                if !model.isUpcoming { Text(date, format: .dateTime.year()).font(.caption).foregroundStyle(.secondary) }
+            } else { Text("Watch date\nunknown").font(.caption).foregroundStyle(.secondary) }
         }.fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -150,6 +150,31 @@ private struct EpisodeRowSurface: ViewModifier {
 }
 
 /// A favourite on Home: the same 128 × 192 poster, name and kind as the other shelves (design).
+/// A favourite on Home: round, in a coloured ring, with its name (owner's choice, 25 Dec 2026: as posters they looked
+/// like one more shelf of titles).
+struct HomeFavouriteCircle: View {
+    let artwork: String?
+    let name: String
+    /// "2023 · Anime", "Character": said, not shown.
+    let detail: String
+    var person = false
+    @PosterSizing private var posterSize
+    var body: some View {
+        // As wide as Posters' size makes the shelves, a good two thirds of it.
+        let size = max(72, (posterSize.homeWidth * 0.69).rounded())
+        VStack(spacing: 8) {
+            Artwork(path: artwork, title: name, initialsOnly: person, personPlaceholder: person, alignment: .top)
+                .frame(width: size - 11, height: size - 11).clipShape(Circle())
+                .frame(width: size, height: size)
+                .overlay { Circle().strokeBorder(LinearGradient(colors: [Color(themed: "#ff5f8a"), Color(themed: "#a24bff"), Color(themed: "#3f8cf7")], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 3) }
+            if TilePrefs.shared.posterCaptions {
+                Text(name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
+            }
+        }.frame(width: size).contentShape(Rectangle())
+            .accessibilityElement(children: .ignore).accessibilityLabel([name, detail].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+}
+
 struct HomeFavouriteCard: View {
     let item: Favourite
     var body: some View {

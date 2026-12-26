@@ -95,6 +95,17 @@ final class JellyMPVFeed: @unchecked Sendable {
     }
 }
 
+/// What to do about a video layer, from what it says of itself.
+enum JellyLayerRecovery: Equatable {
+    /// Nothing wrong; iOS took the video away and gives it back at a flush; the same, but nothing shows it now
+    /// (flushed once it can be seen: before that the next frame fails it again); or it failed some other way.
+    case none, flush, wait, resetDecoder
+    static func action(failed: Bool, requiresFlush: Bool, seen: Bool) -> JellyLayerRecovery {
+        if requiresFlush { return seen ? .flush : .wait }
+        return failed ? .resetDecoder : .none
+    }
+}
+
 /// libmpv as the player's second engine: the file, its clock, its tracks (as AetherEngine's
 /// TrackInfo, so the player's menus and remembered languages work as they are). The picture goes
 /// to an AVSampleBufferDisplayLayer (vo_avfoundation: VideoToolbox's frames shown as they are, as
@@ -146,6 +157,8 @@ final class JellyMPVFeed: @unchecked Sendable {
     private var aspectHeld = false
     /// The picture is on (off in the background).
     private var videoOn = true
+    /// Paused by the app being left, not by you (see `showVideo`).
+    private var pausedAway = false
 
     var running: Bool { handle != nil }
     /// Subtitles composited into the frames unless set otherwise (Engines → Subtitles in the picture):
@@ -208,7 +221,7 @@ final class JellyMPVFeed: @unchecked Sendable {
         // whichever thread it's on: back to the main actor to act.
         layerWatch = sample?.sampleBufferRenderer.observe(\.status, options: [.new]) { @Sendable [weak self] renderer, _ in
             guard renderer.status == .failed else { return }
-            Task { @MainActor in self?.resetDecoder() }
+            Task { @MainActor in self?.recoverLayer() }
         }
         // AVFoundation: the decoded frames go to the display layer untouched, with no GPU pass per
         // frame. Its options straight after vo, where Streamyfin found they must be. The subtitles
@@ -296,7 +309,7 @@ final class JellyMPVFeed: @unchecked Sendable {
     private func load(_ url: URL, start: Double?, subtitles: [ExternalSubtitleTrack], settings: [(String, String)]) {
         loaded = false; ended = false; paused = false; failure = nil; cannotOpen = false; log = []
         handle?.feed.lost = false
-        decoderResets = 0
+        decoderResets = 0; pausedAway = false
         // The last file's deinterlacing off first: the filter and decoder mode outlive a loadfile, and
         // the filter can't take the next file's zero-copy frames (mpv would drop it with errors).
         if deinterlacing {
@@ -331,13 +344,15 @@ final class JellyMPVFeed: @unchecked Sendable {
         aspectHeld = false
         layerWatch?.invalidate()
         layerWatch = nil
+        showing?.cancel()
+        inWindow = false
         sampleLayer = nil
         updateState()
         // After everything already sent (the same queue); the event thread frees mpv once it has quit.
         if let stopping { Self.calls.async { mpv_command_string(stopping.raw, "quit") } }
     }
 
-    func play() { set("pause", "no") }
+    func play() { pausedAway = false; set("pause", "no") }
 
     /// mpv's Metal output reads the layer's size only as it sets itself up for a video, and isn't told of
     /// a change after that. Set up while the phone was still upright, it went on drawing the upright
@@ -413,9 +428,56 @@ final class JellyMPVFeed: @unchecked Sendable {
         return Double(width) / Double(height) * pixel * (1 + Double(step) * 0.0000125)
     }
 
-    /// The video layer failed (the picture goes black): iOS ends VideoToolbox sessions when the app
-    /// goes to the background or memory runs short, and a codec the phone can't decode in hardware
-    /// fails it at once. The decoder goes to software and back to VideoToolbox, which builds a new
+    // MARK: The picture back after the app was away
+
+    /// Picture in Picture's window shows the video, whatever the app is doing.
+    var inWindow = false { didSet { if inWindow != oldValue { pictureMayShow() } } }
+    private var showing: Task<Void, Never>?
+    /// The layer can be seen, or can again: the app is back, or the window opened or closed. Looked at now and
+    /// over the next seconds, as iOS can take a moment to give the video back.
+    func pictureMayShow() {
+        guard sampleLayer != nil else { return }
+        showing?.cancel()
+        showing = Task { @MainActor [weak self] in
+            for wait in [0, 150, 350, 500, 1_000, 1_500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled, let self else { return }
+                self.recoverLayer()
+            }
+        }
+    }
+    /// The window has closed and the picture is the player's again.
+    func leftWindow() {
+        inWindow = false
+        flushPicture()
+        pictureMayShow()
+    }
+    private var layerSeen: Bool {
+        inWindow || (sampleLayer?.delegate as? UIView)?.window?.windowScene?.activationState == .foregroundActive
+    }
+    /// The layer stopped showing frames. When iOS took the video away (the app off the screen, or Picture in
+    /// Picture), the layer shows nothing mpv sends until it's flushed, as Apple says and Streamyfin does; anything
+    /// else is the decoder's.
+    private func recoverLayer() {
+        guard handle != nil, let renderer = sampleLayer?.sampleBufferRenderer else { return }
+        switch JellyLayerRecovery.action(failed: renderer.status == .failed, requiresFlush: renderer.requiresFlushToResumeDecoding, seen: layerSeen) {
+        case .none, .wait: break
+        case .flush:
+            Self.log.notice("the picture's layer was interrupted: flushed")
+            flushPicture()
+        case .resetDecoder: resetDecoder()
+        }
+    }
+    private func flushPicture() {
+        guard handle != nil, let renderer = sampleLayer?.sampleBufferRenderer else { return }
+        renderer.flush()
+        // Paused, mpv sends no frame by itself: the one it's on, again.
+        if paused, loaded { command(["seek", "0", "relative", "exact"]) }
+    }
+
+    /// The video layer failed for good (the picture goes black): memory ran short, or a codec the phone can't
+    /// decode in hardware fails it at once. (iOS taking the video away is recoverLayer's: it used up these tries,
+    /// and the video then stayed on software.) The decoder goes to software and back to VideoToolbox, which builds a new
     /// one. At most three times a video, as Streamyfin found: where hardware can't take the codec
     /// at all, the last try stays on software, which plays (more slowly) instead of failing again
     /// and again.
@@ -461,7 +523,7 @@ final class JellyMPVFeed: @unchecked Sendable {
         mpv_set_option_string(raw, "config", "yes")
         mpv_set_option_string(raw, "config-dir", config.path(percentEncoded: false))
     }
-    func pause() { set("pause", "yes") }
+    func pause() { pausedAway = false; set("pause", "yes") }
     func seek(to seconds: Double) { command(["seek", String(max(0, seconds)), "absolute"]) }
     func setRate(_ value: Float) { set("speed", String(value)) }
     /// 0 to 1, as AetherEngine's volume (the sleep timer's fade).
@@ -549,10 +611,17 @@ final class JellyMPVFeed: @unchecked Sendable {
     }
     /// The picture off in the background (mpv's Metal layer can't draw there) and back.
     func showVideo(_ on: Bool) {
+        // With no sound to go on with, mpv takes a picture turned off for the end of the video ("The stream ended
+        // early" on coming back): it waits paused instead, and goes on once it's seen again.
+        if on, pausedAway { play() }
+        if !on, audioID == nil {
+            if state == .playing { pause(); pausedAway = true }
+            return
+        }
         videoOn = on
         set("vid", on ? "auto" : "no")
         // The phone may have turned meanwhile.
-        if on { fitGPUOutput() }
+        if on { fitGPUOutput(); pictureMayShow() }
     }
 
     /// Smooth motion at 60 or 120 Hz (0 off): frames timed to the screen's refresh, so pans and

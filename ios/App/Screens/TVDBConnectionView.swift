@@ -51,7 +51,7 @@ struct TVDBConnectionView: View {
                     .font(.footnote).foregroundStyle(ThemeStore.accent).frame(minHeight: 44)
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
         }.diaryScreenBackground()
-            .navigationTitle("TheTVDB").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+            .diaryPageNavigation("TheTVDB")
             .task { await check() }
     }
 

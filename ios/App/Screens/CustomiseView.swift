@@ -130,7 +130,7 @@ struct CustomiseView: View {
             if hideable {
                 Button { toggle(); Haptics.play(.selection) } label: {
                     Image(systemName: hidden ? "eye.slash" : "eye").font(.app(size: 16, weight: .semibold))
-                        .foregroundStyle(hidden ? Color.secondary : Color.accentColor).frame(width: 36, height: 32).contentShape(Rectangle())
+                        .foregroundStyle(hidden ? Color.secondary : Color.accentColor).tapArea(36, 32)
                 }.buttonStyle(.plain)
                     .accessibilityLabel(hidden ? "Show " + title : "Hide " + title).accessibilityIdentifier(identifier)
             } else {
@@ -190,19 +190,14 @@ struct PosterSettingsView: View {
                                             Image(systemName: ["moon.stars.fill", "mountain.2.fill", "sun.horizon.fill", "sparkles"][index])
                                                 .font(.title2).foregroundStyle(.white.opacity(0.65))
                                         }
-                                        .overlay(alignment: .bottomLeading) {
-                                            if showsRating {
-                                                Label(["8.6", "7.8", "8.1", "7.4"][index], systemImage: "star.fill")
-                                                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                                                    .padding(5).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 6)).padding(5)
-                                            }
-                                        }
+                                        // (The posters' own badge, where they have it: Design Lab can move or hide it.)
+                                        .overlay(alignment: Studio.badgeCorner(.topLeading)) { PosterScoreBadge(score: [8.6, 7.8, 8.1, 7.4][index]) }
                                 }
                             }
                             if showsCaption {
                                 HStack(spacing: 8) {
                                     ForEach(["Frieren", "Arcane", "Severance", "Dune"], id: \.self) { name in
-                                        Text(name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        Text(name).font(.app(size: 14, weight: .semibold)).lineLimit(1)
                                             .frame(width: CGFloat(shownShelf), alignment: .leading)
                                     }
                                 }
@@ -228,7 +223,7 @@ struct PosterSettingsView: View {
                         sample(width: shownSmall)
                         Text("Arcane").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                         Spacer(minLength: 0)
-                        Text("9 episodes").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                        Text("9 episodes").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     }
                 }
                 SettingsGroup(label: "Grids") {

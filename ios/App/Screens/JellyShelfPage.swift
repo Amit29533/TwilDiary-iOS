@@ -6,6 +6,8 @@ import TwilDiaryCore
 struct JellyShelfRoute: Hashable {
     let title: String
     let ids: [String]
+    /// My List's own row: a title taken off the list leaves the page at once.
+    var listed = false
 }
 
 struct JellyShelfPage: View {
@@ -17,6 +19,7 @@ struct JellyShelfPage: View {
     @State private var playing: JellyPlayback?
 
     var body: some View {
+        let items = route.listed ? items.filter { JellyMyList.shared.has($0.Id) } : items
         EdgeToEdgeScroll(frosted: true) {
             VStack(alignment: .leading, spacing: 14) {
                 if let client = JellySpace.client {

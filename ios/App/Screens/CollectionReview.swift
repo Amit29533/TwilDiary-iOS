@@ -22,7 +22,7 @@ struct CollectionReviewView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("\(review.titles.count) \(review.titles.count == 1 ? "title" : "titles") selected").font(.subheadline.bold())
                         ForEach(Array(review.titles.prefix(4))) { Text($0.name).font(.subheadline) }
-                        if review.titles.count > 4 { Text("and \(review.titles.count - 4) more").font(.caption).foregroundStyle(.secondary) }
+                        if review.titles.count > 4 { Text("and \(review.titles.count - 4) more").font(.footnote).foregroundStyle(.secondary) }
                     }.frame(maxWidth: .infinity, alignment: .leading).diaryPanel()
                     if let failure { Text(failure).font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("collection-error") }
                     Button(role: review.change.destructive ? .destructive : nil) {

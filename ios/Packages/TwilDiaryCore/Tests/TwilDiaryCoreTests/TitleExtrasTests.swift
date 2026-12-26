@@ -139,9 +139,34 @@ import Testing
     let entries = HistoryQuery().entries(in: workspace, timeZone: try #require(TimeZone(identifier: "UTC")), limit: 40)
     let groups = RecentWatchGroup.make(entries, limit: 3)
     #expect(groups.map(\.title.id) == ["girls", "film", "drug"])
-    #expect(groups[0].episodeText == "S1 · E2 to E5" && groups[0].count == 4)
+    #expect(groups[0].episodeText == "S1 · E2–E5" && groups[0].count == 4)
     #expect(groups[1].episodeText == "Movie" && groups[2].episodeText == "S1 · E53")
     #expect(RecentWatchGroup.make(entries, limit: 1).count == 1)
+    // The day in words for a week, then the date.
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "UTC")); calendar.locale = Locale(identifier: "en_GB")
+    let film = groups[1], week7 = calendar
+    func day(_ now: String) throws -> String {
+        let at = try #require(ISO8601DateFormatter().date(from: now))
+        return film.day(now: at, calendar: week7) ?? ""
+    }
+    #expect(try day("2026-11-04T23:00:00Z") == "Today"); #expect(try day("2026-11-05T01:00:00Z") == "Yesterday")
+    let week = try day("2026-11-10T09:00:00Z"), later = try day("2026-11-11T09:00:00Z"), year = try day("2027-01-02T09:00:00Z")
+    #expect(week.hasPrefix("Wed") && !week.contains("4")); #expect(later.contains("4") && later.contains("Nov") && !later.contains("2026")); #expect(year.contains("2026"))
+}
+
+@Test func aRunOfEpisodesWithGapsNamesThemOrCountsThem() throws {
+    func group(_ numbers: [Int]) throws -> String {
+        let title: [String: Any] = ["id": "t", "name": "t", "category": "anime", "overview": "", "genres": [String](), "status": "watching", "favorite": false, "notes": ""]
+        let value: [String: Any] = ["titles": [title], "episodes": Set(numbers).map { ["id": "e\($0)", "titleId": "t", "season": 2, "number": $0, "name": "", "overview": ""] as [String: Any] },
+                                    "events": numbers.enumerated().map { ["id": "p\($0.offset)", "operationId": "p\($0.offset)", "titleId": "t", "episodeId": "e\($0.element)", "watchedAt": "2026-11-06T\(10 + $0.offset):00:00.000Z",
+                                                                          "recordedAt": "2026-11-06T\(10 + $0.offset):00:00.000Z", "origin": "manual", "version": 1] as [String: Any] }, "locations": [[String: Any]]()]
+        let workspace = try JSONDecoder().decode(Workspace.self, from: JSONSerialization.data(withJSONObject: value))
+        let utc = try #require(TimeZone(identifier: "UTC")), entries = HistoryQuery().entries(in: workspace, timeZone: utc, limit: 40)
+        return try #require(RecentWatchGroup.make(entries, limit: 1).first).episodeText
+    }
+    #expect(try group([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) == "S2 · E1–E12"); #expect(try group([4]) == "S2 · E4"); #expect(try group([4, 4]) == "S2 · E4", "Seen twice")
+    #expect(try group([1, 3]) == "S2 · E1, E3"); #expect(try group([1, 2, 5, 9]) == "S2 · 4 episodes")
 }
 
 @Test func tagRowsGrowWithTheTagCountAndStayBalanced() {

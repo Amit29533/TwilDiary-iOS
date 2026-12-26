@@ -382,7 +382,7 @@ import TwilDiaryCore
             "id": id, "name": name, "biography": data["biography"] as? String ?? "", "birthday": date("birthday"), "deathday": date("deathday"),
             "birthplace": data["place_of_birth"] as? String ?? "", "department": data["known_for_department"] as? String ?? "",
             "profilePath": data["profile_path"] as Any? ?? NSNull(), "aliases": aliases,
-            "credits": order.compactMap { credits[$0] }, "photos": Array(photos.prefix(60))
+            "credits": order.compactMap { credits[$0] }, "photos": Array(photos.prefix(60)), "gender": data["gender"] as? Int ?? 0
         ]
         return try JSONDecoder().decode(PersonResponse.self, from: JSONSerialization.data(withJSONObject: ["person": person, "stale": false]))
     }
@@ -564,7 +564,7 @@ import TwilDiaryCore
     nonisolated static func checked(_ data: Data, _ response: URLResponse?) throws -> Data {
         guard let http = response as? HTTPURLResponse else { throw APIError.message("TMDB didn't answer.") }
         guard (200..<300).contains(http.statusCode) else {
-            throw APIError.message(http.statusCode == 401 ? "TMDB didn't accept your key. Check it in Settings → TMDB." : "TMDB is unavailable right now (\(http.statusCode)).")
+            throw APIError.message(http.statusCode == 401 ? "TMDB didn't accept your key. Check it in Profile → Connections → TMDB." : "TMDB is unavailable right now (\(http.statusCode)).")
         }
         return data
     }

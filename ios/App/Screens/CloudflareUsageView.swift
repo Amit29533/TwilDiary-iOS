@@ -17,12 +17,12 @@ struct CloudflareUsageView: View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 22) {
                 if let usage = loader?.usage {
-                    if let error = loader?.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                    if let error = loader?.error { Text(error).font(.footnote).foregroundStyle(.secondary) }
                     if usage.configured { today(usage); history(usage) } else { setup }
                 } else if let error = loader?.error { failure(error) }
                 else { DiaryLoadingPlaceholder(height: 240, label: "Loading usage") }
             }.padding(16).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("Cloudflare").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.diaryScreenBackground().diaryPageNavigation("Cloudflare")
             .refreshable { await loader?.load(range: range) }
             .task(id: range) {
                 if loader == nil { loader = CloudflareUsageLoader(store: store) }
@@ -39,7 +39,7 @@ struct CloudflareUsageView: View {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
                         let minutes = max(0, Int(reset.timeIntervalSince(context.date) / 60))
                         Label("Resets in \(minutes / 60)h \(minutes % 60)m", systemImage: "arrow.counterclockwise")
-                            .font(.app(size: 12, weight: .medium)).foregroundStyle(.secondary).accessibilityIdentifier("cloudflare-reset")
+                            .font(.app(size: 13, weight: .medium)).foregroundStyle(.secondary).accessibilityIdentifier("cloudflare-reset")
                     }
                 }
             }
@@ -68,7 +68,7 @@ struct CloudflareUsageView: View {
                   points: days.compactMap { day in day.storageBytes.map { Point(date: day.start, value: Double($0)) } }, limit: usage.limits.storageBytes, bytes: true, line: true,
                   unavailable: usage.unavailable.contains("storage"), key: "storage")
             Text("Free plan allowances reset at 00:00 UTC. Updated " + (DiaryDate.parse(usage.fetchedAt) ?? .now).formatted(.relative(presentation: .named)) + ".")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -83,9 +83,9 @@ struct CloudflareUsageView: View {
                 Text(share.map(percent) ?? "–").font(.app(size: 13, weight: .semibold)).monospacedDigit()
             }.frame(width: 58, height: 58)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.app(size: 12, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
+                Text(title).font(.app(size: 13, weight: .semibold)).foregroundStyle(.secondary).lineLimit(1)
                 Text(used.map { amount($0, bytes: bytes) } ?? "Not yet").font(.app(size: 19, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-                Text("of " + amount(limit, bytes: bytes) + (bytes ? "" : " a day")).font(.app(size: 11)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+                Text("of " + amount(limit, bytes: bytes) + (bytes ? "" : " a day")).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -103,10 +103,10 @@ struct CloudflareUsageView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).font(.app(size: 15, weight: .semibold))
                 Spacer(minLength: 8)
-                Text(unavailable ? "Not available" : caption).font(.app(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                Text(unavailable ? "Not available" : caption).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1)
             }
             if unavailable {
-                Text("Cloudflare didn't return this for the token.").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
+                Text("Cloudflare didn't return this for the token.").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
             } else {
                 Chart {
                     ForEach(points) { point in

@@ -96,7 +96,7 @@ struct SeriesRatingCard: View {
                         Circle().fill(SkeletonFill.fill).frame(width: 22, height: 22)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(" ").font(.app(size: 16, weight: .bold))
-                            Text(" ").font(.app(size: 12))
+                            Text(" ").font(.app(size: 13))
                         }.hidden().frame(minWidth: 34, alignment: .leading)
                             .overlay(alignment: .leading) { Capsule().fill(SkeletonFill.line).frame(width: 26, height: 10) }
                     }
@@ -106,7 +106,7 @@ struct SeriesRatingCard: View {
             comparisonLayout {
                 ForEach(0..<2, id: \.self) { _ in
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(" ").font(.app(size: 12))
+                        Text(" ").font(.app(size: 13))
                         Text(" ").font(.app(size: 13, weight: .semibold))
                     }.hidden().padding(.horizontal, 9).padding(.vertical, 6).frame(maxWidth: .infinity)
                         .background(SkeletonFill.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -139,7 +139,7 @@ struct SeriesRatingCard: View {
                 .accessibilityHint(episode == nil ? "" : "Back to the whole show")
             // Same size whichever episode is touched, so nothing below jumps while tracing.
             scores(ratings, episode: episode)
-                .transaction { $0.animation = nil }
+                .transaction { @Sendable change in change.animation = nil }
             SeriesRatingLine(points: points, seasons: ratings.episodes, selection: selection,
                              look: String(describing: theme) + "-" + String(describing: colorScheme)).equatable()
                 .accessibilityElement(children: .ignore)
@@ -222,7 +222,7 @@ struct SeriesRatingCard: View {
                 .font(.app(size: 16, weight: .bold)).foregroundStyle(score.map { RatingCircles.color($0.value) } ?? HomeStyle.soft)
             // Always two lines (blank when there are no votes), so the chart below stays put.
             Text(score.flatMap { $0.votes > 0 ? $0.votes.formatted(.number.notation(.compactName)) : nil } ?? " ")
-                .font(.app(size: 12)).foregroundStyle(HomeStyle.soft)
+                .font(.app(size: 13)).foregroundStyle(HomeStyle.soft)
         }.monospacedDigit().frame(minWidth: 34, alignment: .leading).contentTransition(.identity)
     }
 
@@ -239,7 +239,7 @@ struct SeriesRatingCard: View {
         Button { selected = point.episode.index } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(label).font(.app(size: 12)).foregroundStyle(HomeStyle.soft)
+                    Text(label).font(.app(size: 13)).foregroundStyle(HomeStyle.soft)
                     ViewThatFits(in: .horizontal) {
                         Text(heading(point.episode)).fixedSize()
                         Text("S\(point.episode.season) · E\(point.episode.number)")

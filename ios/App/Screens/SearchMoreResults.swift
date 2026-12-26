@@ -68,11 +68,10 @@ struct RecentlyViewedShelf: View {
                     LazyHStack(alignment: .top, spacing: 12) {
                         ForEach(items) { item in
                             PosterButton { open(item, source: $0) } label: {
-                                VStack(alignment: .leading, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 0) {
                                     Artwork(path: item.poster, title: item.name, initialsOnly: false).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                    Text(item.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                        .shelfNameLines()
+                                        .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
+                                    PosterCaption(name: item.name)
                                 }.frame(width: posterSize.shelf, alignment: .leading)
                             }.buttonStyle(.springPress).accessibilityIdentifier("search-viewed-" + item.key)
                                 .contextMenu {
@@ -122,12 +121,11 @@ struct SearchStudiosAndFranchises: View {
                     ScrollView(.horizontal) {
                         LazyHStack(alignment: .top, spacing: 12) {
                             ForEach(franchises) { item in
-                                NavigationLink(value: ShowPageRoute.tmdbCollection(id: item.id, name: item.name)) {
-                                    VStack(alignment: .leading, spacing: 6) {
+                                SearchLink(value: ShowPageRoute.tmdbCollection(id: item.id, name: item.name)) {
+                                    VStack(alignment: .leading, spacing: 0) {
                                         Artwork(path: item.poster, title: item.name, initialsOnly: false).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
-                                            .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        Text(item.name).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                            .shelfNameLines()
+                                            .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
+                                        PosterCaption(name: item.name)
                                     }.frame(width: posterSize.shelf, alignment: .leading)
                                 }.buttonStyle(.springPress).simultaneousGesture(TapGesture().onEnded(onChoose))
                                     .accessibilityIdentifier("search-franchise-\(item.id)")
@@ -140,7 +138,7 @@ struct SearchStudiosAndFranchises: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Studios").font(.app(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     ForEach(studios) { company in
-                        NavigationLink(value: CompanyRoutes.explore(company, kind: studioKind(company))) {
+                        SearchLink(value: CompanyRoutes.explore(company, kind: studioKind(company))) {
                             HStack(spacing: 14) {
                                 CompanyLogo(company: company).frame(width: 64, height: 48)
                                 VStack(alignment: .leading, spacing: 3) {

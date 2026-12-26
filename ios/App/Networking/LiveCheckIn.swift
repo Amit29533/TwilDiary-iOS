@@ -154,7 +154,7 @@ struct CheckInBanner: View {
                             .frame(width: 36, height: 36).background(HomeStyle.chip, in: Circle())
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Checked in on \(check.tracker?.name ?? "your tracker") · \(LiveCheckIn.timeLeft(left))")
-                                .font(.app(size: 11, weight: .semibold)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.tail)
+                                .font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.tail)
                             Text(check.label).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
                             ProgressView(value: total > 0 ? min(1, max(0, 1 - left / total)) : 1).tint(HomeStyle.chipText)
                         }

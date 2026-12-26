@@ -14,7 +14,7 @@ enum CinesSample {
     /// How long the first clips take to come.
     static let wait: Double = arguments.contains("--ui-cines-slow") ? 6 : 0.2
 
-    static func forget() { for key in ["cines.next", "cines.sound", "cines.zoomed"] { UserDefaults.standard.removeObject(forKey: key) } }
+    static func forget() { for key in ["cines.stills", "cines.next", "cines.sound", "cines.zoomed"] { UserDefaults.standard.removeObject(forKey: key) } }
 
     private struct Entry { let id: String; let live: String; let name: String; let tmdb: Int; let movie: Bool; let year: Int; let art: String; let genres: [String]; let why: String?; let rating: Double?; let short: Bool; let kind: String; let overview: String }
     private static let entries: [Entry] = [

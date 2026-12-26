@@ -79,7 +79,7 @@ private struct CanvasContent: View {
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                tabs.padding(.horizontal, 4)
+                tabs.padding(.horizontal, 2)
                 pills
                 Group { if tab == .lists { listsContent } else { titlesContent } }
                     .smoothChange(of: [tab == .lists, titles.isEmpty, lists.lists.isEmpty])
@@ -100,15 +100,10 @@ private struct CanvasContent: View {
             .task(id: [tab.rawValue, listSort, listKind]) { if tab == .lists { await lists.load(sort: listSort, kind: listKind) } }
     }
     private struct CanvasRecommendationKey: Hashable { let enabled: Bool; let revision: UUID }
-    /// Movies · Shows · Lists on Library's switch, under the page's one title (owner, 24 Dec 2026: as large
-    /// words they looked as important as "Canvas"). The page swaps at once, with no cross-fade flash.
-    @ViewBuilder private var tabs: some View {
-        if ThemeStore.current.native {
-            PageSwitch(items: CanvasTab.allCases.map { .init(value: $0, label: $0.label, id: "canvas-tab-" + $0.rawValue) }, selection: tab, choose: choose)
-        } else {
-            NativeSegmentedControl(segments: CanvasTab.allCases.map { NativeSegment(value: $0, title: $0.label, id: "canvas-tab-" + $0.rawValue) },
-                                   selection: Binding(get: { tab }, set: { choose($0) }))
-        }
+    /// Movies · Shows · Lists. The page swaps at once, with no cross-fade flash.
+    private var tabs: some View {
+        UnderlinedTabs(tabs: CanvasTab.allCases.map { NativeSegment(value: $0, title: $0.label, id: "canvas-tab-" + $0.rawValue) },
+                       selection: Binding(get: { tab }, set: { choose($0) }))
     }
     private func choose(_ item: CanvasTab) { tab = item; if item == .movies { network = nil } }
     private var pills: some View {

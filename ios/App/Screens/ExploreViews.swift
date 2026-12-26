@@ -89,9 +89,11 @@ struct ExplorePill: View {
 }
 
 
-private struct ExploreContent: View {
+struct ExploreContent: View {
     let store: DiaryStore
     @State private var service: LiveDiscoveryService
+    /// CineMind's ideas for this opening of Explore.
+    @State private var ideas = CineMindIdeas()
     init(store: DiaryStore) { self.store = store; _service = State(initialValue: LiveDiscoveryService(store: store)) }
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.section) {
@@ -140,7 +142,7 @@ private struct ExploreContent: View {
             // (CineMind's own screen tests show its first row, which needs nothing.)
             if !store.isPreview || row == .askCineMind && CineMindView.uiTestKey {
                 switch row {
-                case .askCineMind: ExploreAIPrompts()
+                case .askCineMind: ExploreAIPrompts(ideas: ideas.shown)
                 case .cineMovies: CineMindRow(movies: true)
                 case .cineShows: CineMindRow(movies: false)
                 case .loved: BecauseYouLovedRow()
@@ -169,9 +171,8 @@ private struct ExploreContent: View {
         guard !unwatched.isEmpty else { return [] }
         let dayHash = day.utf16.reduce(Int32(0)) { ($0 &* 31) &+ Int32($1) }
         let first = unwatched[Int(UInt32(bitPattern: dayHash)) % unwatched.count]
-        func hash(_ text: String) -> UInt64 { text.utf8.reduce(14_695_981_039_346_656_037) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 } }
         let others = unwatched.filter { $0.id != first.id && ($0.backdrop ?? $0.poster) != nil }
-            .map { ($0, hash($0.id + day)) }.sorted { $0.1 < $1.1 }.map { $0.0 }
+            .map { ($0, DailyOrder.rank($0.id, day: day)) }.sorted { $0.1 < $1.1 }.map { $0.0 }
         return [first] + others.prefix(7)
     }
 }
@@ -284,7 +285,7 @@ private struct DailyDiscoveryHero: View {
         .padding(.top, 70)
         .padding(.bottom, 22)
         .frame(maxWidth: .infinity, alignment: .bottomLeading)
-        .frame(height: compactFallback ? 196 : verticalSizeClass == .compact ? 240 : min(height, 520), alignment: .bottomLeading)
+        .frame(height: compactFallback ? 224 : verticalSizeClass == .compact ? 240 : min(height, 520), alignment: .bottomLeading)
         .background {
             CardLink(value: title.id) {
                 Group {

@@ -34,9 +34,9 @@ struct MainTrackerView: View {
                 if tracker == .trakt { diarySource } else { trackerDiarySource }
                 TrackerPreviewPanel(tracker: tracker)
                 Text(store.onThisPhone ? "Your diary is on this phone." : store.diaryService.map { "\($0.name) holds your diary." } ?? "Your diary is on this phone.")
-                    .font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("main-tracker-record")
+                    .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("main-tracker-record")
             }.padding(14).padding(.bottom, 40)
-        }.diaryScreenBackground().navigationTitle("Main tracker").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.diaryScreenBackground().diaryPageNavigation("Main tracker")
     }
 
     /// Phase 4a: browse the whole app with the diary built from Trakt (plus your server's extras),
@@ -47,7 +47,7 @@ struct MainTrackerView: View {
             Toggle(isOn: $store.diaryFromTrakt) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Show my diary from Trakt").font(.subheadline.weight(.semibold))
-                    Text("Your edits go straight to Trakt").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("Your edits go straight to Trakt").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
             }.accessibilityIdentifier("diary-from-trakt")
             if store.diaryFromTrakt {
@@ -63,7 +63,7 @@ struct MainTrackerView: View {
             Toggle(isOn: Binding(get: { store.diaryFromTracker == tracker }, set: { store.diaryFromTracker = $0 ? tracker : nil })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Show my diary from \(tracker.name)").font(.subheadline.weight(.semibold))
-                    Text("Your edits go straight to \(tracker.name)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text("Your edits go straight to \(tracker.name)").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
             }.accessibilityIdentifier("diary-from-" + tracker.rawValue)
             if store.diaryFromTracker == tracker {
@@ -78,7 +78,7 @@ struct MainTrackerView: View {
             BrandLogo(service: option.brand, size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 Text(option.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(Color(themed: "#f3f0f7"))
-                Text(option.summary).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(option.summary).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             Image(systemName: "checkmark").font(.app(size: 17, weight: .bold)).foregroundStyle(theme.accent)
@@ -97,24 +97,27 @@ extension MainTracker {
 }
 
 
-/// Reads the chosen tracker directly and compares it with the diary. Changes nothing.
+/// Trakt, MDBList, WeTrakr and Simkl, read directly: how each compares with the diary, then its options.
+/// (Checking changes nothing; Make match and Force Match ask first.)
 struct TrackerPreviewPanel: View {
     let tracker: MainTracker
-    /// Native: the page's own rows that join the Options list (Send my edits first, Account limits last),
-    /// so a service page reads as one list, as Trakt's (owner's request).
-    var leadingOptions: AnyView? = nil
-    var trailingOptions: AnyView? = nil
+    /// The page's own rows, first and last in Options (Send my edits; Account limits).
+    var leadingOptions: [AnyView] = []
+    var trailingOptions: [AnyView] = []
     @Environment(DiaryStore.self) private var store
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
     @State private var trakt = TraktDirectStore.shared
     @State private var others = TrackerPreviewStore.shared
     private var id: String { tracker.rawValue + "-direct" }
-    private var library: TraktLibrary? { tracker == .trakt ? trakt.library : others.libraries[tracker] }
-    private var report: TraktDirectStore.Report? { tracker == .trakt ? trakt.report : others.reports[tracker] }
-    private var error: String? { tracker == .trakt ? trakt.error : others.errors[tracker] }
-    private var running: Bool { tracker == .trakt ? trakt.running : others.running == tracker }
+    private var isTrakt: Bool { tracker == .trakt }
+    private var library: TraktLibrary? { isTrakt ? trakt.library : others.libraries[tracker] }
+    private var report: TraktDirectStore.Report? { isTrakt ? trakt.report : others.reports[tracker] }
+    private var error: String? { isTrakt ? trakt.error : others.errors[tracker] }
+    private var running: Bool { isTrakt ? trakt.running : others.running == tracker }
+    private var progress: String? { isTrakt ? trakt.writeProgress : others.writing == tracker ? others.writeProgress : nil }
+    private var busy: Bool { running || trakt.writing || others.writing != nil }
     /// This service is the diary: there's nothing to make it match.
-    private var holdsDiary: Bool { tracker == .trakt ? store.traktHoldsDiary : (store.diaryService == tracker) }
+    private var holdsDiary: Bool { isTrakt ? store.traktHoldsDiary : (store.diaryService == tracker) }
+    private var canMatch: Bool { !isTrakt && !holdsDiary }
     @State private var confirmMatch = false
     /// Force Match: which side wins.
     @State private var forceSource = TrackerPreviewStore.ForceSource.diary
@@ -124,51 +127,15 @@ struct TrackerPreviewPanel: View {
     @State private var readingForForce = false
     @State private var confirmForce = false
     @State private var copiedReport = false
-    @State private var clearedLetters = 0
+    @State private var cleared = 0
 
     var body: some View {
-        if tracker == .trakt && store.traktHoldsDiary { traktSyncCard }
-        else if ThemeStore.current.native {
-            VStack(alignment: .leading, spacing: 16) { previewCard; optionsGroup }
-        } else { previewCard }
-    }
-
-    /// Native: every action as a row of one Options list, the same rows and separators as Trakt's page.
-    private var optionsGroup: some View {
         let plan = report != nil ? others.plans[tracker] : nil
-        let canMatch = tracker != .trakt && !holdsDiary
-        return SettingsGroup(label: "Options") {
-            if let leadingOptions { leadingOptions; SettingsDivider() }
-            if canMatch, let plan, !plan.isEmpty, others.writing == nil {
-                SettingsRow(title: "Make \(tracker.name) match", subtitle: plan.summary.first ?? "Send what it lacks") {
-                    Button("Send") { confirmMatch = true }.buttonStyle(SettingsPillButtonStyle()).disabled(running)
-                        .accessibilityIdentifier(tracker.rawValue + "-make-match")
-                }
-                SettingsDivider()
-            }
-            if canMatch {
-                SettingsRow(title: "Source of truth", subtitle: forceSource == .diary ? "Your diary wins" : "\(tracker.name) wins") { sourceMenu }
-                SettingsDivider()
-                SettingsRow(title: "Force Match") {
-                    Button(others.writing == tracker ? "Matching…" : readingForForce ? "Reading…" : "Run") { startForceMatch() }
-                        .buttonStyle(SettingsPillButtonStyle()).disabled(running || others.writing != nil || readingForForce)
-                        .accessibilityIdentifier(tracker.rawValue + "-force-match")
-                }
-                SettingsDivider()
-            }
-            SettingsRow(title: "Compare with your diary", subtitle: running ? "Reading \(tracker.name)…" : nil) {
-                Button(running ? "Reading…" : "Check") {
-                    Task { if tracker == .trakt { await trakt.check(store: store) } else { await others.check(tracker, store: store) } }
-                }.buttonStyle(SettingsPillButtonStyle()).disabled(running || trakt.writing || others.writing != nil).accessibilityIdentifier(id + "-check")
-            }
-            if tracker != .trakt, let log = SyncReport.text(tracker.provider) {
-                SettingsDivider()
-                SettingsRow(title: "Last sync report") {
-                    Button(copiedReport ? "Copied" : "Copy") { UIPasteboard.general.string = log; copiedReport = true }
-                        .buttonStyle(SettingsPillButtonStyle(outlined: true)).accessibilityIdentifier(id + "-report")
-                }
-            }
-            if let trailingOptions { SettingsDivider(); trailingOptions }
+        VStack(alignment: .leading, spacing: 16) {
+            comparison
+            let rows = leadingOptions + matchRows(plan) + trailingOptions
+            if !rows.isEmpty { TrackerOptions(rows: rows) }
+            setAside
         }
         .confirmationDialog("Make \(tracker.name) match the diary?", isPresented: $confirmMatch, titleVisibility: .visible) {
             Button("Send to \(tracker.name)") { Task { await others.makeMatch(tracker, store: store) } }
@@ -187,223 +154,113 @@ struct TrackerPreviewPanel: View {
             Text(forceConfirmation)
         }
     }
-    /// Source of truth's choice, as a small menu button.
-    private var sourceMenu: some View {
-        let intoDiary = others.canForceIntoDiary(tracker, store: store)
-        return Menu {
-            Picker("Source of truth", selection: $forceSource) {
-                Text("Diary").tag(TrackerPreviewStore.ForceSource.diary)
-                if intoDiary { Text(tracker.name).tag(TrackerPreviewStore.ForceSource.service) }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Text(forceSource == .diary ? "Diary" : tracker.name)
-                Image(systemName: "chevron.down").font(.app(size: 10, weight: .bold))
-            }.font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.chipText)
-                .padding(.horizontal, 14).frame(height: 34).modifier(SourceMenuFace())
-        }.accessibilityLabel("Source of truth").accessibilityValue(forceSource == .diary ? "Diary" : tracker.name)
-            .accessibilityIdentifier(tracker.rawValue + "-force-source")
-            .onChange(of: intoDiary) { _, can in if !can { forceSource = .diary } }
+
+    // MARK: How it compares
+
+    private var standing: TrackerStanding {
+        if let progress { return .reading(progress) }
+        if running { return .reading("Reading \(tracker.name)…") }
+        if isTrakt && holdsDiary {
+            // Trakt is the diary: whether everything is on it, and what's still going there.
+            if !trakt.pending.isEmpty { return .holds(trakt.pending.count.counted("change", "changes") + " waiting to send", done: false) }
+            return report == nil ? .unread : .holds("Everything is on Trakt", done: true)
+        }
+        guard let compared = report?.comparison else { return .unread }
+        return compared.matches ? .matches : .differs(kinds(compared).reduce(0) { $0 + $1.items.count })
+    }
+    private func kinds(_ compared: TraktComparison) -> [TrackerDifference] {
+        func kind(_ name: String, _ list: [TraktComparison.Difference]) -> TrackerDifference { TrackerDifference(name, list.map { ($0.title, $0.detail) }) }
+        return [kind("Only on \(tracker.name)", compared.onlyOnTrakt), kind("Only in the diary", compared.onlyInDiary), kind("Ratings", compared.ratingDifferences),
+                kind("Planned", compared.plannedDifferences), kind("Favourites", compared.favoriteDifferences), kind("Dropped", compared.droppedDifferences)]
+    }
+    private var comparison: some View {
+        let sync = isTrakt && holdsDiary
+        let compared = sync ? nil : report?.comparison
+        return TrackerComparison(label: sync ? "Sync" : "Compared with your diary", info: library.map(contents), id: id, standing: standing,
+                                 matching: compared.flatMap { $0.matchingPlays > 0 ? $0.matchingPlays.counted("watch matches", "watches match") : nil },
+                                 checked: library.flatMap { DiaryDate.parse($0.fetchedAt) }, kinds: running ? [] : compared.map(kinds) ?? [],
+                                 fraction: SendProgress.fraction(progress), problem: error, button: sync ? "Sync now" : "Check", disabled: busy) {
+            Task { if isTrakt { await trakt.check(store: store) } else { await others.check(tracker, store: store) } }
+        } extra: { notes }
+    }
+    /// "On MDBList: 1,222 watches, 63 ratings, 14 planned." with how long the last read took.
+    private func contents(_ library: TraktLibrary) -> String {
+        let can = tracker.capabilities
+        var parts = [library.plays.count.counted("watch", "watches"), library.ratings.count.counted("rating", "ratings"), library.watchlist.count.formatted() + " planned"]
+        if can.holdsFavourites { parts.append(library.favorites.count.counted("favourite", "favourites")) }
+        if can.holdsDropped { parts.append(library.dropped.count.formatted() + " dropped") }
+        if can.noteLimit != nil { parts.append(library.notes.count.counted("note", "notes")) }
+        let read = report.map { " Read in " + $0.seconds.formatted(.number.precision(.fractionLength(1))) + " s with " + $0.requests.counted("request", "requests") + "." }
+        return "On \(tracker.name): " + parts.joined(separator: ", ") + "." + (read ?? "")
+    }
+    @ViewBuilder private var notes: some View {
+        if !isTrakt, others.writing != tracker, let result = others.writeResults[tracker] {
+            TrackerNote(text: result, symbol: "checkmark").accessibilityIdentifier(tracker.rawValue + "-match-result")
+        }
+        if let report, !report.unavailable.isEmpty {
+            TrackerNote(text: "\(tracker.name) didn’t give: " + report.unavailable.map(\.rawValue).joined(separator: ", ") + ". They’re asked for again next time.")
+        }
+        if let report, report.skipped > 0 { TrackerNote(text: report.skipped.counted("item", "items") + " on \(tracker.name) couldn’t be read") }
+        if let count = report?.comparison.unmatchedTraktTitles, count > 0 {
+            TrackerNote(text: count.counted("title", "titles") + " on \(tracker.name) can’t be matched (no TMDB id)")
+        }
+        if isTrakt, !holdsDiary, !trakt.pending.isEmpty {
+            TrackerNote(text: trakt.pending.count.counted("change", "changes") + " queued until you’re online", symbol: "icloud.and.arrow.up").accessibilityIdentifier("trakt-pending")
+        }
+        if !isTrakt, holdsDiary { TrackerNote(text: "\(tracker.name) holds your diary, so your edits go straight to it.").accessibilityIdentifier(id + "-holds-diary") }
+        if tracker == .simkl, others.simklWaiting > 0 {
+            TrackerNote(text: others.simklWaiting.counted("anime episode is", "anime episodes are") + " left out until matched with Simkl")
+        }
     }
 
-    /// Trakt holds the diary: just whether everything is on Trakt, and what's still going there.
-    private var traktSyncCard: some View {
-        let matched = report != nil && trakt.pending.isEmpty
-        let headline = trakt.writeProgress ?? (running ? "Checking Trakt…" : matched ? "Everything is on Trakt"
-            : !trakt.pending.isEmpty ? trakt.pending.count.counted("change", "changes") + " waiting to send" : "Not checked yet")
-        let checked = library.flatMap { DiaryDate.parse($0.fetchedAt) }
-        // Design (board 4): SYNC, then one card: the state with when it was checked, and Sync now.
-        return VStack(alignment: .leading, spacing: 12) {
-            SettingsLabel(text: "Sync") { EmptyView() }
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Group {
-                        if running || trakt.writeProgress != nil { ProgressView().controlSize(.small).tint(HomeStyle.chipText) }
-                        else { Image(systemName: matched ? "checkmark" : "arrow.triangle.2.circlepath").contentTransition(.symbolEffect(.replace)).font(.app(size: 14, weight: .bold)) }
-                    }.foregroundStyle(HomeStyle.chipText).frame(width: 36, height: 36).background(HomeStyle.chip, in: Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(headline).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2)
-                            .accessibilityIdentifier(matched ? id + "-match" : id + "-differences")
-                        if let checked { Text("Checked " + checked.formatted(.relative(presentation: .named))).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary) }
-                    }
-                    Spacer(minLength: 0)
-                }
-                if let fraction = SendProgress.fraction(trakt.writeProgress) { SendProgressBar(fraction: fraction).accessibilityIdentifier(id + "-progress") }
-                if let error { Text(error).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id + "-error") }
-                Button {
-                    Task { await trakt.check(store: store) }
-                } label: {
-                    Label(running || trakt.writing ? "Syncing…" : "Sync now", systemImage: "arrow.clockwise")
-                }.buttonStyle(SettingsPrimaryButtonStyle()).disabled(running || trakt.writing).accessibilityIdentifier(id + "-check")
-            }.padding(15).modifier(SettingsCard())
-        }.accessibilityElement(children: .contain).accessibilityIdentifier(id + "-panel")
+    // MARK: Options
+
+    private func matchRows(_ plan: TraktWritePlan?) -> [AnyView] {
+        var rows: [AnyView] = []
+        if canMatch, let plan, !plan.isEmpty, others.writing == nil {
+            rows.append(SettingsRow(title: "Make \(tracker.name) match", subtitle: plan.summary.first ?? "Send what it lacks") {
+                Button("Send") { confirmMatch = true }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize().disabled(running)
+                    .accessibilityIdentifier(tracker.rawValue + "-make-match")
+            }.trackerRow)
+        }
+        if canMatch {
+            rows.append(TrackerTruthRow(name: tracker.name, id: tracker.rawValue + "-force-source",
+                                        service: Binding(get: { forceSource == .service }, set: { forceSource = $0 ? .service : .diary }),
+                                        canBring: others.canForceIntoDiary(tracker, store: store)).trackerRow)
+            rows.append(SettingsRow(title: "Force Match", subtitle: forceSource == .service ? "Make your diary the same as \(tracker.name)" : "Make \(tracker.name) the same as your diary") {
+                Button(others.writing == tracker ? "Matching…" : readingForForce ? "Reading…" : "Run") { startForceMatch() }
+                    .buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize().disabled(running || others.writing != nil || readingForForce)
+                    .accessibilityIdentifier(tracker.rawValue + "-force-match")
+            }.trackerRow)
+        }
+        let stuck = MatchLedger.tokens(tracker).count
+        // Simkl: what didn't stick after three tries is ignored quietly (the owner's choice).
+        if stuck > 0, tracker != .simkl {
+            // Sent before and not kept by the service: not resent on every match.
+            rows.append(SettingsRow(title: "\(stuck.formatted()) didn’t stick", subtitle: "Sent, but \(tracker.name) didn’t keep them") {
+                Button("Try again") {
+                    Task { if isTrakt { await trakt.retryLedger(store: store) } else { await others.retryLedger(tracker, store: store) }; cleared += 1 }
+                }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize().disabled(busy)
+            }.id("ledger-\(cleared)").accessibilityElement(children: .contain).accessibilityIdentifier(id + "-ledger").trackerRow)
+        }
+        if !isTrakt, let log = SyncReport.text(tracker.provider) {
+            // What the last match sent and what came back, to see why something didn't land.
+            rows.append(SettingsRow(title: "Last sync report") {
+                Button(copiedReport ? "Copied" : "Copy") { UIPasteboard.general.string = log; copiedReport = true }
+                    .buttonStyle(SettingsPillButtonStyle(outlined: true)).lineLimit(1).fixedSize().accessibilityIdentifier(id + "-report")
+            }.trackerRow)
+        }
+        return rows
     }
-
-    private var previewCard: some View {
-        // Design (boards 7 and 13): DIRECT FROM <SERVICE> · Preview · ⓘ, then one card with Check now.
-        VStack(alignment: .leading, spacing: 12) {
-            SettingsLabel(text: "Direct from \(tracker.name)") {
-                SettingsBadge(text: "Preview", tone: .configured)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                if let report { reportView(report) }
-                if let error {
-                    Text(error).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id + "-error")
-                }
-                if tracker == .trakt, !trakt.pending.isEmpty {
-                    Label(trakt.pending.count.counted("change", "changes") + " queued until you’re online.", systemImage: "icloud.and.arrow.up")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("trakt-pending")
-                }
-                if tracker == .trakt { EmptyView() } else if holdsDiary {
-                    Text("\(tracker.name) holds your diary. No edits are sent here.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(id + "-holds-diary")
-                } else { trackerMatchSection }
-                if ThemeStore.current.native {
-                    // Native: the actions are rows of the Options list below.
-                    EmptyView()
-                } else {
-                Button {
-                    Task { if tracker == .trakt { await trakt.check(store: store) } else { await others.check(tracker, store: store) } }
-                } label: {
-                    Label(running ? "Reading \(tracker.name)…" : "Check now", systemImage: "arrow.clockwise")
-                }.buttonStyle(SettingsWideButtonStyle()).disabled(running || trakt.writing || others.writing != nil).accessibilityIdentifier(id + "-check")
-                }
-                if tracker != .trakt, let log = SyncReport.text(tracker.provider) {
-                    // What the last match sent and what came back, to see why something didn't land.
-                    if ThemeStore.current.native {
-                        EmptyView()
-                    } else {
-                    Button { UIPasteboard.general.string = log; copiedReport = true } label: {
-                        Label(copiedReport ? "Copied" : "Copy last sync report", systemImage: copiedReport ? "checkmark" : "doc.on.doc")
-                    }.buttonStyle(SettingsWideButtonStyle()).accessibilityIdentifier(id + "-report")
-                    }
-                }
-                let ledger = MatchLedger.tokens(tracker)
-                // Simkl: what didn't stick after three tries is ignored quietly (the owner's choice).
-                if !ledger.isEmpty, tracker != .simkl {
-                    // Sent before and not kept by the service: not resent on every match.
-                    HStack(spacing: 8) {
-                        Label("\(ledger.count) didn’t stick on \(tracker.name)", systemImage: "arrow.uturn.backward.circle")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
-                        Button("Try them again") {
-                            Task { if tracker == .trakt { await trakt.retryLedger(store: store) } else { await others.retryLedger(tracker, store: store) }; clearedLetters += 1 }
-                        }.font(.subheadline.weight(.semibold))
-                    }.id("ledger-\(clearedLetters)").accessibilityIdentifier(id + "-ledger")
-                }
-                let setAside = DeadLetters.list(tracker.provider)
-                if !setAside.isEmpty {
-                    // Edits the service refused or kept failing on: off its queue so the rest go on.
-                    DisclosureGroup {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(setAside, id: \.self) { line in
-                                Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
-                            Button("Clear this list", role: .destructive) { DeadLetters.clear(tracker.provider); clearedLetters += 1 }.font(.caption.weight(.semibold))
-                        }.padding(.top, 6)
-                    } label: {
-                        Label("\(setAside.count) \(setAside.count == 1 ? "edit" : "edits") set aside", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Color(themed: "#f5c26b"))
-                    }.id(clearedLetters).accessibilityIdentifier(id + "-set-aside")
-                }
-            // Full width, as the Options list under it, however short its lines are.
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(15).modifier(SettingsCard())
-                .smoothChange(of: report?.comparison.matchingPlays ?? -1)
-        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .contain).accessibilityIdentifier(id + "-panel")
-    }
-
-
-    /// Phase 5: the same for MDBList and WeTrakr, within what each keeps.
-    @ViewBuilder private var trackerMatchSection: some View {
-        let plan = report != nil ? others.plans[tracker] : nil
-        if others.writing == tracker, let progress = others.writeProgress {
-            VStack(alignment: .leading, spacing: 6) {
-                if let fraction = SendProgress.fraction(progress) { SendProgressBar(fraction: fraction).accessibilityIdentifier(tracker.rawValue + "-progress") }
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(progress).font(.caption).foregroundStyle(.secondary) }
-            }
-        } else if let result = others.writeResults[tracker] {
-            Label(result, systemImage: "checkmark").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier(tracker.rawValue + "-match-result")
+    /// Edits the service refused or kept failing on: off its queue so the rest go on.
+    @ViewBuilder private var setAside: some View {
+        let lines = DeadLetters.list(tracker.provider)
+        if !lines.isEmpty {
+            TrackerRefusals(label: "Not kept on \(tracker.name)", items: lines.enumerated().map { index, line in
+                TrackerRefusals.Item(id: "\(index)", title: line, reason: "")
+            }, clear: { DeadLetters.clear(tracker.provider); cleared += 1 })
+                .id(cleared).accessibilityElement(children: .contain).accessibilityIdentifier(id + "-set-aside")
         }
-        // Simkl sends in the background: where that stands now (the line above is when it was asked).
-        if tracker == .simkl, let fraction = SimklMirror.shared.sendFraction {
-            SendProgressBar(fraction: fraction).accessibilityIdentifier("simkl-progress")
-        }
-        if tracker == .simkl, let status = SimklMirror.shared.status {
-            Label(status.text, systemImage: status.paused ? "pause.circle" : "arrow.up.circle")
-                .font(.caption.weight(status.paused ? .semibold : .regular))
-                .foregroundStyle(status.paused ? Color(themed: "#f5c26b") : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("simkl-send-status")
-        }
-        if let plan, !plan.isEmpty, others.writing == nil, !ThemeStore.current.native {
-            Group {
-                if ThemeStore.current.native {
-                    EmptyView()
-                } else {
-                    Button { confirmMatch = true } label: {
-                        Label("Make \(tracker.name) match the diary", systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity)
-                    }.font(.subheadline.weight(.semibold)).buttonStyle(.diaryPrimary).disabled(running).accessibilityIdentifier(tracker.rawValue + "-make-match")
-                }
-            }
-                .confirmationDialog("Make \(tracker.name) match the diary?", isPresented: $confirmMatch, titleVisibility: .visible) {
-                    Button("Send to \(tracker.name)") { Task { await others.makeMatch(tracker, store: store) } }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text(plan.summary.map { "• " + $0 }.joined(separator: "\n")
-                         + "\n\n\(tracker.name) keeps the first watch per episode. Rewatches stay in your diary. No \(tracker.name) history is removed.")
-                }
-        }
-        if !ThemeStore.current.native { forceMatchSection }
-    }
-
-    /// Force Match: one side made exactly like the other, after a preview of what's added and taken off.
-    @ViewBuilder private var forceMatchSection: some View {
-        let intoDiary = others.canForceIntoDiary(tracker, store: store)
-        VStack(alignment: .leading, spacing: ThemeStore.current.native ? 12 : 10) {
-            HStack(spacing: 8) {
-                Text("Source of truth").font(ThemeStore.current.native ? .app(size: 17) : .subheadline.weight(.semibold))
-                SettingsInfoButton(text: forceSource == .diary
-                 ? "Preview additions and removals on \(tracker.name) to match your diary. Failed edits retry. Unsupported titles are listed and left unchanged. You can’t undo this."
-                 : "Preview additions and removals on \((store.diaryService ?? .trakt).name) to match \(tracker.name). Failed edits retry. Unsupported titles are listed and left unchanged. You can’t undo this.").padding(.vertical, -10)
-                Spacer(minLength: 8)
-                // The app's pill dropdown (as Automatic backups), not the system's plain menu picker.
-                Menu {
-                    Picker("Source of truth", selection: $forceSource) {
-                        Text("Diary").tag(TrackerPreviewStore.ForceSource.diary)
-                        if intoDiary { Text(tracker.name).tag(TrackerPreviewStore.ForceSource.service) }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(forceSource == .diary ? "Diary" : tracker.name)
-                        Image(systemName: "chevron.down").font(.app(size: 10, weight: .bold))
-                    }.font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText)
-                        .padding(.horizontal, 12).frame(height: 32).modifier(SourceMenuFace())
-                }.accessibilityLabel("Source of truth").accessibilityValue(forceSource == .diary ? "Diary" : tracker.name)
-                    .accessibilityIdentifier(tracker.rawValue + "-force-source")
-            }.frame(height: ThemeStore.current.native ? 52 : nil)
-            Group {
-                if ThemeStore.current.native {
-                    SettingsActionRow(title: "Force Match",
-                                      button: others.writing == tracker ? "Matching…" : readingForForce ? "Reading…" : "Run",
-                                      busy: others.writing == tracker || readingForForce, disabled: running || others.writing != nil,
-                                      identifier: tracker.rawValue + "-force-match") { startForceMatch() }
-                } else {
-                    Button { startForceMatch() } label: {
-                        Label(others.writing == tracker ? "Force matching…" : readingForForce ? "Reading both sides…" : "Force Match", systemImage: "equal.circle").frame(maxWidth: .infinity)
-                    }.buttonStyle(SettingsWideButtonStyle()).disabled(running || others.writing != nil || readingForForce)
-                        .accessibilityIdentifier(tracker.rawValue + "-force-match")
-                }
-            }
-                .alert(forcePreviewSource == .service ? "Change your diary to match \(tracker.name)?" : "Make \(tracker.name) match your diary?", isPresented: $confirmForce) {
-                    Button(forcePreviewSource == .service ? "Change my diary" : "Force Match", role: .destructive) {
-                        let source = forcePreviewSource
-                        Task { await others.forceRun(tracker, source: source, store: store) }
-                    }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text(forceConfirmation)
-                }
-        }.onChange(of: intoDiary) { _, can in if !can { forceSource = .diary } }
     }
     /// Both sides are read and the changes shown before anything is sent.
     private func startForceMatch() {
@@ -430,58 +287,5 @@ struct TrackerPreviewPanel: View {
             text += "\n\n\(tracker.name) keeps one watch per episode; rewatches already in your diary stay."
         }
         return text + "\n\nThis can’t be undone."
-    }
-    @ViewBuilder private func reportView(_ report: TraktDirectStore.Report) -> some View {
-        let library = library ?? TraktLibrary()
-        let compared = report.comparison
-        let timing = report.seconds.formatted(.number.precision(.fractionLength(1))) + " s · " + report.requests.counted("request", "requests")
-        Text(report.fetched.isEmpty ? "Nothing changed on \(tracker.name) since the last check · \(timing)" : "Read in \(timing) · " + report.fetched.map(\.rawValue).joined(separator: ", "))
-            .font(.app(size: 13, weight: .semibold)).accessibilityIdentifier(id + "-timing")
-        Text(counts(library)).font(.caption).foregroundStyle(.secondary)
-        if !report.unavailable.isEmpty {
-            Text("\(tracker.name) didn’t give: " + report.unavailable.map(\.rawValue).joined(separator: ", ") + ". They’re asked for again next time.").font(.caption).foregroundStyle(.secondary)
-        }
-        if report.skipped > 0 || compared.unmatchedTraktTitles > 0 {
-            Text("\(report.skipped) unreadable items · \(compared.unmatchedTraktTitles) titles without a TMDB id").font(.caption).foregroundStyle(.secondary)
-        }
-        if compared.matches {
-            Label("Matches your diary: \(compared.matchingPlays.counted("play", "plays"))", systemImage: "checkmark.seal.fill")
-                .font(.app(size: 13, weight: .semibold)).foregroundStyle(theme.accent).accessibilityIdentifier(id + "-match")
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(compared.matchingPlays.counted("play", "plays")) match. Differences:").font(.app(size: 13, weight: .semibold))
-                differences("Only on \(tracker.name)", compared.onlyOnTrakt)
-                differences("Only in the diary", compared.onlyInDiary)
-                differences("Ratings", compared.ratingDifferences)
-                differences("Planned / watchlist", compared.plannedDifferences)
-                differences("Favourites", compared.favoriteDifferences)
-                differences("Dropped", compared.droppedDifferences)
-            }.accessibilityElement(children: .contain).accessibilityIdentifier(id + "-differences")
-        }
-    }
-    private func counts(_ library: TraktLibrary) -> String {
-        let can = tracker.capabilities
-        var parts = [library.plays.count.counted(can.keepsRewatches ? "play" : "watch", can.keepsRewatches ? "plays" : "watches"),
-                     library.ratings.count.counted("rating", "ratings"), "\(library.watchlist.count) planned"]
-        if can.holdsFavourites { parts.append(library.favorites.count.counted("favourite", "favourites")) }
-        if can.holdsDropped { parts.append("\(library.dropped.count) dropped") }
-        if can.noteLimit != nil { parts.append(library.notes.count.counted("note", "notes")) }
-        return parts.joined(separator: " · ")
-    }
-    @ViewBuilder private func differences(_ heading: String, _ list: [TraktComparison.Difference]) -> some View {
-        if !list.isEmpty {
-            Text("\(heading): \(list.count)").font(.caption.weight(.semibold))
-            ForEach(Array(list.prefix(3).enumerated()), id: \.offset) { _, item in
-                Text("· \(item.title) — \(item.detail)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }
-    }
-}
-
-/// The Source of truth menu's face: the accent chip, or a flat grey capsule in Native.
-private struct SourceMenuFace: ViewModifier {
-    func body(content: Content) -> some View {
-        if ThemeStore.current.native { content.background(Color(uiColor: .tertiarySystemFill), in: Capsule()) }
-        else { content.background(HomeStyle.chip, in: Capsule()) }
     }
 }

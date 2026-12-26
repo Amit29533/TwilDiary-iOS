@@ -67,7 +67,7 @@ struct HistoryView: View {
                                     HStack(alignment: .firstTextBaseline) {
                                         Text(day.label).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary)
                                         Spacer(minLength: 8)
-                                        Text((totals[day.id] ?? day.entries.count).counted("watch", "watches")).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                                        Text((totals[day.id] ?? day.entries.count).counted("watch", "watches")).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                                     }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                                         .padding(.top, day.first ? 0 : 16).padding(.bottom, 10)
                                     ForEach(day.rows) { row in
@@ -82,10 +82,10 @@ struct HistoryView: View {
                         }
                     }.layoutFade(grid)
                     if limit < entries.count { ScrollLoadTrigger(token: limit, loading: false) { limit += Self.step } }
-                    HStack(alignment: .top, spacing: 6) { DiaryIcon(name: "clock-3", size: 13); Text("Unknown dates stay unknown. Dates are never guessed.").font(.app(size: 12)) }.foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 6) { DiaryIcon(name: "clock-3", size: 13); Text("Unknown dates stay unknown. Dates are never guessed.").font(.app(size: 13)) }.foregroundStyle(.secondary)
                 }.padding(14).padding(.bottom, 100)
             }.refreshable { await store.refresh() }
-        }.diaryScreenBackground().diaryPageNavigation("Recently watched")
+        }.diaryScreenBackground().diaryPageNavigation("Watch history")
             .haptic(.selection, trigger: filters)
             .onChange(of: filters) { _, _ in limit = Self.step }
             .sheet(item: $dateSelection) { selection in
@@ -110,7 +110,7 @@ struct HistoryView: View {
     private func dateField(_ field: HistoryDateSelection.Field) -> some View {
         let day = field == .from ? filters.from : filters.to
         return VStack(alignment: .leading, spacing: 6) {
-            Text(field.label).font(.app(size: 12)).foregroundStyle(.secondary)
+            Text(field.label).font(.app(size: 13)).foregroundStyle(.secondary)
             Button { dateSelection = HistoryDateSelection(field: field, initial: HistoryQuery.localDay(day) ?? store.now) } label: {
                 HStack(spacing: 6) { Text(day.isEmpty ? "Choose date" : day).font(.app(size: 13)).lineLimit(1); Spacer(minLength: 0); DiaryIcon(name: "calendar-days", size: 16) }.frame(minHeight: 44).padding(.horizontal, 10)
             }.buttonStyle(.plain).background { DiaryControlSurface(shape: RoundedRectangle(cornerRadius: 10), field: true) }.accessibilityLabel(field.label).accessibilityValue(day.isEmpty ? "Any date" : day)
@@ -190,15 +190,15 @@ struct HistoryDayRow: View {
         let model = HomeEpisodeCardModel(history: entry)
         HStack(spacing: 14) {
             Artwork(path: model.artwork, title: model.name, initialsOnly: false)
-                .frame(width: 80, height: 46).clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: 80, height: 46).clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
                 HStack(spacing: 6) {
                     Text(model.episode).font(.app(size: 12, weight: .bold)).foregroundStyle(HomeStyle.chipText)
-                    if model.isRewatch { Text("Rewatched").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary) }
+                    if model.isRewatch { Text("Rewatched").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary) }
                 }.lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if let date = model.date { Text(date.diaryTime()).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+            if let date = model.date { Text(date.diaryTime()).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
         }.padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle())
             .accessibilityElement(children: .combine).accessibilityLabel(model.accessibilityLabel)
     }

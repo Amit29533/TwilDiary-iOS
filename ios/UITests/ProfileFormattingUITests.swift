@@ -13,7 +13,7 @@ import UIKit
         app.launch()
         let favourite = kind == "cast" ? "person-favourite" : kind == "voice" ? "voice-actor-favourite" : "character-favourite"
         XCTAssertTrue(app.buttons[favourite].waitForExistence(timeout: 15))
-        XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
+        XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
         return app
     }
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
@@ -22,7 +22,7 @@ import UIKit
     private func reveal(_ item: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<20 {
             let header = app.navigationBars.firstMatch.frame.maxY + 8
-            let bottom = min(app.frame.maxY - 20, app.tabBars.firstMatch.frame.minY - 10)
+            let bottom = min(app.frame.maxY - 20, app.appTabBars.firstMatch.frame.minY - 10)
             if item.exists && item.isHittable && item.frame.minY >= header && (item.frame.maxY <= bottom || item.frame.height > bottom - header) { break }
             let upward = !item.exists || item.frame.minY >= header
             let distance: CGFloat
@@ -64,7 +64,7 @@ import UIKit
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-design-data"]
         app.launch()
-        app.tabBars.buttons["Home"].waitAndTap(timeout: 30)
+        app.appTabBars.buttons["Home"].waitAndTap(timeout: 30)
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'progress-title-'")).firstMatch.waitAndTap()
         let poster = element(app, "title-hero-poster")
         XCTAssertTrue(poster.waitForExistence(timeout: 10)); poster.press(forDuration: 1.2)
@@ -73,17 +73,16 @@ import UIKit
     }
     /// One page per person: the role shows under the name, with no TMDB / AniList logo beside it.
     private func noHeaderLogo(_ app: XCUIApplication, role: String) {
-        XCTAssertTrue(app.staticTexts[role].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", role, role + " · ")).firstMatch.exists)
         XCTAssertFalse(app.buttons["person-tmdb"].exists)
         XCTAssertFalse(app.buttons["voice-actor-tmdb"].exists)
     }
-    /// The redesigned header: the top facts stack beside the photo (Born, then Age under it), or in
-    /// the card below when they don't fit there. Either way Age follows Born, label before value.
+    /// Layout B: the facts share the card under the header; Age follows Born, label before value.
     private func factPair(_ app: XCUIApplication, first: String, second: String, expectedLabel: String = "Born") {
         let a = element(app, first), b = element(app, second)
         reveal(a, in: app)
         XCTAssertTrue(b.exists)
-        XCTAssertGreaterThanOrEqual(b.frame.minY, a.frame.minY, "Age comes after Born")
+        XCTAssertTrue(b.frame.minY > a.frame.minY || b.frame.minX > a.frame.minX, "Age comes after Born")
         XCTAssertGreaterThanOrEqual(a.frame.minX, 12); XCTAssertLessThanOrEqual(a.frame.maxX, app.frame.width - 12)
         XCTAssertTrue(a.label.hasPrefix(expectedLabel), "Fact labels must precede their values")
         XCTAssertTrue(b.label.hasPrefix("Age"))
@@ -114,7 +113,8 @@ import UIKit
             "Portrait detail must remain sharp under the toolbar; hiding its background alone leaves iOS's scroll-edge blur")
     }
     func testPortraitStaysClearBehindPinnedControlsBeforeTheNameCollapses() {
-        for (kind, id, prefix) in [("cast", 974169, "person"), ("character", 70069, "character"), ("voice", 100250, "voice-actor")] {
+        // (An actor with a page to scroll: one with a few titles fits the screen.)
+        for (kind, id, prefix) in [("cast", 990005, "person"), ("character", 70069, "character"), ("voice", 100250, "voice-actor")] {
             let app = open(kind, id, headerPattern: true)
             let heart = app.buttons[prefix + "-favourite"], heartY = heart.frame.midY
             capture("Header pattern \(kind) initial portrait", app: app)
@@ -137,22 +137,16 @@ import UIKit
             assertPortraitIsSharpBehindToolbar(app)
             XCTAssertEqual(heart.frame.midY, heartY, accuracy: 2)
             XCTAssertTrue(heart.isHittable)
-            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
+            XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
             app.terminate()
         }
     }
-    // At standard sizes a location may sit beside the portrait or in the card below it.
+    /// Under the name, beside the photo: short to see, whole to hear.
     private func assertLocation(_ item: XCUIElement, value: String, in app: XCUIApplication) {
         reveal(item, in: app)
         XCTAssertTrue(item.label.contains(value), item.label)
-        let frame = item.frame
-        if frame.minX > app.frame.midX {
-            let portrait = min(220, (app.frame.width - 28) * 0.47)
-            XCTAssertEqual(frame.minX, 14 + portrait + 16, accuracy: 2)
-            XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX - 12)
-        } else {
-            XCTAssertEqual(frame.width, app.frame.width - 28, accuracy: 2)
-        }
+        XCTAssertEqual(item.frame.minX, 14 + (app.frame.width * 0.372).rounded() + 14, accuracy: 2)
+        XCTAssertLessThanOrEqual(item.frame.maxX, app.frame.width - 12)
     }
 
     func testCastProfilesKeepLocationsContextAliasesAndAgeAtDeath() {
@@ -162,8 +156,8 @@ import UIKit
         for (id, birthplace) in actors {
             let app = open("cast", id)
             noHeaderLogo(app, role: "Actor")
-            factPair(app, first: "person-birthday", second: "person-age")
             assertLocation(element(app, "person-birthplace"), value: birthplace, in: app)
+            factPair(app, first: "person-birthday", second: "person-age")
             if id == 974169 { XCTAssertTrue(app.buttons["person-source-role"].exists) }
             if id == 172069 { XCTAssertTrue(element(app, "person-age").label.contains("43")); XCTAssertTrue(element(app, "person-deathday").exists) }
             capture("Cast \(id) compact borderless facts and full location", app: app)
@@ -173,7 +167,7 @@ import UIKit
             app.buttons["Read the whole biography"].tap()
             XCTAssertTrue(app.navigationBars["About"].waitForExistence(timeout: 5))
             app.navigationBars["About"].buttons["Done"].tap()
-            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
+            XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
             app.terminate()
         }
     }
@@ -183,7 +177,7 @@ import UIKit
             let app = open("character", id)
             noHeaderLogo(app, role: "Character")
             if id == 70069 || id == 12 { factPair(app, first: "character-birthday", second: "character-age", expectedLabel: id == 12 ? "Birth year" : "Birthday") }
-            // AniList's page is still one tap away, in the Links row with the other sites.
+            // AniList's page is still one tap away, with their other sites under the facts.
             XCTAssertTrue(element(app, "profile-site-https://anilist.co/character/\(id)").exists)
             let value = element(app, "character-age"); reveal(value, in: app)
             XCTAssertTrue(value.label.contains(age))
@@ -198,7 +192,7 @@ import UIKit
                 for _ in 0..<6 where !relations.exists { app.swipeUp() }
                 XCTAssertTrue(relations.exists)
             }
-            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
+            XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
             app.terminate()
         }
     }
@@ -208,20 +202,20 @@ import UIKit
                       (95065, "Omiya (Currently Saitama), Saitama Prefecture, Japan"), (106787, "Saitama, Japan")]
         for (id, hometown) in actors {
             let app = open("voice", id)
-            XCTAssertTrue(app.staticTexts["Voice actor"].exists)
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Voice actor'")).firstMatch.exists)
             XCTAssertFalse(app.buttons["voice-actor-tmdb"].exists, "TMDB merges into this page; no separate profile")
             XCTAssertTrue(app.descendants(matching: .any)["voice-actor-watched"].label.contains("15 anime"))
-            factPair(app, first: "voice-actor-birthday", second: "voice-actor-age")
             assertLocation(element(app, "voice-actor-hometown"), value: hometown, in: app)
+            factPair(app, first: "voice-actor-birthday", second: "voice-actor-age")
             capture("Voice \(id) compact borderless facts and complete hometown", app: app)
             let links = element(app, "profile-links-section"); reveal(links, in: app)
             let bio = element(app, "voice-actor-biography"); reveal(bio, in: app)
-            // About opens with the prose; the Links row follows it (profile redesign).
-            XCTAssertLessThan(bio.frame.minY, links.frame.minY)
+            // Their sites are round buttons under the facts; About follows (layout B, 25 Dec 2026).
+            XCTAssertLessThan(links.frame.minY, bio.frame.minY)
             XCTAssertFalse(bio.label.contains("Agency:"))
             XCTAssertFalse(bio.label.contains("Height:"))
             capture("Voice \(id) links separated from prose", app: app)
-            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
+            XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
             app.terminate()
         }
     }
@@ -231,13 +225,12 @@ import UIKit
             let app = open(kind, id, large: true)
             let heart = app.buttons[prefix + "-favourite"], heartY = heart.frame.midY
             let first = element(app, prefix + "-birthday"); reveal(first, in: app)
-            XCTAssertEqual(first.frame.width, app.frame.width - 28, accuracy: 2)
             let age = element(app, prefix + "-age"); reveal(age, in: app)
-            XCTAssertGreaterThanOrEqual(age.frame.minY, first.frame.maxY)
+            XCTAssertFalse(age.frame.insetBy(dx: 1, dy: 1).intersects(first.frame)); XCTAssertTrue(age.frame.minY >= first.frame.maxY - 1 || age.frame.minX >= first.frame.maxX - 1)
             XCTAssertEqual(heart.frame.midY, heartY, accuracy: 2)
             XCTAssertTrue(heart.isHittable)
-            XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
-            capture("Large text \(kind) full-width facts and pinned heart", app: app)
+            XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
+            capture("Large text \(kind) facts and pinned heart", app: app)
             if kind != "cast" {
                 let watched = app.buttons["profile-watched-frieren"]; reveal(watched, in: app)
                 XCTAssertEqual(watched.frame.width, app.frame.width - 28, accuracy: 2, "Large-text credits use readable rows rather than narrow poster captions")
@@ -250,9 +243,39 @@ import UIKit
                 let title = app.staticTexts["title-hero-name"]
                 XCTAssertTrue(title.waitForExistence(timeout: 5), "The whole watched row opens its title")
                 XCTAssertTrue(title.label.contains("Frieren"))
-                XCTAssertEqual(app.tabBars.count, 1, "Profile details keep the system tab bar")
+                XCTAssertEqual(app.appTabBars.count, 1, "Profile details keep the tab bar")
             }
             app.terminate()
         }
+    }
+}
+
+/// A person's photos: each grows out of its tile and goes back in (owner's recording, 26 Dec 2026).
+@MainActor final class PhotoGridTests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+    func testAPhotoComesFromItsTileAndGoesBack() {
+        let app = XCUIApplication(); app.launchArguments = ["--ui-testing", "--ui-profile-repairs", "--ui-profile-format=cast:990005", "-theme", "native"]; app.launch()
+        app.buttons["person-photos"].waitAndTap(timeout: 30)
+        let tile = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Photo of' OR label BEGINSWITH 'Photo from'")).firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 8)); Thread.sleep(forTimeInterval: 1); let place = tile.frame
+        let cross = app.buttons["photo-close"], middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // With ✕; pulled down slowly and let go; flicked.
+        for way in 0..<3 {
+            tile.tap(); XCTAssertTrue(cross.waitForExistence(timeout: 5), "opened, way \(way)"); Thread.sleep(forTimeInterval: 1.2)
+            switch way {
+            case 0: cross.tap()
+            case 1: middle.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.75)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            default: middle.press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)), withVelocity: .fast, thenHoldForDuration: 0)
+            }
+            XCTAssertTrue(cross.waitForNonExistence(timeout: 4), "closed, way \(way)"); Thread.sleep(forTimeInterval: 1)
+            XCTAssertTrue(tile.isHittable); XCTAssertEqual(tile.frame.minY, place.minY, accuracy: 1, "The grid hasn't moved")
+        }
+        // A small pull lets the photo spring back; swiped on to the next, that one goes into its own tile.
+        tile.tap(); XCTAssertTrue(cross.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 0.8)
+        middle.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56)), withVelocity: .slow, thenHoldForDuration: 0.4)
+        Thread.sleep(forTimeInterval: 0.8); XCTAssertTrue(cross.isHittable, "Still open")
+        app.swipeLeft(); Thread.sleep(forTimeInterval: 0.8); XCTAssertTrue(app.staticTexts["Photo 2 of 2"].exists || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Photo 2 of'")).firstMatch.exists)
+        cross.tap(); XCTAssertTrue(cross.waitForNonExistence(timeout: 4)); Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(tile.isHittable)
     }
 }

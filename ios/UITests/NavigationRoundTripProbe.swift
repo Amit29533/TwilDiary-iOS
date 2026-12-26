@@ -31,8 +31,8 @@ import ObjectiveC
         app.launchArguments = ["--ui-testing", "--ui-upcoming", "--ui-nav-timing"] + (animationsOff ? ["--ui-card-animations-off"] : [])
         app.launchEnvironment["TZ"] = "Asia/Kolkata"
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["Library"].tap()
+        XCTAssertTrue(app.appTabBars.buttons["Home"].waitForExistence(timeout: 15))
+        app.appTabBars.buttons["Library"].tap()
         let posters = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'title-'"))
         guard posters.element(boundBy: 1).waitForExistence(timeout: 10) else { XCTFail("no posters"); return }
         let frame = posters.element(boundBy: 1).frame
@@ -77,8 +77,8 @@ import ObjectiveC
         app.launchArguments = ["--ui-testing", "--ui-upcoming", "--ui-nav-timing"] + (zoom ? [] : ["--ui-no-zoom"])
         app.launchEnvironment["TZ"] = "Asia/Kolkata"
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["Library"].tap()
+        XCTAssertTrue(app.appTabBars.buttons["Home"].waitForExistence(timeout: 15))
+        app.appTabBars.buttons["Library"].tap()
         let posters = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'title-'"))
         guard posters.element(boundBy: 1).waitForExistence(timeout: 10), posters.element(boundBy: 1).isHittable else {
             XCTFail("Library has fewer than two posters on screen"); return
@@ -148,10 +148,10 @@ import ObjectiveC
         app.launchArguments = ["--ui-testing", "--ui-upcoming", "--ui-nav-timing"] + (zoom ? [] : ["--ui-no-zoom"]) + (slow ? ["--ui-slow-metadata"] : [])
         app.launchEnvironment["TZ"] = "Asia/Kolkata"
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.appTabBars.buttons["Home"].waitForExistence(timeout: 15))
         // Library's posters (they zoom into their pages, as Home's Up next does; the test diary has
         // one title planned, so Home's row has a single poster).
-        app.tabBars.buttons["Library"].tap()
+        app.appTabBars.buttons["Library"].tap()
         let posters = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'title-'"))
         let second = posters.element(boundBy: 1)
         _ = second.waitForExistence(timeout: 10)

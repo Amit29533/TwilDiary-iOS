@@ -25,7 +25,13 @@ import WebKit
     private(set) var watched: Double = 0
     /// The clip's length in seconds (0 until YouTube says).
     private(set) var duration: Double = 0
-    private(set) var playing = false
+    private(set) var playing = false { didSet { if !playing { sincePlay = 0; if pictured != .none { pictured = .none } } } }
+    /// Whether the video's own picture has come. It says it's playing up to a second before (26 Dec 2026: the clip's
+    /// still went at once, and a blur was left in its place): the still stays under it a while longer.
+    enum Picture { case none, coming, there }
+    private(set) var pictured = Picture.none
+    /// Seconds played since it last started.
+    @ObservationIgnored private var sincePlay = 0.0
     /// Paused (a tap, or leaving the page).
     private(set) var paused = false
     /// The clips the player refused (embedding switched off, removed).
@@ -269,6 +275,10 @@ import WebKit
         guard step > 0, step < 2.5, duration > 0 else { return }
         played += step
         watched = played / duration
+        guard playing, pictured != .there else { return }
+        sincePlay += step
+        let next: Picture = sincePlay > 1.5 ? .there : sincePlay > 0.3 ? .coming : .none
+        if next != pictured { pictured = next }
     }
 
     private func makeWeb() -> WKWebView {

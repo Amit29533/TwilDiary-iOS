@@ -56,8 +56,7 @@ struct HomeRoundIcon: View {
     var system: String = "chevron.right"
     var selected = false
     var body: some View {
-        // See all is the one round chevron every section uses (in the classic themes Home's was a
-        // smaller circle than the rest of the app's).
+        // See all is the one round button every section uses.
         if system == "chevron.right" {
             RoundChevron()
         } else if ThemeStore.current.native {
@@ -72,33 +71,85 @@ struct HomeRoundIcon: View {
     }
 }
 
-/// Explore, Canvas and Cines: a tile with its icon over its name.
+/// Explore, Canvas and Cines: a picture with the name on it (owner, 25 Dec 2026: the coloured tiles looked
+/// strange in the app). Its icon on a plain card while the diary has no pictures yet.
 struct HomeShortcut: View {
     let name: String
     let icon: String
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
+    var pictures: [String] = []
+    /// Cines plays: a small ▶ in the corner.
+    var plays = false
+    @MainActor private static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Studio.corner(18), style: .continuous) }
     var body: some View {
-        VStack(spacing: 9) {
-            if ThemeStore.current.native {
-                // Native: an app-style tile in a system colour, as Apple's own shortcut rows.
-                DiaryIcon(name: icon, size: 19).foregroundStyle(.white).frame(width: 38, height: 38)
-                    .background(Color(uiColor: Self.tint(name)).gradient, in: RoundedRectangle(cornerRadius: 10.5, style: .continuous))
+        ZStack(alignment: .bottomLeading) {
+            if pictures.isEmpty {
+                HomeStyle.shortcut
+                DiaryIcon(name: icon, size: 22).foregroundStyle(HomeStyle.secondary).padding(11)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else {
-                DiaryIcon(name: icon, size: 18).foregroundStyle(theme.ink).frame(width: 38, height: 38).background(theme.accent, in: Circle())
+                HStack(spacing: 1.5) {
+                    ForEach(Array(pictures.enumerated()), id: \.offset) { _, picture in
+                        Artwork(path: picture, initialsOnly: false, plainPlaceholder: true).frame(maxWidth: .infinity)
+                    }
+                }.background(.black)
+                LinearGradient(stops: [.init(color: .black.opacity(0.06), location: 0.2), .init(color: .black.opacity(0.78), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
             }
-            Text(name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).minimumScaleFactor(0.7)
-        }.padding(.horizontal, 6).padding(.vertical, 11).frame(maxWidth: .infinity, minHeight: 88)
-            .background(HomeStyle.shortcut, in: RoundedRectangle(cornerRadius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(HomeStyle.shortcutBorder, lineWidth: HomeStyle.hairline))
-            .contentShape(RoundedRectangle(cornerRadius: 20))
+            HStack(spacing: 4) {
+                Text(name).font(.app(size: 15, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                if plays, !pictures.isEmpty { Image(systemName: "play.fill").font(.app(size: 11)) }
+            }.foregroundStyle(pictures.isEmpty ? HomeStyle.primary : .white).padding(.horizontal, 11).padding(.bottom, 9)
+        }.frame(maxWidth: .infinity).frame(height: 80)
+            .clipShape(Self.shape)
+            .overlay(Self.shape.strokeBorder(pictures.isEmpty ? HomeStyle.shortcutBorder : .white.opacity(0.16), lineWidth: 0.7))
+            .contentShape(Self.shape)
+            .accessibilityElement(children: .ignore).accessibilityLabel(name)
     }
-    /// Each tile's system colour in the Native look.
-    private static func tint(_ name: String) -> UIColor {
-        switch name {
-        case "Canvas": .systemPurple
-        case "Cines": .systemPink
-        default: .systemOrange
+}
+
+/// An order that is another one each day, and the same all day.
+enum DailyOrder {
+    /// Where `text` comes on `day`. (The day was mixed in last and hardly counted: the same few came first
+    /// day after day.)
+    static func rank(_ text: String, day: String) -> UInt64 {
+        var value = (day + "|" + text).utf8.reduce(14_695_981_039_346_656_037 as UInt64) { ($0 ^ UInt64($1)) &* 1_099_511_628_211 }
+        value = (value ^ (value >> 30)) &* 0xbf58_476d_1ce4_e5b9
+        value = (value ^ (value >> 27)) &* 0x94d0_49bb_1331_11eb
+        return value ^ (value >> 31)
+    }
+}
+
+/// What Home's three buttons show: Explore today's pick from your Planned (the one at the top of Explore),
+/// Canvas three of your posters, Cines one of the trailers it showed last. Others each day.
+struct ShortcutPictures: Equatable {
+    var explore: [String] = []
+    var canvas: [String] = []
+    var cines: [String] = []
+
+    @MainActor private static var kept: (key: String, pictures: ShortcutPictures)?
+    /// Worked out once per day and change to the diary, not on every redraw.
+    @MainActor static func today(_ store: DiaryStore, now: Date) -> ShortcutPictures {
+        let day = DiaryDate.day(now), key = day + "|" + store.homeWorkspaceRevision.uuidString
+        if let kept, kept.key == key { return kept.pictures }
+        let pictures = make(store.workspace.activeTitles, planned: ExploreContent.heroPicks(store, day: day), trailers: CinesMemory.stills, day: day)
+        kept = (key, pictures)
+        return pictures
+    }
+    static func make(_ titles: [MediaTitle], planned: [MediaTitle], trailers: [String], day: String) -> ShortcutPictures {
+        func shuffled(_ pictures: [String]) -> [String] {
+            var seen = Set<String>()
+            return pictures.filter { !$0.isEmpty && seen.insert($0).inserted }.map { ($0, DailyOrder.rank($0, day: day)) }.sorted { $0.1 < $1.1 }.map { $0.0 }
         }
+        let wide = shuffled(titles.compactMap(\.backdrop))
+        var pictures = ShortcutPictures()
+        // The first of today's picks that has a wide picture: the very first is Explore's cover.
+        let pick = planned.lazy.compactMap(\.backdrop).first { !$0.isEmpty } ?? wide.first ?? planned.lazy.compactMap(\.poster).first
+        pictures.explore = pick.map { [$0] } ?? []
+        pictures.canvas = Array(shuffled(titles.compactMap(\.poster)).prefix(3))
+        // Before Cines has been opened: a title of yours.
+        pictures.cines = (shuffled(trailers).first ?? wide.first { $0 != pick }).map { [$0] } ?? []
+        return pictures
     }
 }
 
@@ -214,9 +265,10 @@ struct PosterYearAndKind: View {
 }
 
 private struct PosterMetadata: ViewModifier {
+    let tint: Color
     @Environment(\.dynamicTypeSize) private var size
     func body(content: Content) -> some View {
-        content.font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
+        content.font(.app(size: 13)).foregroundStyle(tint)
             .lineLimit(size.isAccessibilitySize ? nil : 1)
             .fixedSize(horizontal: false, vertical: true).padding(.top, 3)
     }
@@ -239,13 +291,26 @@ private struct ShelfNameLines: ViewModifier {
             .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
+/// A poster's name and the line under it, alike on every shelf and grid; nothing when Posters → Name under posters is off.
+struct PosterCaption: View {
+    let name: String
+    var detail: String? = nil
+    var body: some View {
+        if TilePrefs.shared.posterCaptions {
+            VStack(alignment: .leading, spacing: 0) {
+                Text.shelfTitle(name).posterTitle()
+                if let detail { Text(detail).posterMetadata() }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
 extension View {
     func posterTitle() -> some View {
         font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
             .shelfNameLines().padding(.top, Gap.heading)
     }
-    func posterMetadata() -> some View {
-        modifier(PosterMetadata())
+    func posterMetadata(tint: Color = HomeStyle.secondary) -> some View {
+        modifier(PosterMetadata(tint: tint))
     }
     func shelfNameLines() -> some View { modifier(ShelfNameLines()) }
 }
@@ -341,35 +406,41 @@ struct HomeMatchBadge: View {
     }
 }
 
-/// New episodes: a 236 × 211 card with the artwork, "In 4 days", the name and two chips.
+/// New episodes: a wide picture with the day on it, once, and the name and episode over its foot (owner's choice,
+/// 25 Dec 2026; the day was there as "Today" and as "Fri, 25 Dec").
 struct HomeNewEpisodeCard: View {
     let item: HomeOverview.Upcoming
+    static let size = CGSize(width: 284, height: 172)
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Artwork(path: item.title.backdrop ?? item.title.poster, title: item.title.name, initialsOnly: false)
-                .frame(maxWidth: .infinity).frame(height: 133).clipped()
-                .overlay(alignment: .topLeading) {
-                    Text(status).font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                        .padding(.horizontal, 10).frame(height: 24).background(.ultraThinMaterial, in: Capsule())
-                        .background(.black.opacity(0.55), in: Capsule()).padding(11)
-                }
-            VStack(alignment: .leading, spacing: 9) {
-                Text(item.title.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines()
-                HStack(spacing: 6) {
-                    Text("S\(item.episode.season) · E\(item.episode.number)").font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText)
-                        .padding(.horizontal, 9).frame(height: 24).background(HomeStyle.chip, in: RoundedRectangle(cornerRadius: 8))
-                    // The date joins the episode line as plain text (no second pill).
-                    Text("· " + item.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))).font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.soft).lineLimit(1).minimumScaleFactor(0.9)
-                    Spacer(minLength: 0)
-                }
-            }.padding(.horizontal, 15).padding(.top, 13).padding(.bottom, 14)
-        }.frame(width: 236, alignment: .top)
-            .background(HomeStyle.card).clipShape(RoundedRectangle(cornerRadius: 22))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline))
+        let shape = RoundedRectangle(cornerRadius: Studio.corner(20), style: .continuous), today = item.daysAway == 0
+        Artwork(path: item.title.backdrop ?? item.title.poster, title: item.title.name, initialsOnly: false)
+            .frame(width: Self.size.width, height: Self.size.height)
+            .overlay { LinearGradient(stops: [.init(color: .black.opacity(0.25), location: 0), .init(color: .clear, location: 0.35), .init(color: .black.opacity(0.85), location: 1)], startPoint: .top, endPoint: .bottom) }
+            .overlay(alignment: .topLeading) {
+                Text(Self.day(item)).font(.app(size: 13, weight: .bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 12).frame(minHeight: 28)
+                    .background { if today { Capsule().fill(Color(themed: "#e5334a")) } else { Capsule().fill(.black.opacity(0.55)) } }.padding(12)
+            }
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title.name).font(.app(size: 18, weight: .bold)).tracking(-0.2).foregroundStyle(.white).lineLimit(1)
+                    Text("S\(item.episode.season) E\(item.episode.number)").font(.app(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.82)).monospacedDigit()
+                }.shadow(color: .black.opacity(0.5), radius: 5).padding(.horizontal, 15).padding(.bottom, 13)
+            }
+            .clipShape(shape).overlay(shape.strokeBorder(HomeStyle.cardBorder, lineWidth: HomeStyle.hairline)).contentShape(shape)
+            .environment(\.colorScheme, .dark)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(item.title.name), S\(item.episode.season) E\(item.episode.number), \(status)")
+            .accessibilityLabel("\(item.title.name), S\(item.episode.season) E\(item.episode.number), \(Self.day(item))")
     }
-    private var status: String { item.daysAway == 0 ? "Today" : item.daysAway == 1 ? "Tomorrow" : "In \(item.daysAway) days" }
+    /// "Today", "Tomorrow", the day's name for a week, then "27 Oct".
+    static func day(_ item: HomeOverview.Upcoming) -> String {
+        switch item.daysAway {
+        case 0: "Today"
+        case 1: "Tomorrow"
+        case 2...6: item.date.formatted(.dateTime.weekday(.wide))
+        default: item.date.formatted(.dateTime.day().month(.abbreviated))
+        }
+    }
 }
 
 /// New episodes as a list: the same facts in an 82 pt row.
@@ -378,12 +449,11 @@ struct HomeNewEpisodeRow: View {
     var body: some View {
         HomeRow(artwork: item.title.backdrop ?? item.title.poster, name: item.title.name,
                 chip: "S\(item.episode.season) · E\(item.episode.number)",
-                detail: item.daysAway == 0 ? "Today" : item.daysAway == 1 ? "Tomorrow" : "In \(item.daysAway) days",
-                date: item.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                detail: nil, date: HomeNewEpisodeCard.day(item))
     }
 }
 
-/// Recently watched: thumbnail, name, "S1 · E2 to E5" chip, "4 episodes", and the date.
+/// Recently watched: thumbnail, name, "S1 · E2–E5" chip and the day.
 struct HomeRow: View {
     let artwork: String?
     let name: String
@@ -398,7 +468,7 @@ struct HomeRow: View {
                 HStack(spacing: 6) {
                     Text(chip).font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText).lineLimit(1)
                         .padding(.horizontal, 8).frame(height: 22).background(HomeStyle.chip, in: RoundedRectangle(cornerRadius: 8))
-                    if let detail { Text(detail).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+                    if let detail { Text(detail).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             if let date { Text(date).font(.app(size: 13)).foregroundStyle(HomeStyle.soft).lineLimit(1).padding(.top, 4) }
@@ -411,20 +481,21 @@ struct HomeRow: View {
 }
 
 /// Studio's Recently watched row (inside one shared card): a small still, the name, what was
-/// watched in grey ("Movie", "S0 · E1 to E4 · 3 episodes") and the date.
+/// watched in grey ("Movie", "S1 · E1–E12") and the day ("Today", "Wednesday", "18 Dec").
 struct StudioRecentRow: View {
     let group: RecentWatchGroup
+    let now: Date
     var body: some View {
         HStack(spacing: 12) {
             Artwork(path: group.title.backdrop ?? group.title.poster, title: group.title.name, initialsOnly: false)
                 .frame(width: 68, height: 42).clipShape(RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.title.name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                Text(([group.episodeText] + (group.count > 1 ? [group.count.counted("episode", "episodes")] : [])).joined(separator: " · "))
+                Text(group.episodeText)
                     .font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if let date = group.date {
-                Text(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+            if let day = group.day(now: now) {
+                Text(day).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1).layoutPriority(1)
             }
         }.padding(.horizontal, 14).padding(.vertical, 11).contentShape(Rectangle())
             .accessibilityElement(children: .combine)
@@ -434,6 +505,7 @@ struct StudioRecentRow: View {
 /// Recently watched as cards: a 236 pt card like New episodes.
 struct HomeRecentCard: View {
     let group: RecentWatchGroup
+    let now: Date
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Artwork(path: group.title.backdrop ?? group.title.poster, title: group.title.name, initialsOnly: false)
@@ -444,8 +516,8 @@ struct HomeRecentCard: View {
                     Text(group.episodeText).font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText)
                         .padding(.horizontal, 9).frame(height: 24).background(HomeStyle.chip, in: RoundedRectangle(cornerRadius: 8))
                     // The date on the episode line, as on New episodes.
-                    if let date = group.date {
-                        Text("· " + date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))).font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.soft).lineLimit(1).minimumScaleFactor(0.9)
+                    if let day = group.day(now: now) {
+                        Text("· " + day).font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.soft).lineLimit(1).minimumScaleFactor(0.9)
                     }
                     Spacer(minLength: 0)
                 }

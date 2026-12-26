@@ -24,7 +24,10 @@ enum SyncPayload: Codable, Equatable {
             case .revokeWatch: "Remove watch"
             case .trashTitle: "Move to trash"
             case .restoreTitle: "Restore title"
-            case .patchTitle: "Update title"
+            // What it changed, as the other trackers' own edits say it.
+            case .patchTitle(_, _, let status, let score, let clearScore, let favorite, let queued, let notes, _):
+                score != nil ? "Update rating" : clearScore ? "Remove rating" : status != nil || queued != nil ? "Update list"
+                    : favorite != nil ? "Update favourite" : notes != nil ? "Update note" : "Update title"
             }
         case .trakt(let write): Self.action(write.path)
         case .tracker(_, let write): Self.action(write.path)
@@ -60,6 +63,44 @@ enum SyncDeletion: Equatable {
     }
 }
 
+/// What an edit changed, whichever tracker's name for it was kept ("Update watchlist", "List" and "Update title"
+/// were one change to one show).
+enum SyncChange: Int, CaseIterable, Hashable {
+    case watch, unwatch, rating, unrated, favourite, unfavourite, note, list, trash, restore, other
+    init(_ action: String) {
+        let action = action.lowercased(), off = action.contains("remove") || action.hasPrefix("un")
+        self = action.contains("list") ? .list : action.contains("watch") ? (off ? .unwatch : .watch)
+            : action.contains("rating") || action == "rate" || action == "unrate" ? (off ? .unrated : .rating)
+            : action.contains("favourite") ? (off ? .unfavourite : .favourite) : action.contains("note") ? .note
+            : action.contains("trash") ? .trash : action.contains("restore") ? .restore : .other
+    }
+    private func words(_ count: Int) -> String {
+        switch self {
+        case .watch: count > 1 ? "\(count) watches" : "Watched"
+        case .unwatch: count > 1 ? "\(count) watches removed" : "Watch removed"
+        case .rating: "Rated"
+        case .unrated: "Rating removed"
+        case .favourite: "Favourite"
+        case .unfavourite: "Favourite removed"
+        case .note: "Note changed"
+        case .list: "List changed"
+        case .trash: "Moved to trash"
+        case .restore: "Restored"
+        case .other: "Updated"
+        }
+    }
+    /// "2 watches", "Watched, rated": each change once, however many trackers it went to.
+    static func words(_ sent: [(tracker: String, action: String)]) -> String {
+        var times: [SyncChange: [String: Int]] = [:]
+        for (tracker, action) in sent { times[SyncChange(action), default: [:]][tracker, default: 0] += 1 }
+        // A watch moves the title in the list too, and one tracker's "Update title" is another's rating.
+        if times.count > 1 { times[.other] = nil }
+        if times[.watch] != nil { times[.list] = nil }
+        let all = times.sorted { $0.key.rawValue < $1.key.rawValue }.map { $0.key.words($0.value.values.max() ?? 1) }
+        return ([all.first ?? "Updated"] + all.dropFirst().prefix(1).map { $0.prefix(1).lowercased() + $0.dropFirst() }).joined(separator: ", ")
+    }
+}
+
 struct FailedSyncEdit: Codable, Identifiable, Equatable {
     let id: UUID
     let provider: SyncProviderKind
@@ -75,12 +116,60 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
 /// reconstruct requests from them. New failures are stored with file protection.
 @MainActor @Observable final class SyncActivity {
     static let shared = SyncActivity()
-    struct Receipt: Identifiable, Codable {
+    /// One change to one title, with every tracker it reached (owner, 25 Dec 2026: "a Single show creates 4-5
+    /// entries"). Each tracker sends on its own, a minute or two apart.
+    struct Receipt: Identifiable, Codable, Equatable {
+        struct Sent: Codable, Equatable { let tracker: String; let action: String; let at: Date }
         var id = UUID()
-        let tracker: String
         let title: String
-        let action: String
-        var at = Date.now
+        /// Newest first.
+        var sent: [Sent]
+        var at: Date { sent.first?.at ?? .distantPast }
+        /// Each tracker once, with its newest time.
+        var trackers: [Sent] {
+            var seen = Set<String>()
+            return sent.filter { seen.insert($0.tracker).inserted }
+        }
+        var words: String { SyncChange.words(sent.map { ($0.tracker, $0.action) }) }
+
+        init(title: String, sent: [Sent]) { self.title = title; self.sent = sent }
+        private enum CodingKeys: String, CodingKey { case id, title, sent, tracker, action, at }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            id = try values.decode(UUID.self, forKey: .id)
+            title = try values.decode(String.self, forKey: .title)
+            // Up to 25 Dec 2026 each tracker's was an entry of its own.
+            sent = try values.decodeIfPresent([Sent].self, forKey: .sent)
+                ?? [Sent(tracker: values.decode(String.self, forKey: .tracker), action: values.decode(String.self, forKey: .action), at: values.decode(Date.self, forKey: .at))]
+        }
+        func encode(to encoder: Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(id, forKey: .id); try values.encode(title, forKey: .title); try values.encode(sent, forKey: .sent)
+        }
+    }
+    /// How far apart a title's sends can be and still be one change.
+    static let together: TimeInterval = 15 * 60
+    /// `list` with this send in it: in the title's own entry when that's from about now, else a new one on top.
+    static func adding(_ sent: Receipt.Sent, title: String, to list: [Receipt]) -> [Receipt] {
+        var list = list
+        if let at = list.firstIndex(where: { $0.title == title && abs($0.at.timeIntervalSince(sent.at)) <= together }) {
+            var receipt = list.remove(at: at)
+            receipt.sent.insert(sent, at: receipt.sent.firstIndex { $0.at <= sent.at } ?? receipt.sent.count)
+            list.insert(receipt, at: list.firstIndex { $0.at <= receipt.at } ?? list.count)
+        } else {
+            list.insert(Receipt(title: title, sent: [sent]), at: list.firstIndex { $0.at <= sent.at } ?? list.count)
+        }
+        return Array(list.prefix(100))
+    }
+    /// Entries kept one per tracker by an earlier version, put together. (The others stay as they are.)
+    static func joined(_ saved: [Receipt]) -> [Receipt] {
+        var list: [Receipt] = []
+        for receipt in saved.reversed() {
+            if list.contains(where: { $0.title == receipt.title && abs($0.at.timeIntervalSince(receipt.at)) <= together }) {
+                for one in receipt.sent.reversed() { list = adding(one, title: receipt.title, to: list) }
+            } else { list.insert(receipt, at: list.firstIndex { $0.at <= receipt.at } ?? list.count) }
+        }
+        return list
     }
     private(set) var receipts: [Receipt] = []
     private(set) var failed: [FailedSyncEdit]
@@ -104,19 +193,21 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
                 storageError = "Saved failures could not be read. The recovery file has been preserved."
             }
         }
-        receipts = (try? JSONDecoder().decode([Receipt].self, from: Data(contentsOf: receiptFile))) ?? []
+        receipts = Self.joined((try? JSONDecoder().decode([Receipt].self, from: Data(contentsOf: receiptFile))) ?? [])
     }
+    private static let receiptProblem = "Recent successful edits could not be saved on this device."
     private func saveReceipts() {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(receipts).write(to: receiptFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            // Saved this time: the warning about the last time goes.
+            if storageError == Self.receiptProblem { storageError = nil }
         } catch {
-            storageError = "Recent successful edits could not be saved on this device."
+            if storageError == nil { storageError = Self.receiptProblem }
         }
     }
-    func completed(_ tracker: String, _ title: String, _ action: String) {
-        receipts.insert(Receipt(tracker: tracker, title: title, action: action), at: 0)
-        if receipts.count > 100 { receipts.removeLast() }
+    func completed(_ tracker: String, _ title: String, _ action: String, at: Date = .now) {
+        receipts = Self.adding(.init(tracker: tracker, action: action, at: at), title: title, to: receipts)
         saveReceipts()
     }
     @discardableResult func refused(_ provider: SyncProviderKind, _ payload: SyncPayload, reason: String, store: DiaryStore, destination: String?) -> Bool {
@@ -134,9 +225,10 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
         return save(failed.filter { $0.id != id }) ? .deleted : .unsaved
     }
     /// A successful edit's line, deleted in Sync Centre.
-    func removeReceipt(_ id: UUID) -> Bool {
-        guard receipts.contains(where: { $0.id == id }) else { return false }
-        receipts.removeAll { $0.id == id }
+    func removeReceipt(_ id: UUID) -> Bool { removeReceipts([id]) }
+    @discardableResult func removeReceipts(_ ids: Set<UUID>) -> Bool {
+        guard receipts.contains(where: { ids.contains($0.id) }) else { return false }
+        receipts.removeAll { ids.contains($0.id) }
         saveReceipts()
         return true
     }
@@ -144,9 +236,12 @@ struct FailedSyncEdit: Codable, Identifiable, Equatable {
     /// difference: the comparison finds it again at every sync.
     private(set) var dismissed: [String] = UserDefaults.standard.stringArray(forKey: SyncActivity.dismissedKey) ?? []
     private static let dismissedKey = "syncCentre.dismissed"
-    func dismiss(_ difference: String) -> Bool {
-        guard !dismissed.contains(difference) else { return false }
-        dismissed = Array((dismissed + [difference]).suffix(1_000))
+    func dismiss(_ difference: String) -> Bool { dismiss([difference]) }
+    /// Clear all takes them together, however many there are.
+    @discardableResult func dismiss(_ differences: [String]) -> Bool {
+        let known = Set(dismissed), new = differences.filter { !known.contains($0) }
+        guard !new.isEmpty else { return false }
+        dismissed = Array(dismissed.suffix(max(0, 1_000 - new.count))) + new
         UserDefaults.standard.set(dismissed, forKey: Self.dismissedKey)
         return true
     }

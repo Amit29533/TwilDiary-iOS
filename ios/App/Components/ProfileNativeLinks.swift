@@ -112,36 +112,42 @@ enum ProfileWatchMatching {
     }
 }
 
+/// What you've watched of theirs; the page leaves it out when that's nothing.
 struct ProfileWatchedShelf: View {
     @PosterSizing private var posterSize
-    let appearances: [AniAppearance]
-    @Environment(DiaryStore.self) private var store
-    @State private var confirmed: [Int: CatalogRoute] = [:]
+    let titles: [MediaTitle]
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let titles = ProfileWatchMatching.titles(appearances, workspace: store.workspace, confirmed: confirmed)
         VStack(alignment: .leading, spacing: 12) {
-            Text("Watched").font(.app(size: 24, weight: .bold)).tracking(-0.5).foregroundStyle(HomeStyle.primary)
-            if titles.isEmpty { Text("No watches from these matched titles yet.").font(.subheadline).foregroundStyle(.secondary) }
-            else {
-                ProfileShelf {
-                    ForEach(titles) { title in
-                        CardLink(value: title.id) {
-                            if typeSize.isAccessibilitySize {
-                                ProfileMediaRow(image: title.poster, name: title.name, score: title.communityScore, provider: "TMDB")
-                            } else {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Artwork(path: title.poster, title: title.name).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                                        .overlay(alignment: Studio.badgeCorner(.topLeading)) { if let score = title.communityScore, score > 0 { PosterScoreBadge(score: score) } }
-                                    ProfileCardCaption(title: title.name)
-                                }.frame(width: posterSize.shelf).foregroundStyle(.primary).shelfTransition()
-                            }
-                        }.buttonStyle(.springPress).accessibilityIdentifier("profile-watched-" + title.id)
-                    }
+            Text("Watched").shelfHeading()
+            ProfileShelf {
+                ForEach(titles) { title in
+                    CardLink(value: title.id) {
+                        if typeSize.isAccessibilitySize {
+                            ProfileMediaRow(image: title.poster, name: title.name, score: title.communityScore, provider: "TMDB")
+                        } else {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Artwork(path: title.poster, title: title.name).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
+                                    .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
+                                    .overlay(alignment: Studio.badgeCorner(.topLeading)) { if let score = title.communityScore, score > 0 { PosterScoreBadge(score: score) } }
+                                PosterCaption(name: title.name, detail: title.year.map(String.init) ?? " ")
+                            }.frame(width: posterSize.shelf).foregroundStyle(.primary).shelfTransition()
+                        }
+                    }.buttonStyle(.springPress).accessibilityIdentifier("profile-watched-" + title.id)
                 }
             }
-        }.task(id: appearances.map { String($0.id) }.joined(separator: ",") + store.sessionRevision.uuidString) {
+        }
+    }
+}
+
+/// Reads which TMDB title each anime is, for the Watched shelf's exact matches (the page holds them: the shelf isn't
+/// there until something matches).
+private struct ProfileAnimeMatches: ViewModifier {
+    let appearances: [AniAppearance]
+    @Binding var confirmed: [Int: CatalogRoute]
+    @Environment(DiaryStore.self) private var store
+    func body(content: Content) -> some View {
+        content.task(id: appearances.map { String($0.id) }.joined(separator: ",") + store.sessionRevision.uuidString) {
             var routes: [Int: CatalogRoute] = [:]
             for item in appearances {
                 if let route = await AniListClient.shared.tmdbTitle(item.id) { routes[item.id] = route }
@@ -150,4 +156,7 @@ struct ProfileWatchedShelf: View {
             confirmed = routes
         }
     }
+}
+extension View {
+    func confirmsAnime(_ appearances: [AniAppearance], in confirmed: Binding<[Int: CatalogRoute]>) -> some View { modifier(ProfileAnimeMatches(appearances: appearances, confirmed: confirmed)) }
 }

@@ -22,7 +22,7 @@ struct JellyfinLibraryView: View {
                 else if let failure, entries.isEmpty { RetryNotice(message: failure) { Task { await load() } } }
                 else { content }
             }.padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 152)
-        }.diaryScreenBackground().navigationTitle("Jellyfin").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.diaryScreenBackground().diaryPageNavigation("Jellyfin")
             // Once per visit (coming back from a title page doesn't read Jellyfin again).
             .task { if !loaded { loaded = true; await load() } }
             .refreshable { await load() }
@@ -35,7 +35,7 @@ struct JellyfinLibraryView: View {
         if let failure, let at = shelf.savedAt {
             // Away from home: the saved list stays, and says how old it is.
             Text("Jellyfin can’t be reached, so this is the list from \(at.formatted(.relative(presentation: .named))). It updates when you’re home.")
-                .font(.app(size: 12)).foregroundStyle(.secondary).accessibilityIdentifier("jellyfin-library-saved")
+                .font(.app(size: 13)).foregroundStyle(.secondary).accessibilityIdentifier("jellyfin-library-saved")
                 .accessibilityHint(failure)
         }
         chipRow {

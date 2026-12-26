@@ -22,7 +22,7 @@ import XCTest
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "splash"; shot.lifetime = .keepAlways; add(shot)
         // It lifts once it has played and the diary is ready: the tabs are there after it.
         Thread.sleep(forTimeInterval: 2.5)
-        XCTAssertTrue(app.tabBars.firstMatch.exists)
+        XCTAssertTrue(app.appTabBars.firstMatch.exists)
     }
     /// The first screen, signed out: where your library lives (as Cinopsys asks it).
     func testFirstScreenSnapshots() {
@@ -286,7 +286,7 @@ import XCTest
         drag(-0.3); drag(-0.3)        // scroll down: the bar shrinks
         drag(0.25)                    // scroll up: it grows back, once
         drag(0.2)                     // and stays put
-        XCTAssertTrue(app.tabBars.firstMatch.exists)
+        XCTAssertTrue(app.appTabBars.firstMatch.exists)
     }
     func testTabBarMinimizeSnapshots() {
         capture(tab: "home", name: "tabbar", pages: 3, extra: ["--ui-tabbar-minimize"])
@@ -349,7 +349,7 @@ import XCTest
             Thread.sleep(forTimeInterval: 3)
         }
         capture(tab: "home", name: "lab", pages: 4) { app in
-            app.tabBars.buttons["Search"].tap()
+            app.appTabBars.buttons["Search"].tap()
             app.buttons["search-browse-lab"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2)
             for label in ["Animation", "7+", "TV-14", "2020s", "Returning", "Japanese", "Not yet"] {
                 let chip = app.buttons[label].firstMatch
@@ -360,7 +360,7 @@ import XCTest
             Thread.sleep(forTimeInterval: 2)
         }
         capture(tab: "home", name: "labresults", pages: 2) { app in
-            app.tabBars.buttons["Search"].tap()
+            app.appTabBars.buttons["Search"].tap()
             app.buttons["search-browse-lab"].firstMatch.tap(); Thread.sleep(forTimeInterval: 2)
             for label in ["Animation", "7+"] {
                 let chip = app.buttons[label].firstMatch
@@ -496,7 +496,8 @@ import XCTest
         let extra = ["-anilistUser", "twilight29533", "--ui-favourites-gallery"]
         func openFavourites(_ app: XCUIApplication) {
             let all = app.buttons["home-favourites"]
-            for _ in 0..<12 where !(all.exists && all.isHittable) { app.swipeUp() }
+            // Clear of the tab bar: under its edge the button counts as hittable, and the bar takes the tap.
+            for _ in 0..<12 where !(all.exists && all.isHittable && all.frame.maxY < app.frame.height - 110) { app.swipeUp(velocity: .slow) }
             if all.exists { all.tap() }
             Thread.sleep(forTimeInterval: 2.5)
             let characters = app.buttons["favourites-tab-character"]
@@ -659,12 +660,12 @@ import XCTest
             for _ in 0..<3 { app.swipeDown(velocity: .fast) }
         }
         for tab in ["Home", "Library", "Glance", "Search", "Profile"] {
-            let button = app.tabBars.buttons[tab]
+            let button = app.appTabBars.buttons[tab]
             guard button.waitForExistence(timeout: 5) else { continue }
             button.tap(); Thread.sleep(forTimeInterval: 1.5)
             scroll()
         }
-        app.tabBars.buttons["Home"].tap(); Thread.sleep(forTimeInterval: 1)
+        app.appTabBars.buttons["Home"].tap(); Thread.sleep(forTimeInterval: 1)
         let title = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'progress-title-'")).firstMatch
         if title.waitForExistence(timeout: 5) { title.tap(); Thread.sleep(forTimeInterval: 2); scroll(); app.navigationBars.buttons.element(boundBy: 0).tap() }
         Thread.sleep(forTimeInterval: 1)

@@ -117,7 +117,7 @@ struct AniListSyncAPI: Sendable {
     }
 }
 
-/// AniList's sign-in and the "Also save my activity to AniList" switch. Signing in opens AniList's
+/// AniList's sign-in and the "Send my edits to AniList" switch. Signing in opens AniList's
 /// page in Apple's sheet for TwilDiary's AniList app and comes back with a token valid for a year.
 @MainActor @Observable final class AniListSyncAccount {
     static let shared = AniListSyncAccount()
@@ -966,3 +966,15 @@ struct AniListSyncAPI: Sendable {
         return days[key]?[number]
     }
 }
+
+#if DEBUG
+extension AniListSyncAccount {
+    /// The screen tests' sample account (see TrackerSamples). Nothing is saved, and there's no token to send with.
+    func sample(_ name: String) { hasToken = true; username = name; expiresAt = .now.addingTimeInterval(200 * 86_400); savingValue = true }
+}
+extension AniListSync {
+    func sample(_ comparison: AniListPlan.Comparison, _ stats: ReadStats, notKept: [NotKept]) {
+        self.comparison = comparison; readStats = stats; checkedAt = .now.addingTimeInterval(-1_500); lastSentAt = .now.addingTimeInterval(-7_300); self.notKept = notKept
+    }
+}
+#endif

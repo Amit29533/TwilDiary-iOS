@@ -94,7 +94,7 @@ enum SignInNavigationPolicy {
                         BrandLogo(service: .cloudflare, size: 40)
                     } action: { Task { await webSignIn() } }
                     Text("Opens the sign-in page and comes straight back.")
-                        .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true).padding(.leading, 4)
+                        .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true).noteUnderCard()
                     if let webError {
                         Text(webError).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("sign-in-browser-error")
@@ -138,7 +138,7 @@ enum SignInNavigationPolicy {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Personal Access Token").font(.headline)
                         Text("Use the private access token provided for your diary.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(.secondary)
                         SecureField("Paste access token", text: $personalToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -163,7 +163,7 @@ enum SignInNavigationPolicy {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Sign in with Trakt").font(.headline)
                         Text("Verify ownership using your connected Trakt account’s OAuth token.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(.secondary)
                         TextField("Trakt Client ID (optional if set on server)", text: $traktClientId)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()

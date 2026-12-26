@@ -53,7 +53,7 @@ struct ParentalGuideSection: View {
         Group {
             if rating != nil || !categories.isEmpty || extras?.contentAdvisories.isEmpty == false {
                 VStack(alignment: .leading, spacing: Gap.heading) {
-                    ShowSectionHeading(title: "Parental Guide").accessibilityAddTraits(.isHeader)
+                    ShowSectionHeading(title: "Parental guide").accessibilityAddTraits(.isHeader)
                     VStack(alignment: .leading, spacing: 10) {
                         if let rating {
                             let country = tmdbRating == nil ? nil : extras?.certificationCountry.flatMap { code in
@@ -162,9 +162,9 @@ struct MetaChip: View {
     var fact = false
     var body: some View {
         let radius: CGFloat = fact ? 8 : 9
-        Text(text).font(.app(size: 11, weight: fact ? .bold : .semibold)).lineLimit(1)
+        Text(text).font(.app(size: 12, weight: fact ? .bold : .semibold)).lineLimit(1)
             .foregroundStyle(tint)
-            .padding(.horizontal, 9).frame(height: 24)
+            .padding(.horizontal, 9).frame(minHeight: 25)
             .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: radius))
             .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(tint.opacity(0.32), lineWidth: HomeStyle.hairline))
     }
@@ -218,14 +218,14 @@ struct TitleMetaChips: View {
     }
     private var kind: String { series ? "tv" : "movie" }
     private func chips(_ values: [String]) -> some View {
-        HStack(spacing: 6) {
-            ForEach(values, id: \.self) { genre in
-                NavigationLink(value: SearchLabResultsRoute(filters: genreFilters(genre))) {
-                    // Genres in one quiet grey (their colours meant nothing).
-                    MetaChip(text: genre, tint: HomeStyle.secondary)
-                }.buttonStyle(.springPress).accessibilityHint("Shows more \(genre) titles")
-            }
-        }.fixedSize()
+        // (Made here, not in a ForEach's closure: see MadeView.)
+        let made = values.map { genre in
+            MadeView(genre, NavigationLink(value: SearchLabResultsRoute(filters: genreFilters(genre))) {
+                // Genres in one quiet grey (their colours meant nothing).
+                MetaChip(text: genre, tint: HomeStyle.secondary)
+            }.buttonStyle(.springPress).accessibilityHint("Shows more \(genre) titles"))
+        }
+        return HStack(spacing: 6) { eachMade(made) }.fixedSize()
     }
     private struct Fact: Identifiable {
         let id: String
@@ -265,19 +265,18 @@ struct TitleMetaChips: View {
         }
     }
     private func factRow(_ values: [Fact]) -> some View {
-        HStack(spacing: 6) {
-            ForEach(values) { fact in
-                if let route = fact.search {
-                    NavigationLink(value: route) { MetaChip(text: fact.text, tint: fact.tint, fact: true) }
-                        .buttonStyle(.springPress).accessibilityHint("Shows more titles like this")
-                } else if let route = fact.explore {
-                    NavigationLink(value: route) { MetaChip(text: fact.text, tint: fact.tint, fact: true) }
-                        .buttonStyle(.springPress).accessibilityHint("Shows this network's titles")
-                } else {
-                    MetaChip(text: fact.text, tint: fact.tint, fact: true)
-                }
-            }
-        }.fixedSize()
+        HStack(spacing: 6) { eachMade(values.map { MadeView($0.id, chip($0)) }) }.fixedSize()
+    }
+    @ViewBuilder private func chip(_ fact: Fact) -> some View {
+        if let route = fact.search {
+            NavigationLink(value: route) { MetaChip(text: fact.text, tint: fact.tint, fact: true) }
+                .buttonStyle(.springPress).accessibilityHint("Shows more titles like this")
+        } else if let route = fact.explore {
+            NavigationLink(value: route) { MetaChip(text: fact.text, tint: fact.tint, fact: true) }
+                .buttonStyle(.springPress).accessibilityHint("Shows this network's titles")
+        } else {
+            MetaChip(text: fact.text, tint: fact.tint, fact: true)
+        }
     }
     private func genreFilters(_ genre: String) -> DiscoveryFilters {
         var value = DiscoveryFilters(section: .genres)
@@ -307,8 +306,11 @@ struct RatingBoxes: View {
             result.append(Box(id: "tmdb", label: "TMDB", color: Self.color("tmdb"), text: tmdbFallback.formatted(.number.precision(.fractionLength(1)))))
         }
         let ids = result.map(\.id)
-        return Array(result.filter { $0.id != representedSource && !RatingsStrip<EmptyView>.isExtra($0.id, among: ids) }.sorted { RatingsStrip<EmptyView>.order($0.id) < RatingsStrip<EmptyView>.order($1.id) }.prefix(4))
+        return Array(result.filter { $0.id != representedSource && Self.shows($0.id, among: ids) }.sorted { RatingsStrip<EmptyView>.order($0.id) < RatingsStrip<EmptyView>.order($1.id) }.prefix(4))
     }
+    /// Rotten Tomatoes' critics only (owner, 25 Dec 2026: its audience score has the same tomato, and the two looked
+    /// like one score twice).
+    static func shows(_ source: String, among all: [String]) -> Bool { source != "popcorn" && !RatingsStrip<EmptyView>.isExtra(source, among: all) }
     var body: some View {
         let boxes = boxes
         if !boxes.isEmpty {
@@ -327,21 +329,23 @@ struct RatingBoxes: View {
         }
     }
     private func row(_ boxes: [Box]) -> some View {
-        HStack(spacing: 0) {
-            ForEach(Array(boxes.enumerated()), id: \.element.id) { index, box in
-                if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(width: 1 / 3, height: 24) }
-                HStack(spacing: 6) {
-                    if let service = BrandLogo.service(forRatingSource: box.id) {
-                        BrandLogo(service: service, size: 20)
-                    } else {
-                        Text(box.label).font(.app(size: 12, weight: .bold)).foregroundStyle(box.color)
-                    }
-                    Text(box.text).font(.app(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
-                }.fixedSize(horizontal: true, vertical: false).padding(.horizontal, 5)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(RatingsStrip<EmptyView>.name(box.id) + " " + box.text)
-            }
+        // (Made here, not in a ForEach's closure: see MadeView.)
+        let made = boxes.enumerated().flatMap { index, box -> [MadeView] in
+            (index > 0 ? [MadeView("line-" + box.id, Rectangle().fill(Color(uiColor: .separator)).frame(width: 1 / 3, height: 24))] : []) + [MadeView(box.id, score(box))]
         }
+        return HStack(spacing: 0) { eachMade(made) }
+    }
+    private func score(_ box: Box) -> some View {
+        HStack(spacing: 6) {
+            if let service = BrandLogo.service(forRatingSource: box.id) {
+                BrandLogo(service: service, size: 20)
+            } else {
+                Text(box.label).font(.app(size: 12, weight: .bold)).foregroundStyle(box.color)
+            }
+            Text(box.text).font(.app(size: 16, weight: .semibold)).monospacedDigit().foregroundStyle(HomeStyle.primary)
+        }.fixedSize(horizontal: true, vertical: false).padding(.horizontal, 5)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .accessibilityElement(children: .ignore).accessibilityLabel(RatingsStrip<EmptyView>.name(box.id) + " " + box.text)
     }
     static func label(_ key: String) -> String {
         switch key { case "myanimelist": "MAL"; case "metacritic": "META"; case "tomatoes": "RT"; case "popcorn": "AUDIENCE"; case "letterboxd": "LB"; case "rogerebert": "EBERT"
@@ -568,7 +572,7 @@ struct CompaniesSection: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     CompanyLogo(company: company).frame(width: 170, height: 96)
                                     Text(company.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.ink).shelfNameLines()
-                                    Text(CompanyRoutes.label(company, animated: animated)).font(.app(size: 12.5)).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(CompanyRoutes.label(company, animated: animated)).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                                 }.frame(width: 170)
                             }.buttonStyle(.springPress).accessibilityIdentifier("title-company-\(company.key)")
                         }

@@ -34,8 +34,8 @@ struct HomeView: View {
                     header(overArtwork: false)
                     VStack(spacing: 16) {
                         if showContinue { RoundedRectangle(cornerRadius: 20).frame(height: 200) }
-                        HStack(spacing: 12) {
-                            ForEach(0..<2, id: \.self) { _ in RoundedRectangle(cornerRadius: 16).frame(height: 58) }
+                        HStack(spacing: 10) {
+                            ForEach(0..<3, id: \.self) { _ in RoundedRectangle(cornerRadius: 18).frame(height: 80) }
                         }
                         RoundedRectangle(cornerRadius: 20).frame(height: 168)
                             .overlay { ProgressView().accessibilityLabel("Opening your diary") }
@@ -60,7 +60,7 @@ struct HomeView: View {
         let watching = projection.watching
         let recent = projection.recent
         return ScrollViewReader { reader in
-            EdgeToEdgeScroll {
+            EdgeToEdgeScroll(darkTop: !watching.isEmpty && showContinue) {
             VStack(alignment: .leading, spacing: 0) {
                 if watching.isEmpty || !showContinue { header(overArtwork: false) } else { continueSection(watching) }
                 HomeShelfStack {
@@ -94,10 +94,11 @@ struct HomeView: View {
                 // Explore is systematic discovery; Canvas is for browsing artwork at random; Cines is
                 // trailers and clips, swiped as reels are. All three across the screen (owner's choice, 24 Dec
                 // 2026: two fitted, and Cines waited off to the side).
+                let pictures = ShortcutPictures.today(store, now: now)
                 HStack(spacing: 10) {
-                    NavigationLink(value: AppDestination.explore) { HomeShortcut(name: "Explore", icon: "compass") }.buttonStyle(.springPress).accessibilityIdentifier("explore-shortcut")
-                    NavigationLink(value: AppDestination.canvas) { HomeShortcut(name: "Canvas", icon: "layout-grid") }.buttonStyle(.springPress).accessibilityIdentifier("canvas-shortcut")
-                    NavigationLink(value: AppDestination.cines) { HomeShortcut(name: "Cines", icon: "clapperboard") }.buttonStyle(.springPress).accessibilityIdentifier("cines-shortcut")
+                    NavigationLink(value: AppDestination.explore) { HomeShortcut(name: "Explore", icon: "compass", pictures: pictures.explore) }.buttonStyle(.springPress).accessibilityIdentifier("explore-shortcut")
+                    NavigationLink(value: AppDestination.canvas) { HomeShortcut(name: "Canvas", icon: "layout-grid", pictures: pictures.canvas) }.buttonStyle(.springPress).accessibilityIdentifier("canvas-shortcut")
+                    NavigationLink(value: AppDestination.cines) { HomeShortcut(name: "Cines", icon: "clapperboard", pictures: pictures.cines, plays: true) }.buttonStyle(.springPress).accessibilityIdentifier("cines-shortcut")
                 }
         case .week:
                 VStack(alignment: .leading, spacing: Gap.heading) {
@@ -149,11 +150,9 @@ struct HomeView: View {
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 12) {
                                 ForEach(favouriteShows.prefix(6)) { show in
-                                    // Home's standard poster, the size of the characters and people beside it.
                                     CardLink(value: show.id) {
-                                        HomePoster(artwork: show.poster, name: show.name,
-                                                   subtitle: [show.year.map(String.init), show.category == "anime" ? "Anime" : show.category == "anime-movie" ? "Anime movie" : show.isSeries ? "Show" : "Movie"].compactMap { $0 }.joined(separator: " · "),
-                                                   score: show.communityScore)
+                                        HomeFavouriteCircle(artwork: show.poster, name: show.name,
+                                                            detail: [show.year.map(String.init), show.category == "anime" ? "Anime" : show.category == "anime-movie" ? "Anime movie" : show.isSeries ? "Show" : "Movie"].compactMap { $0 }.joined(separator: ", "))
                                     }.buttonStyle(.springPress).accessibilityIdentifier("home-favourite-show-" + show.id).shelfTransition()
                                 }
                                 ForEach(favourites.prefix(12)) { item in FavouriteLink(item: item, homeCard: true).shelfTransition() }
@@ -208,7 +207,7 @@ struct HomeView: View {
                                 ScrollView(.horizontal) {
                                     LazyHStack(alignment: .top, spacing: 12) {
                                         ForEach(groups) { group in
-                                            CardLink(value: group.title.id) { HomeRecentCard(group: group) }.buttonStyle(.springPress).accessibilityIdentifier("home-history-event-" + group.id)
+                                            CardLink(value: group.title.id) { HomeRecentCard(group: group, now: store.now) }.buttonStyle(.springPress).accessibilityIdentifier("home-history-event-" + group.id)
                                         }
                                     }
                                 }.scrollIndicators(.hidden).scrollClipDisabled()
@@ -217,7 +216,7 @@ struct HomeView: View {
                                 VStack(spacing: 0) {
                                     ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
                                         if index > 0 { Rectangle().fill(Color(uiColor: .separator)).frame(height: 1 / 3).padding(.leading, 94) }
-                                        CardLink(value: group.title.id) { StudioRecentRow(group: group) }
+                                        CardLink(value: group.title.id) { StudioRecentRow(group: group, now: store.now) }
                                             .buttonStyle(.plain).accessibilityIdentifier("home-history-event-" + group.id)
                                     }
                                 }.background(HomeStyle.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -226,8 +225,7 @@ struct HomeView: View {
                                     ForEach(groups) { group in
                                         CardLink(value: group.title.id) {
                                             HomeRow(artwork: group.title.backdrop ?? group.title.poster, name: group.title.name, chip: group.episodeText,
-                                                    detail: group.count > 1 ? group.count.counted("episode", "episodes") : nil,
-                                                    date: group.date?.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
+                                                    detail: nil, date: group.day(now: store.now))
                                         }.buttonStyle(.plain).accessibilityIdentifier("home-history-event-" + group.id)
                                     }
                                 }

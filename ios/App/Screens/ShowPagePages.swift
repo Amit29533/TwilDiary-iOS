@@ -125,27 +125,11 @@ struct ShowPageTitle: ToolbarContent {
             VStack(spacing: 0) {
                 Text(title).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                 if !subtitle.isEmpty {
-                    Text(subtitle).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                    Text(subtitle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                 }
             }.accessibilityElement(children: .ignore)
                 .accessibilityLabel(subtitle.isEmpty ? title : "\(title), \(subtitle)").accessibilityAddTraits(.isHeader)
         }
-    }
-}
-
-/// Selectable filter chips: "All 24", "Watched 12"…
-struct ShowFilterChip: View {
-    let label: String
-    let on: Bool
-    let action: () -> Void
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
-    var body: some View {
-        Button(action: action) {
-            Text(label).font(.app(size: 15, weight: .semibold)).foregroundStyle(on ? theme.ink : Color(themed: "#e6e1ee"))
-                .padding(.horizontal, 16).frame(height: 40)
-                .background(on ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.primary.opacity(0.07)), in: Capsule())
-                .overlay { if !on { Capsule().strokeBorder(HomeStyle.outline(0.1)) } }
-        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -187,12 +171,11 @@ struct EpisodesPage: View {
             VStack(alignment: .leading, spacing: 10) {
                 heading(title)
                 let count = episodes.filter { watched.contains($0.id) }.count
-                // All · Watched · To watch in one grey segmented control (every theme, and the same
-                // control as the title page); a choice with nothing in it reads dimmer.
-                SlimSwitch(segments: [NativeSegment(value: Filter.all, title: "All \(episodes.count)", id: "episodes-filter-all"),
-                                      NativeSegment(value: Filter.watched, title: "Watched \(count)", id: "episodes-filter-watched", dimmed: count == 0),
-                                      NativeSegment(value: Filter.toWatch, title: "To watch \(episodes.count - count)", id: "episodes-filter-towatch", dimmed: episodes.count == count)],
-                           selection: $filter)
+                // As on the title page; a choice with nothing in it reads dimmer.
+                UnderlinedTabs(tabs: [NativeSegment(value: Filter.all, title: "All", id: "episodes-filter-all", count: episodes.count),
+                                      NativeSegment(value: Filter.watched, title: "Watched", id: "episodes-filter-watched", count: count, dimmed: count == 0),
+                                      NativeSegment(value: Filter.toWatch, title: "To watch", id: "episodes-filter-towatch", count: episodes.count - count, dimmed: episodes.count == count)],
+                               selection: $filter, small: true)
                 if let seasonError { RetryNotice(message: seasonError) { Task { await prepare(title, force: true) } } }
                 else if let error = details.error(for: season) { RetryNotice(message: error) { Task { await reveal(title) } } }
                 if episodes.isEmpty {
@@ -520,9 +503,9 @@ struct PreviewEpisodesPage: View {
                 heading(all)
                 // (Only while some are still to come: with all of them out, both said the same.)
                 if airedItems.count < all.count {
-                    SlimSwitch(segments: [NativeSegment(value: Filter.all, title: "All \(all.count)", id: "episodes-filter-all"),
-                                          NativeSegment(value: Filter.aired, title: "Aired \(airedItems.count)", id: "episodes-filter-aired", dimmed: airedItems.isEmpty)],
-                               selection: $filter)
+                    UnderlinedTabs(tabs: [NativeSegment(value: Filter.all, title: "All", id: "episodes-filter-all", count: all.count),
+                                          NativeSegment(value: Filter.aired, title: "Aired", id: "episodes-filter-aired", count: airedItems.count, dimmed: airedItems.isEmpty)],
+                                   selection: $filter, small: true)
                 }
                 if let error = controller?.error(for: season) ?? detailsError { RetryNotice(message: error, retry: retry) }
                 switch phase {
@@ -685,10 +668,10 @@ struct CastCreditsPage: View {
         ExploreBrowsePage(title: anime ? "Cast and characters" : "Cast and crew", symbol: "person.2", subtitle: title, artwork: backdrop,
                           titleIdentifier: "cast-credits-title") {
             VStack(alignment: .leading, spacing: 14) {
-                NativeSegmentedControl(segments: creditTabs, selection: Binding(
+                UnderlinedTabs(tabs: creditTabs, selection: Binding(
                     get: { selected }, set: { selection = $0 }
                 ))
-                creditContent.transaction { $0.animation = nil }
+                creditContent.transaction { @Sendable change in change.animation = nil }
             }.padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 40)
         }
             .task(id: route) { await load() }
@@ -738,12 +721,12 @@ struct CastCreditsPage: View {
                         NavigationLink(value: CharacterRoute(id: character.id, sourceTitle: title)) {
                             HStack(spacing: 12) {
                                 Artwork(path: character.image, title: character.name)
-                                    .frame(width: 72, height: 88).clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .frame(width: 72, height: 88).clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
                                 VStack(alignment: .leading, spacing: 5) {
                                     Text(character.name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.ink)
                                     if character.role != nil { EpisodeChip(text: character.roleName, accent: character.role == "MAIN") }
                                     if let actor = character.voiceActor {
-                                        Text("Voiced by").font(.app(size: 12.5)).foregroundStyle(.secondary)
+                                        Text("Voiced by").font(.app(size: 13)).foregroundStyle(.secondary)
                                         Text(actor.name).font(.app(size: 14.5, weight: .medium)).foregroundStyle(HomeStyle.primary)
                                     }
                                 }
@@ -753,7 +736,7 @@ struct CastCreditsPage: View {
                         if let actor = character.voiceActor {
                             NavigationLink(value: VoiceActorRoute(id: actor.id, name: actor.name)) {
                                 Artwork(path: actor.image, title: actor.name)
-                                    .frame(width: 64, height: 78).clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .frame(width: 64, height: 78).clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
                             }.buttonStyle(.springPress).accessibilityLabel(actor.name)
                         }
                     }
@@ -761,7 +744,7 @@ struct CastCreditsPage: View {
                         NavigationLink(value: VoiceActorRoute(id: actor.id, name: actor.name)) {
                             HStack(spacing: 10) {
                                 Artwork(path: actor.image, title: actor.name)
-                                    .frame(width: 34, height: 44).clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .frame(width: 34, height: 44).clipShape(RoundedRectangle(cornerRadius: Studio.corner(6)))
                                 Text(actor.name).font(.subheadline.weight(.medium)).foregroundStyle(HomeStyle.primary)
                                 Spacer(minLength: 0)
                                 DiaryIcon(name: "chevron-right", size: 13).foregroundStyle(.secondary)
@@ -847,7 +830,7 @@ struct InListsPage: View {
     var body: some View {
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                NativeSegmentedControl(segments: Tab.allCases.map {
+                UnderlinedTabs(tabs: Tab.allCases.map {
                     NativeSegment(value: $0, title: $0.rawValue, id: "title-lists-" + $0.rawValue)
                 }, selection: $tab)
                 if tab == .yours && !store.traktSignedInOnPhone {
@@ -909,7 +892,7 @@ struct RelatedCollectionsPage: View {
                     }
                 }
                 if model.loaded && model.items.isEmpty {
-                    Text(model.needsKey ? "Add your TMDB key in Settings → Connections → TMDB to see related collections." : "TMDB has no related collections for this title.")
+                    Text(model.needsKey ? "Add your TMDB key in Profile → Connections → TMDB to see related collections." : "TMDB has no related collections for this title.")
                         .font(.subheadline).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.center)
                 }
                 if !model.loaded { DiaryLoadingPlaceholder(label: "Loading related collections", layout: .cards(count: 3, height: 132)) }
@@ -958,11 +941,10 @@ struct TMDbCollectionPage: View {
     private func poster(_ item: CatalogItem) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Artwork(path: item.artwork, title: item.name, initialsOnly: false).aspectRatio(2 / 3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
-            Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, 9)
-            Text(item.year.map(String.init) ?? "Movie").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).padding(.top, 4)
-        }
+                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
+                .overlay(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
+            PosterCaption(name: item.name, detail: item.year.map(String.init) ?? "Movie")
+        }.accessibilityElement(children: .ignore).accessibilityLabel([item.name, item.year.map(String.init)].compactMap { $0 }.joined(separator: ", "))
     }
     private func load() async {
         failure = nil
@@ -988,10 +970,12 @@ struct CompaniesPage: View {
         let companies = (extras?.companies ?? []).filter { filter == .all || (filter == .networks) == $0.isNetwork }
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 8) {
-                    ForEach(Filter.allCases, id: \.self) { item in
-                        if item != .networks || extras?.networks.isEmpty == false { ShowFilterChip(label: item.rawValue, on: filter == item) { filter = item } }
-                    }
+                // (Studios alone: nothing to choose.)
+                if let extras, !extras.networks.isEmpty {
+                    let networks = extras.companies.filter(\.isNetwork).count
+                    UnderlinedTabs(tabs: [NativeSegment(value: Filter.all, title: "All", id: "companies-all", count: extras.companies.count),
+                                          NativeSegment(value: Filter.studios, title: "Studios", id: "companies-studios", count: extras.companies.count - networks, dimmed: extras.companies.count == networks),
+                                          NativeSegment(value: Filter.networks, title: "Networks", id: "companies-networks", count: networks)], selection: $filter)
                 }
                 LazyVStack(spacing: 10) {
                     ForEach(companies, id: \.key) { company in

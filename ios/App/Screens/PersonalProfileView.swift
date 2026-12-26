@@ -266,7 +266,7 @@ struct PersonalProfileView: View {
                     HStack(spacing: 14) {
                         Image(systemName: "chart.bar.fill").font(.app(size: 18)).foregroundStyle(theme.accent).frame(width: 48, height: 48).background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Statistics").font(.app(size: 19, weight: .bold)).foregroundStyle(HomeStyle.ink)
+                            Text("Statistics").font(.app(size: 20, weight: .bold)).foregroundStyle(HomeStyle.ink)
                             Text("Watch time, habits and taste").font(.app(size: 14)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
                         }
                         Spacer(); DiaryIcon(name: "chevron-right", size: 14).foregroundStyle(.secondary)
@@ -531,7 +531,7 @@ struct PersonalProfileView: View {
             .compactMap { store.title($0.titleId) }.filter { seen.insert($0.id).inserted }.prefix(6)
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Watch history").font(.app(size: 22, weight: .bold))
+                Text("Watch history").font(.app(size: 22, weight: .bold)).tracking(-0.22)
                 Spacer()
                 SeeAllLink(value: AppDestination.history, destination: "history", identifier: "profile-history-all")
             }
@@ -657,7 +657,7 @@ struct OnThisDayView: View {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
                         Text("On this day").font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                        Text(store.now.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                        Text(store.now.formatted(.dateTime.weekday(.wide).day().month(.wide))).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     }.lineLimit(1).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
                 }
             }
@@ -750,7 +750,7 @@ struct OnThisDayView: View {
         return HStack(spacing: 14) {
             Color.clear.frame(width: 106, height: 60)
                 .overlay { Artwork(path: entry.title.backdrop ?? entry.title.poster, title: entry.title.name, initialsOnly: false) }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title.name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                 Text(detail).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
@@ -791,7 +791,7 @@ struct MilestonesView: View {
                             Button { $selected.open(item) } label: {
                                 VStack(spacing: 10) {
                                     MilestoneBadge(milestone: item, size: 52)
-                                    Text(item.title).font(.app(size: 12.5, weight: .semibold)).foregroundStyle(HomeStyle.ink).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                                    Text(item.title).font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.ink).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                                 }.frame(maxWidth: .infinity).contentShape(Rectangle())
                             }.buttonStyle(.springPress).accessibilityElement(children: .combine).accessibilityIdentifier("milestone-" + item.id)
                         }
@@ -944,7 +944,7 @@ private struct ProfileCharacterAvatarButton: View {
             VStack(spacing: 6) {
                 Artwork(path: choice.image, title: choice.name).frame(width: size, height: size).clipShape(Circle())
                     .overlay(Circle().strokeBorder(selected ? theme.accent : .clear, lineWidth: 3))
-                Text(choice.name).font(.caption).shelfNameLines().frame(width: size)
+                Text(choice.name).font(.footnote).shelfNameLines().frame(width: size)
             }.foregroundStyle(.primary)
         }.buttonStyle(.plain)
             .accessibilityRepresentation {

@@ -14,11 +14,12 @@ final class ProfileFormattingTests: XCTestCase {
             ProfileFact(id: "place", icon: "mappin", label: "Birthplace", value: "New Britain, Connecticut, USA", wide: true)
         ].compactMap { $0 }
         for width in [CGFloat(292), 334, 362, 402] {
-            let normal = UIHostingController(rootView: ProfileFacts(items: facts).environment(\.dynamicTypeSize, .large))
-            let large = UIHostingController(rootView: ProfileFacts(items: facts).environment(\.dynamicTypeSize, .accessibility5))
-            let proposal = CGSize(width: width, height: 2000)
-            let compact = normal.sizeThatFits(in: proposal)
-            let accessible = large.sizeThatFits(in: proposal)
+            // (The app's own fonts follow TextScale, not the environment.)
+            func size(_ text: DynamicTypeSize) -> CGSize {
+                TextScale.set(text); defer { TextScale.set(.large) }
+                return UIHostingController(rootView: PersonFactsCard(facts: facts, width: width)).sizeThatFits(in: CGSize(width: width, height: 2000))
+            }
+            let compact = size(.large), accessible = size(.accessibility5)
             XCTAssertLessThanOrEqual(compact.width, width + 1)
             XCTAssertLessThan(compact.height, 200, "Five everyday facts should not become a stack of oversized cards")
             XCTAssertGreaterThan(accessible.height, compact.height, "Large text must expand naturally instead of shrinking or clipping")

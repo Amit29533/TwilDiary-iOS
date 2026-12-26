@@ -97,7 +97,7 @@ struct JellyHomeSettingsPage: View {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(row.title).foregroundStyle(HomeStyle.primary)
-                            Text(model.summary(group)).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                            Text(model.summary(group)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         Text("\(model.ticked(group).count)").foregroundStyle(HomeStyle.secondary)
@@ -110,7 +110,7 @@ struct JellyHomeSettingsPage: View {
                 Spacer(minLength: 0)
             }
             if row.fixedAtTop {
-                Label("Pinned", systemImage: "pin.fill").font(.caption).foregroundStyle(.secondary)
+                Label("Pinned", systemImage: "pin.fill").font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
@@ -135,7 +135,7 @@ struct JellyHomeSettingsPage: View {
                 .foregroundStyle(HomeStyle.secondary).frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(library.name).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                Text(on ? "In recommendations" : "Browse only").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                Text(on ? "In recommendations" : "Browse only").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
             }
             Spacer(minLength: 8)
             Toggle("", isOn: Binding(get: { on }, set: { model.setRecommends(library.id, $0) }))

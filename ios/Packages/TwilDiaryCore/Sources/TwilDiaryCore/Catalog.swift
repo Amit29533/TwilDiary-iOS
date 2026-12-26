@@ -142,6 +142,8 @@ public struct PersonDetails: Decodable, Sendable {
     public let credits: [CatalogItem]
     /// Portraits, and posters and stills they're tagged in (newer servers only).
     public let photos: [PersonPhoto]?
+    /// As TMDB writes it: 1 female, 2 male, 3 non-binary, 0 (or nothing) not said.
+    public let gender: Int?
 }
 
 /// One picture in a person's gallery.

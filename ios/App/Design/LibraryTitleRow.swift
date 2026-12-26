@@ -14,7 +14,7 @@ struct LibraryTitleRow: View {
         let present = !archived && store.hasPresentLocation(title.id)
         HStack(spacing: 14) {
             Artwork(path: title.poster, title: title.name).frame(width: posterSize.row, height: posterSize.rowHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
             VStack(alignment: .leading, spacing: 10) {
                 Text(title.name).font(.app(size: 15, weight: .semibold)).lineLimit(1).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -779,6 +779,9 @@ struct JellyfinClient: Sendable {
         let kind: String
         let ProductionYear: Int?
         let EndDate: String?
+        /// A film's release; a person's birth (and EndDate, their death), with where they were born.
+        let PremiereDate: String?
+        let ProductionLocations: [String]?
         let Overview: String?
         let Genres: [String]?
         let GenreItems: [NameID]?
@@ -795,7 +798,7 @@ struct JellyfinClient: Sendable {
         /// "Imdb": "tt…", for sharing.
         let ProviderIds: [String: String]?
         enum CodingKeys: String, CodingKey {
-            case Id, Name, kind = "Type", ProductionYear, EndDate, Overview, Genres, GenreItems, OfficialRating, CommunityRating, CriticRating
+            case Id, Name, kind = "Type", ProductionYear, EndDate, PremiereDate, ProductionLocations, Overview, Genres, GenreItems, OfficialRating, CommunityRating, CriticRating
             case RunTimeTicks, ImageTags, BackdropImageTags, People, MediaSources, UserData, RemoteTrailers, ProviderIds
         }
     }

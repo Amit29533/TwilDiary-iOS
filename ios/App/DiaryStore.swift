@@ -272,6 +272,7 @@ import TwilDiaryCore
             if ProcessInfo.processInfo.arguments.contains("--ui-arena"), let index = workspace.titles.firstIndex(where: { $0.deletedAt == nil }) { workspace.titles[index].tags = ["Weekend"] }
             if ProcessInfo.processInfo.arguments.contains("--ui-long-episodes") { workspace = PreviewData.withLongEpisodeSummaries(workspace) }
             if ProcessInfo.processInfo.arguments.contains("--ui-signed-out") { needsSignIn = true; hasLoadedWorkspace = false }
+            if ProcessInfo.processInfo.arguments.contains("--ui-trackers") { TrackerSamples.sign(self) }
         }
         #endif
         if !isPreview {

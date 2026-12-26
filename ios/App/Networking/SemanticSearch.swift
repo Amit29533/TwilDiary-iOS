@@ -158,10 +158,11 @@ import TwilDiaryCore
         var id: String { item.key }
     }
 
-    /// Gemini's picks for the description, best first, each checked on TMDB.
-    static func search(_ description: String, store: DiaryStore, update: ([Match]) -> Void) async throws -> [Match] {
-        guard let key else { throw APIError.message("Add a Gemini or Groq key (Profile → APIs) to search by description.") }
-        let suggestions = try await suggest(description, key: key)
+    /// Gemini's picks for the description, best first, each checked on TMDB. `avoiding`: the titles
+    /// CineMind's ideas showed lately ("Frieren (2023)"), for others this time; nil for your own words.
+    static func search(_ description: String, avoiding: [String]? = nil, store: DiaryStore, update: ([Match]) -> Void) async throws -> [Match] {
+        guard let key else { throw APIError.message("Add a Gemini or Groq key (Profile → Connections → All keys) to search by description.") }
+        let suggestions = try await suggest(description, avoiding: avoiding, key: key)
         guard let token = TMDBDirect.token(store) else { throw APIError.message("Finding the titles needs TMDB, which isn’t set up.") }
         var matches: [Match] = [], seen = Set<String>()
         for start in stride(from: 0, to: suggestions.count, by: 3) {
@@ -180,9 +181,16 @@ import TwilDiaryCore
             }
             try Task.checkCancellation()
             matches += resolved.filter { seen.insert($0.item.key).inserted }
-            update(matches)
+            update(unseen(matches, avoiding: avoiding ?? []))
         }
-        return matches
+        let fresh = unseen(matches, avoiding: avoiding ?? [])
+        // Hardly anything new for so narrow an idea: some you've seen beat an empty page.
+        return fresh.count >= 4 ? fresh : matches
+    }
+    /// The matches not among the titles shown lately (an answer can name one of them all the same).
+    static func unseen(_ matches: [Match], avoiding: [String]) -> [Match] {
+        let old = Set(avoiding)
+        return old.isEmpty ? matches : matches.filter { !old.contains(CineMindIdeas.label($0.item)) }
     }
 
     /// The title on TMDB: by name and year first, then by name alone.
@@ -237,7 +245,7 @@ import TwilDiaryCore
     /// seen, each checked on TMDB, best first. `taste` is a few lines of what they watched and how
     /// they rated it ("Frieren (2023) · 9/10"); nothing else from the diary is sent.
     static func recommendations(movies: Bool, taste: [String], exclude: [String] = [], store: DiaryStore) async throws -> [Match] {
-        guard let key else { throw APIError.message("Add a Gemini or Groq key (Profile → APIs) for CineMind's picks.") }
+        guard let key else { throw APIError.message("Add a Gemini or Groq key (Profile → Connections → All keys) for CineMind's picks.") }
         guard let token = TMDBDirect.token(store) else { throw APIError.message("CineMind's picks need TMDB, which isn’t set up.") }
         let kind = movies ? "movie" : "tv"
         let instruction = """
@@ -270,8 +278,8 @@ import TwilDiaryCore
     }
 
     /// Asks Gemini for up to ten titles, as JSON (the reply is held to a schema).
-    static func suggest(_ description: String, key: String) async throws -> [Suggestion] {
-        try decode(try await generate(body(description), key: key))
+    static func suggest(_ description: String, avoiding: [String]? = nil, key: String) async throws -> [Suggestion] {
+        try decode(try await generate(body(description, avoiding: avoiding), key: key))
     }
 
     // MARK: Routing
@@ -366,8 +374,8 @@ import TwilDiaryCore
     /// for a few hours) are skipped, so the question goes straight to one that works; each route
     /// is asked at most once. With everything resting, the one back soonest is tried anyway.
     /// `geminiOnly`: a question with pictures in it; Groq and Requesty take text only.
-    static func generate(_ body: [String: Any], key: String, retried: Bool = false, geminiOnly: Bool = false, allowedServices: Set<Service>? = nil) async throws -> Data {
-        let all = routes(advancing: true).filter { (!geminiOnly || $0.service == .gemini) && (allowedServices?.contains($0.service) ?? true) }
+    static func generate(_ body: [String: Any], key: String, retried: Bool = false, geminiOnly: Bool = false) async throws -> Data {
+        let all = routes(advancing: true).filter { !geminiOnly || $0.service == .gemini }
         guard !all.isEmpty else { throw APIError.message(geminiOnly ? "Add a Gemini key on the APIs page." : "Add a Gemini, Groq or Requesty key on the APIs page.") }
         let now = resting
         var order = all.filter { now[$0.id] == nil }
@@ -533,7 +541,7 @@ import TwilDiaryCore
         return parts.compactMap { $0["text"] as? String }.joined()
     }
 
-    static func body(_ description: String, instruction custom: String? = nil) -> [String: Any] {
+    static func body(_ description: String, avoiding: [String]? = nil, instruction custom: String? = nil) -> [String: Any] {
         let instruction = custom ?? """
         You are a film and TV expert helping someone find something to watch. They describe a movie, \
         show or anime: its plot, characters, theme, mood, or a half-remembered scene. Reply with up to \
@@ -557,8 +565,10 @@ import TwilDiaryCore
         ]
         return [
             "systemInstruction": ["parts": [["text": instruction]]],
-            "contents": [["role": "user", "parts": [["text": description]]]],
-            "generationConfig": ["responseMimeType": "application/json", "responseSchema": schema, "temperature": 0.3] as [String: Any],
+            "contents": [["role": "user", "parts": [["text": (avoiding ?? []).isEmpty ? description
+                : description + "\n\nShown to me lately, so suggest others: " + (avoiding ?? []).joined(separator: "; ")]]]],
+            // Your own words get the closest titles; an idea gets different ones each time.
+            "generationConfig": ["responseMimeType": "application/json", "responseSchema": schema, "temperature": avoiding == nil ? 0.3 : 1.0] as [String: Any],
         ]
     }
 
@@ -589,6 +599,8 @@ struct SemanticSearchSection: View {
     let kind: CatalogSearchView.Kind
     /// Search marks its AI results apart from the others; a CineMind page is all AI and says so in its header.
     var showsLabel = true
+    /// One of CineMind's ideas, and which opening of it this is: each asks again, for other titles.
+    var idea: UUID? = nil
     /// The matches as they're shown (a CineMind page takes its cover from the first).
     var onMatches: (([CatalogItem]) -> Void)? = nil
     @Environment(DiaryStore.self) private var store
@@ -612,7 +624,7 @@ struct SemanticSearchSection: View {
     @MainActor private static func remember(_ matches: [SemanticSearch.Match], for text: String) {
         answered[text] = matches
         answeredOrder.removeAll { $0 == text }; answeredOrder.append(text)
-        while answeredOrder.count > 8 { answered[answeredOrder.removeFirst()] = nil }
+        while answeredOrder.count > 12 { answered[answeredOrder.removeFirst()] = nil }
     }
 
     var body: some View {
@@ -656,7 +668,7 @@ struct SemanticSearchSection: View {
         CardLink(value: match.item.route) {
             HStack(alignment: .top, spacing: 14) {
                 Artwork(path: match.item.artwork, title: match.item.name, initialsOnly: false).frame(width: posterSize.row, height: posterSize.rowHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(match.item.name).font(.app(size: 17, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
                     HStack(spacing: 8) {
@@ -694,16 +706,21 @@ struct SemanticSearchSection: View {
         matches = []; failure = nil; loading = false
         guard hasKey, !store.isPreview, !text.isEmpty else { return }
         // Already answered (back from a title, or the section rebuilt): show those, no new request.
-        if let known = Self.answered[text] { matches = known; failure = nil; loading = false; return }
+        let kept = idea.map { $0.uuidString + "|" + text } ?? text
+        if let known = Self.answered[kept] { matches = known; failure = nil; loading = false; return }
         loading = true; failure = nil
         defer { if !Task.isCancelled { loading = false } }
         do {
-            let found = try await SemanticSearch.search(text, store: store) { partial in matches = partial }
+            let found = try await SemanticSearch.search(text, avoiding: idea == nil ? nil : CineMindIdeas.seen, store: store) { partial in matches = partial }
             guard !Task.isCancelled else { return }
-            Self.remember(found, for: text)
+            Self.remember(found, for: kept)
+            if idea != nil { Self.remember(found, for: text); CineMindIdeas.saw(found.map(\.item)) }
             withAnimation(.smooth) { matches = found }
         } catch {
-            if !Task.isCancelled { failure = FriendlyError.message(error); matches = [] }
+            guard !Task.isCancelled else { return }
+            // An idea that can't be asked again now (every key at its limit, no internet): its last titles.
+            if idea != nil, let last = Self.answered[text], !last.isEmpty { matches = last; return }
+            failure = FriendlyError.message(error); matches = []
         }
     }
 }

@@ -86,4 +86,10 @@ import TwilDiaryCore
         XCTAssertNil(SemanticSearch.pick([row(5, "Dark Matter", "2015-06-12")], for: wrong, tv: true), "two years off")
         XCTAssertNil(SemanticSearch.pick([row(6, "The Darkness", "2017-01-01")], for: wrong, tv: true), "another name")
     }
+    /// CineMind is always told your status, rating and place (owner, 25 Dec 2026: no switch for it).
+    func testCineMindIsToldYourStatusRatingAndPlace() {
+        var title = MediaTitle.imported(id: "tv:1", name: "Severance", series: true, year: 2022, tmdbId: 1, status: "watching", score: 9, createdAt: "")
+        XCTAssertEqual(CineMindView.yours(title, upTo: "season 1, episode 8"), ["The user's status: watching, rated 9/10", "The user has watched up to season 1, episode 8."])
+        title.score = nil; XCTAssertEqual(CineMindView.yours(title, upTo: nil), ["The user's status: watching"])
+    }
 }

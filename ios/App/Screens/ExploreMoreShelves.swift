@@ -314,8 +314,8 @@ struct StandardPoster: View {
                 .posterAspect()
                 .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
             if showsCaption {
-                Text(name).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).shelfNameLines().padding(.top, 8)
-                Text(subtitle).font(.app(size: 12)).foregroundStyle(subtitleTint).lineLimit(1).frame(height: 18).padding(.top, 4)
+                Text(name).posterTitle()
+                Text(subtitle).posterMetadata(tint: subtitleTint)
             }
         }.accessibilityElement(children: .combine)
     }
@@ -464,17 +464,100 @@ struct ExploreAIPromptRoute: Hashable {
 }
 
 
-struct ExploreAIPrompts: View {
-    static let prompts: [ExploreAIPromptRoute] = [
+/// CineMind's ideas: eight of these at a time, others each time Explore is opened (it was the same eight,
+/// always), and the titles they showed lately, so the next one asked brings others.
+@MainActor final class CineMindIdeas {
+    /// The ideas of this opening of Explore. Picked when first drawn, then left as they are: coming back
+    /// from one, the others are where they were.
+    private(set) lazy var shown: [ExploreAIPromptRoute] = {
+        var random = SystemRandomNumberGenerator()
+        let defaults = UserDefaults.standard
+        let (next, recent) = Self.next(after: defaults.stringArray(forKey: Self.recentKey) ?? [], using: &random)
+        defaults.set(recent, forKey: Self.recentKey)
+        return next
+    }()
+
+    static let count = 8
+    private static let recentKey = "cinemind.ideas.recent"
+    /// Eight ideas not among the `recent` ones (the last three openings'), in any order, and what's
+    /// recent after them.
+    static func next(after recent: [String], using random: inout some RandomNumberGenerator) -> (ideas: [ExploreAIPromptRoute], recent: [String]) {
+        let known = Set(all.map(\.label)), old = recent.filter(known.contains)
+        let ideas = Array(all.filter { !old.contains($0.label) }.shuffled(using: &random).prefix(count))
+        return (ideas, Array((old + ideas.map(\.label)).suffix(count * 3)))
+    }
+
+    // MARK: Titles shown lately
+
+    private static let seenKey = "cinemind.ideas.titles"
+    /// "Frieren: Beyond Journey's End (2023)": the last sixty, oldest first.
+    static var seen: [String] { UserDefaults.standard.stringArray(forKey: seenKey) ?? [] }
+    static func saw(_ items: [CatalogItem]) { UserDefaults.standard.set(adding(items.map(label), to: seen), forKey: seenKey) }
+    static func adding(_ labels: [String], to seen: [String]) -> [String] {
+        Array((seen.filter { !labels.contains($0) } + labels).suffix(60))
+    }
+    static func label(_ item: CatalogItem) -> String { item.name + (item.year.map { " (\($0))" } ?? "") }
+
+    // MARK: The ideas
+
+    static let all: [ExploreAIPromptRoute] = [
+        // Anime
         .init(label: "Cozy anime", prompt: "Cozy, relaxing slice-of-life anime with warm characters and a gentle pace"),
+        .init(label: "Anime romance", prompt: "Romance anime with real chemistry between the leads and a story that goes somewhere"),
+        .init(label: "Short anime", prompt: "Excellent anime series of 13 episodes or fewer that tell a complete story"),
+        .init(label: "Dark anime", prompt: "Dark, psychological anime for adults with high stakes and hard choices"),
+        .init(label: "Anime films", prompt: "Outstanding standalone anime films that need no series first"),
+        .init(label: "Anime that makes you cry", prompt: "Emotional anime about loss, love or growing up that makes people cry"),
+        .init(label: "Funny anime", prompt: "Laugh-out-loud comedy anime with great characters"),
+        .init(label: "Anime adventures", prompt: "Adventure anime with a long journey, a big world and close companions"),
+        .init(label: "Sports anime", prompt: "Gripping sports anime about a team or a rivalry, enjoyable without knowing the sport"),
+        .init(label: "Classic anime", prompt: "Classic anime from before 2005 that still holds up today"),
+        .init(label: "Mystery anime", prompt: "Mystery and detective anime with clever puzzles"),
+        .init(label: "Music anime", prompt: "Anime about bands, musicians or performers, with memorable songs"),
+        // Shows
+        .init(label: "Short series for a weekend", prompt: "Excellent short TV series or miniseries you can finish in a weekend"),
+        .init(label: "Dark crime dramas", prompt: "Dark, gritty crime dramas with morally grey characters"),
+        .init(label: "Korean dramas", prompt: "Korean dramas that are gripping from the first episode"),
+        .init(label: "Half-hour comedies", prompt: "Sharp TV comedies with episodes of about half an hour"),
+        .init(label: "Slow-burn mysteries", prompt: "Slow-burn mystery series where a small town or a family hides something"),
+        .init(label: "Nordic noir", prompt: "Nordic crime series with cold landscapes and troubled detectives"),
+        .init(label: "Workplace shows", prompt: "Series about people in one workplace, funny or tense, with a great ensemble"),
+        .init(label: "Political thrillers", prompt: "Political thriller series about power, secrets and betrayal"),
+        .init(label: "Space adventures", prompt: "Space adventures with a crew you grow to love, films or series"),
+        .init(label: "One-season wonders", prompt: "Brilliant series that ran for a single season and are worth watching"),
+        // Films
         .init(label: "Mind-bending thrillers", prompt: "Mind-bending psychological thrillers with twists that change everything"),
         .init(label: "Feel-good comedies", prompt: "Light, feel-good comedies that leave you happy"),
-        .init(label: "Short series for a weekend", prompt: "Excellent short TV series or miniseries you can finish in a weekend"),
+        .init(label: "Heartwarming family films", prompt: "Heartwarming family movies everyone can enjoy together"),
+        .init(label: "Under 90 minutes", prompt: "Great films shorter than 90 minutes, of any genre"),
+        .init(label: "Heists", prompt: "Clever heist films and series where the plan goes wrong"),
+        .init(label: "Courtroom dramas", prompt: "Courtroom dramas with sharp dialogue and a case that keeps turning"),
+        .init(label: "Films in one place", prompt: "Films set almost entirely in one room or one place that stay tense throughout"),
+        .init(label: "Korean thrillers", prompt: "Korean thriller films with twists and moral weight"),
+        .init(label: "Animated films for adults", prompt: "Animated films made for grown-ups, from any country"),
+        .init(label: "Based on a true story", prompt: "Gripping films based on true events that few people know"),
+        .init(label: "Black-and-white classics", prompt: "Black-and-white classic films that are easy to enjoy today"),
+        .init(label: "Big-screen action", prompt: "Action films with outstanding stunts and clear, thrilling set pieces"),
+        .init(label: "Quiet, beautiful films", prompt: "Quiet, beautifully photographed films about ordinary lives"),
+        .init(label: "Films about friendship", prompt: "Films about friendship, funny or moving, at any age"),
+        // Either
         .init(label: "Epic fantasy worlds", prompt: "Epic fantasy with rich world-building, quests and magic"),
-        .init(label: "Dark crime dramas", prompt: "Dark, gritty crime dramas with morally grey characters"),
         .init(label: "Underrated sci-fi", prompt: "Underrated, thoughtful science fiction movies and shows"),
-        .init(label: "Heartwarming family films", prompt: "Heartwarming family movies everyone can enjoy together")
+        .init(label: "Time travel", prompt: "Time travel stories, films or series, whose rules make sense"),
+        .init(label: "Scary, not gory", prompt: "Frightening films and series that rely on dread and atmosphere, not gore"),
+        .init(label: "Coming of age", prompt: "Coming-of-age stories, films or series, that feel honest"),
+        .init(label: "Survival stories", prompt: "Survival stories against nature or disaster, films or series"),
+        .init(label: "Robots and AI", prompt: "Stories about robots and artificial intelligence with something to say, films or series"),
+        .init(label: "Food and cooking", prompt: "Films, series and anime about food, cooks and restaurants"),
+        .init(label: "Hidden gems", prompt: "Lesser-known films and series with excellent reviews that most people have missed"),
+        .init(label: "Period dramas", prompt: "Lavish period dramas, films or series, with gripping stories"),
+        .init(label: "Revenge stories", prompt: "Stylish revenge stories, films or series"),
+        .init(label: "World cinema", prompt: "Acclaimed films from outside the English-speaking world, from many countries"),
     ]
+}
+
+struct ExploreAIPrompts: View {
+    let ideas: [ExploreAIPromptRoute]
     @AppStorage("theme") private var theme = DiaryTheme.twilight
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.heading) {
@@ -484,7 +567,7 @@ struct ExploreAIPrompts: View {
             }.frame(minHeight: Gap.headingRow).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
-                    ForEach(Self.prompts, id: \.label) { prompt in
+                    ForEach(ideas, id: \.label) { prompt in
                         NavigationLink(value: prompt) {
                             HStack(spacing: 6) {
                                 Image(systemName: "sparkles").font(.app(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
@@ -504,10 +587,12 @@ struct ExploreAIPromptPage: View {
     let route: ExploreAIPromptRoute
     /// The picks shown: the first one's picture is the page's cover.
     @State private var picks: [CatalogItem] = []
+    /// This opening of the page: opened again later, it asks for other titles.
+    @State private var visit = UUID()
     var body: some View {
         ExploreBrowsePage(title: route.label, symbol: "sparkles", subtitle: "Picked by CineMind", artwork: ExploreBrowseHeader.artwork(in: picks)) {
             VStack(alignment: .leading, spacing: 14) {
-                SemanticSearchSection(query: route.prompt, kind: .all, showsLabel: false) { found in picks = found }
+                SemanticSearchSection(query: route.prompt, kind: .all, showsLabel: false, idea: visit) { found in picks = found }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 40)
         }
     }

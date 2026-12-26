@@ -96,7 +96,7 @@ struct StatsFootRow: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text).font(.app(size: 15, weight: plain ? .semibold : .medium)).foregroundStyle(ink).lineLimit(1).minimumScaleFactor(0.8)
-                    if let subtitle { Text(subtitle).font(.app(size: 12)).foregroundStyle(.secondary) }
+                    if let subtitle { Text(subtitle).font(.app(size: 13)).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 6)
                 if let detail { Text(detail).font(.app(size: 14)).foregroundStyle(ink.opacity(0.65)).lineLimit(1) }
@@ -119,7 +119,7 @@ struct StatsFigures: View {
             ForEach(items.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(items[index].value).font(.app(size: 20, weight: .bold)).foregroundStyle(ink).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                    Text(items[index].label).font(.app(size: 13)).foregroundStyle(ink.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.75)
+                    Text(items[index].label).font(.app(size: 13)).foregroundStyle(ink.opacity(0.65)).lineLimit(1).minimumScaleFactor(0.6)
                 }
                 .padding(.leading, index == 0 ? 0 : 14).padding(.trailing, 8).frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .leading) { if index > 0 { Rectangle().fill(ink.opacity(0.16)).frame(width: 0.7) } }
@@ -179,10 +179,10 @@ struct StatsTitleRow<Trailing: View>: View {
     @PosterSizing private var posterSize
     var body: some View {
         HStack(spacing: 13) {
-            Artwork(path: poster, title: name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            Artwork(path: poster, title: name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8), style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 if lineFirst { small }
-                Text(heading).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.ink).lineLimit(1)
+                Text(heading).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.ink).lineLimit(1).minimumScaleFactor(lineFirst ? 0.7 : 1)
                 if !lineFirst { small }
             }
             Spacer(minLength: 8)
@@ -217,8 +217,8 @@ struct StatsJourneyLine: View {
     private func moment(_ title: MediaTitle, _ date: Date) -> some View {
         CardLink(value: title.id) {
             VStack(spacing: 6) {
-                Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text(date.formatted(years ? .dateTime.day().month(.abbreviated).year() : .dateTime.day().month(.abbreviated))).font(.app(size: 12)).foregroundStyle(.secondary).fixedSize()
+                Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8), style: .continuous))
+                Text(date.formatted(years ? .dateTime.day().month(.abbreviated).year() : .dateTime.day().month(.abbreviated))).font(.app(size: 13)).foregroundStyle(.secondary).fixedSize()
             }
         }.buttonStyle(.plain)
     }

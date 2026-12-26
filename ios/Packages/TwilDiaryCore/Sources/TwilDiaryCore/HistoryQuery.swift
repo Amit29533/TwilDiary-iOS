@@ -113,13 +113,18 @@ public struct RecentWatchGroup: Identifiable, Sendable {
     /// The newest watch's date.
     public var date: Date? { entries.lazy.compactMap { DiaryDate.watched($0.event.watchedAt) }.first }
     public var count: Int { entries.count }
+    /// "S1 · E1–E12", which says how many too ("E1 to E12 · 12 episodes" said it twice and was cut off); with some
+    /// left out, the episodes themselves, or how many when they're more than three.
     public var episodeText: String {
         let episodes = entries.compactMap(\.episode)
         guard let season = episodes.first?.season else { return "Movie" }
-        let numbers = episodes.map(\.number)
-        let low = numbers.min() ?? 0, high = numbers.max() ?? 0
-        return low == high ? "S\(season) · E\(low)" : "S\(season) · E\(low) to E\(high)"
+        let numbers = Set(episodes.map(\.number)).sorted(), low = numbers.first ?? 0, high = numbers.last ?? 0
+        let which = numbers.count == 1 ? "E\(low)" : numbers.count == high - low + 1 ? "E\(low)–E\(high)"
+            : numbers.count <= 3 ? numbers.map { "E\($0)" }.joined(separator: ", ") : "\(numbers.count) episodes"
+        return "S\(season) · " + which
     }
+    /// "Today", "Yesterday", "Wednesday", "18 Dec".
+    public func day(now: Date, calendar: Calendar = .current) -> String? { date.map { DiaryDate.dayName($0, now: now, calendar: calendar) } }
     public static func make(_ entries: [HistoryEntry], limit: Int) -> [RecentWatchGroup] {
         var groups: [[HistoryEntry]] = []
         for entry in entries {

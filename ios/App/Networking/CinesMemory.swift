@@ -68,7 +68,25 @@ import TwilDiaryCore
         saved.titles[key] = title
         trim()
         keep()
+        Self.keepStill(clip.backdrop ?? clip.still, of: key)
     }
+
+    // MARK: For Home's Cines button
+
+    /// Pictures of the last few trailers, by title, newest last. Apart from the rest, which Home would have
+    /// to read whole for them.
+    private static let stillsKey = "cines.stills"
+    static var stills: [String] { (UserDefaults.standard.stringArray(forKey: stillsKey) ?? []).compactMap { line in line.firstIndex(of: "|").map { String(line[line.index(after: $0)...]) } } }
+    static func adding(_ picture: String, of key: String, to lines: [String]) -> [String] {
+        Array((lines.filter { !$0.hasPrefix(key + "|") } + [key + "|" + picture]).suffix(12))
+    }
+    private static func keepStill(_ picture: String, of key: String) {
+        UserDefaults.standard.set(adding(picture, of: key, to: UserDefaults.standard.stringArray(forKey: stillsKey) ?? []), forKey: stillsKey)
+    }
+    private static func dropStill(of key: String) {
+        UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: stillsKey) ?? []).filter { !$0.hasPrefix(key + "|") }, forKey: stillsKey)
+    }
+
     /// Swiped on from a clip: how much of it was watched (more than 1: it went round again) and for how long.
     func left(_ clip: CinesClip, share: Double, seconds: Double) {
         guard let step = CinesPicks.verdict(share: share, seconds: seconds) else { return }
@@ -78,6 +96,7 @@ import TwilDiaryCore
     func opened(_ clip: CinesClip) { learn(clip, 0.5) }
     /// Not for me: the title is gone from Cines, and its kind comes less.
     func hide(_ clip: CinesClip) {
+        Self.dropStill(of: CinesPicks.key(clip.route))
         guard !hidden(clip.route) else { return }
         learn(clip, -1)
         let key = CinesPicks.key(clip.route)

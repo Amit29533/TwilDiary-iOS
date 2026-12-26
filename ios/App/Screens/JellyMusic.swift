@@ -235,7 +235,7 @@ struct JellyTrackList: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.Name ?? "Song").font(.app(size: 15, weight: now ? .semibold : .regular)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                             if let artist = JellyMusic.artist(track) {
-                                Text(artist).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                                Text(artist).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                             }
                         }
                         Spacer(minLength: 8)
@@ -269,10 +269,10 @@ struct JellyMiniPlayer: View {
                     Rectangle().fill(HomeStyle.card)
                     Image(systemName: "music.note").foregroundStyle(HomeStyle.secondary)
                     JellyImage(url: JellyMusic.artwork(track, base: client.base))
-                }.frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: 8))
+                }.frame(width: 42, height: 42).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.Name ?? "Song").font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                    if let artist = JellyMusic.artist(track) { Text(artist).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+                    if let artist = JellyMusic.artist(track) { Text(artist).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
                 }
                 Spacer(minLength: 6)
                 Button { music.toggle() } label: {
@@ -317,7 +317,7 @@ struct JellyNowPlaying: View {
                             Image(systemName: "music.note").font(.app(size: 60)).foregroundStyle(HomeStyle.secondary)
                             JellyImage(url: JellyMusic.artwork(track, base: client.base))
                         }
-                        .aspectRatio(1, contentMode: .fit).frame(maxWidth: 320).clipShape(RoundedRectangle(cornerRadius: 18))
+                        .aspectRatio(1, contentMode: .fit).frame(maxWidth: 320).clipShape(RoundedRectangle(cornerRadius: Studio.corner(18)))
                     case .lyrics: lyricsView(music)
                     case .queue: queueView(music)
                     }
@@ -406,7 +406,7 @@ struct JellyNowPlaying: View {
                     Button { music.jump(to: position) } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.Name ?? "Song").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                            if let artist = JellyMusic.artist(track) { Text(artist).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+                            if let artist = JellyMusic.artist(track) { Text(artist).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
                         }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }

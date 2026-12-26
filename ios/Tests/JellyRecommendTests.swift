@@ -228,6 +228,18 @@ import XCTest
     func testPictureInPictureKnowsMpvsPlace() {
         let range = JellyMPVPiPFeed.range(now: 1_000, time: 30, duration: 120)
         XCTAssertEqual(range.start.seconds, 970, accuracy: 0.01); XCTAssertEqual(range.duration.seconds, 120, accuracy: 0.01)
+        // Counting on by itself it stays right; after a jump, or at another speed, it's told again.
+        XCTAssertFalse(JellyMPVPiPFeed.isOff(now: 1_010, start: 970, time: 40)); XCTAssertFalse(JellyMPVPiPFeed.isOff(now: 1_010, start: 970, time: 40.5))
+        XCTAssertTrue(JellyMPVPiPFeed.isOff(now: 1_010, start: 970, time: 55)); XCTAssertTrue(JellyMPVPiPFeed.isOff(now: 1_010, start: 970, time: 42)); XCTAssertFalse(JellyMPVPiPFeed.isOff(now: .nan, start: 970, time: 42))
+    }
+    /// The picture stayed black after Picture in Picture (owner's recording, 25 Dec 2026): the layer waited for a flush
+    /// that never came, and the decoder was started again instead, up to its limit.
+    func testAnInterruptedPictureIsFlushedOnceItCanBeSeen() {
+        func action(_ failed: Bool, _ flush: Bool, _ seen: Bool) -> JellyLayerRecovery { .action(failed: failed, requiresFlush: flush, seen: seen) }
+        XCTAssertEqual(action(true, true, true), .flush); XCTAssertEqual(action(false, true, true), .flush)
+        XCTAssertEqual(action(true, true, false), .wait, "away: the next frame would fail it again")
+        XCTAssertEqual(action(true, false, true), .resetDecoder, "a codec the phone can't take"); XCTAssertEqual(action(true, false, false), .resetDecoder)
+        XCTAssertEqual(action(false, false, true), .none)
     }
 
     // MARK: AI motion and HDR boost
@@ -307,6 +319,9 @@ import XCTest
         XCTAssertEqual(RatingsStrip<EmptyView>.canonical("metacriticuser"), "metacriticuser"); XCTAssertEqual(RatingsStrip<EmptyView>.name("metacriticuser"), "Metacritic users")
         XCTAssertEqual(BrandLogo.service(forRatingSource: "metacriticuser"), .metacritic); XCTAssertEqual(RatingBoxes.text(source: "metacriticuser", value: 7.5, score: 75), "7.5")
         XCTAssertTrue(RatingsStrip<EmptyView>.isExtra("metacriticuser", among: ["imdb", "metacritic", "metacriticuser"])); XCTAssertFalse(RatingsStrip<EmptyView>.isExtra("metacriticuser", among: ["imdb", "metacriticuser"]))
+        // Rotten Tomatoes once on the title page, not twice with the same mark ("Why 2?").
+        let all = ["tmdb", "imdb", "tomatoes", "popcorn", "metacritic", "metacriticuser"]
+        XCTAssertEqual(all.filter { RatingBoxes.shows($0, among: all) }, ["tmdb", "imdb", "tomatoes", "metacritic"])
         for source in ["metacriticuser", "somethingnew", "imdb"] { XCTAssertTrue(BrandLogo.service(forRatingSource: source) != nil || RatingBoxes.label(source).count <= 6, source) }
     }
     func testLowerQualityOnlyWhenItHelps() throws {

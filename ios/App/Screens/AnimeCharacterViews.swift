@@ -45,7 +45,7 @@ struct AnimeCharactersRow: View {
     private func card(_ character: AniCharacter) -> some View {
         // Design: 111 x 148 (radius 18); "Main" 11 pt bold #cdbbff on a dark 22 pt pill, 8 pt in.
         VStack(alignment: .leading, spacing: 0) {
-            Artwork(path: character.image, title: character.name).frame(width: 111, height: 148).clipShape(RoundedRectangle(cornerRadius: 18))
+            Artwork(path: character.image, title: character.name).frame(width: 111, height: 148).clipShape(RoundedRectangle(cornerRadius: Studio.corner(18)))
                 // Press and hold to peek at the picture; a tap still opens the character.
                 .fullScreenArtwork(character.image, title: character.name) {
                     router.push(CharacterRoute(id: character.id, sourceTitle: title), tab: router.selectedTab)
@@ -58,7 +58,7 @@ struct AnimeCharactersRow: View {
                 }
             Text(character.name).font(.app(size: 14, weight: .semibold)).shelfNameLines().foregroundStyle(HomeStyle.primary).padding(.top, 11)
             if let actor = character.voiceActor {
-                Text(actor.name).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).padding(.top, 3)
+                Text(actor.name).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1).padding(.top, 3)
             }
         }.frame(width: 111, alignment: .leading).multilineTextAlignment(.leading)
             .accessibilityElement(children: .combine)
@@ -86,6 +86,8 @@ struct CharacterView: View {
     @State private var leaving = false
     @AppStorage("hideSpoilers") private var hideSpoilers = true
     @State private var character: AniCharacterDetail?
+    /// The TMDB title each of their anime is, as they're found.
+    @State private var confirmed: [Int: CatalogRoute] = [:]
     @State private var failure: String?
     /// MyAnimeList's pictures of this character, after AniList's own.
     @State private var morePhotos: [PersonPhoto] = []
@@ -93,23 +95,25 @@ struct CharacterView: View {
         Group {
             if let character {
                 let biography = ProfileFormattedBiography(description: character.description, hideSpoilers: hideSpoilers)
+                let prose = AniListText.formatted(biography.markdown, hideSpoilers: false)
+                let about = PersonAboutText(prose: prose, source: biography.source,
+                                            names: PersonOtherNames(character.alternative, excluding: [character.name] + [character.native].compactMap { $0 }, prose: String(prose.characters)),
+                                            facts: biography.facts.filter { !["height", "blood-type"].contains($0.id) }, sections: biography.sections, references: biography.references)
                 PersonProfilePage(name: character.name, nativeName: character.native, role: "Character", image: character.image,
                                   kind: .character, ref: character.id, favouriteSubtitle: character.appearances.first.map { "In " + $0.title },
-                                  identifier: "character", heroFacts: characterFacts(character, biography: biography),
+                                  identifier: "character",
+                                  source: ProfileText.line(route.sourceTitle).map { title in PersonSource(title: title, identifier: "character-source") { leaving = true } },
+                                  facts: characterFacts(character, biography: biography),
+                                  links: ProfileWebsiteLink.once(biography.links + [ProfileWebsiteLink(url: URL(string: "https://anilist.co/character/\(character.id)")!, title: "AniList")].compactMap { $0 }),
                                   photos: ProfilePhotoSources.merge(character.image.map { [PersonPhoto(path: $0, kind: "portrait", aspectRatio: 2.0 / 3.0, title: nil)] } ?? [], morePhotos),
                                   backdrop: character.appearances.lazy.compactMap { $0.banner }.first ?? character.appearances.first(where: { $0.cover != nil })?.cover) {
-                    VStack(alignment: .leading, spacing: 18) {
-                        if let source = ProfileText.line(route.sourceTitle) {
-                            ProfileSourceRow(title: source) { leaving = true }.accessibilityIdentifier("character-source")
-                        }
-                        Text("About").font(.app(size: 24, weight: .bold)).tracking(-0.5).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader)
-                            ProfileAbout(content: biography, excludingFacts: ["height", "blood-type"],
-                                     additionalLinks: [ProfileWebsiteLink(url: URL(string: "https://anilist.co/character/\(character.id)")!, title: "AniList")].compactMap { $0 })
-                        ProfileAliases(values: character.alternative, excluding: [character.name] + [character.native].compactMap { $0 })
-                    ProfileWatchedShelf(appearances: character.appearances)
+                    VStack(alignment: .leading, spacing: Gap.section) {
+                        if !about.isEmpty { ProfileAbout(about: about) }
+                        let watched = ProfileWatchMatching.titles(character.appearances, workspace: store.workspace, confirmed: confirmed)
+                        if !watched.isEmpty { ProfileWatchedShelf(titles: watched) }
                         if !character.voiceActors.isEmpty { voicedBy(character.voiceActors) }
                         if !character.appearances.isEmpty { appearsIn(character.appearances) }
-                    }
+                    }.confirmsAnime(character.appearances, in: $confirmed)
                 }
             } else {
                 EdgeToEdgeScroll {
@@ -130,7 +134,7 @@ struct CharacterView: View {
                 withAnimation(.smooth) { morePhotos = found }
             }
     }
-    /// Every fact AniList has (some characters have many, some none); the first three sit beside the picture.
+    /// Every fact AniList has (some characters have many, some none).
     private func characterFacts(_ character: AniCharacterDetail, biography: ProfileFormattedBiography) -> [ProfileFact] {
         let height = biography.facts.first { $0.id == "height" }?.markdown
         let blood = character.bloodType ?? biography.facts.first { $0.id == "blood-type" }?.markdown
@@ -145,49 +149,57 @@ struct CharacterView: View {
     }
     private func voicedBy(_ actors: [AniPerson]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Voiced by").font(.app(size: 24, weight: .bold)).tracking(-0.5).foregroundStyle(HomeStyle.primary)
-            ProfileShelf {
+            Text("Voiced by").shelfHeading()
+            if actors.count == 1, let actor = actors.first {
+                NavigationLink(value: VoiceActorRoute(id: actor.id, name: actor.name)) { PersonOneRow(image: actor.image, name: actor.name, detail: actor.language, round: true) }
+                    .buttonStyle(.springPress).accessibilityIdentifier("voice-actor-\(actor.id)")
+            } else { ProfileShelf {
                 ForEach(actors, id: \.id) { actor in
                     NavigationLink(value: VoiceActorRoute(id: actor.id, name: actor.name)) {
                         if typeSize.isAccessibilitySize {
                             ProfileMediaRow(image: actor.image, name: actor.name, detail: actor.language)
                         } else {
                             VStack(alignment: .leading, spacing: 8) {
-                                Artwork(path: actor.image, title: actor.name).frame(width: 96, height: 136).clipShape(RoundedRectangle(cornerRadius: 12))
+                                Artwork(path: actor.image, title: actor.name).frame(width: 96, height: 136).clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
                                 ProfileCardCaption(title: actor.name)
-                                if let language = actor.language { Text(language).font(.caption).foregroundStyle(.secondary) }
+                                if let language = actor.language { Text(language).font(.footnote).foregroundStyle(.secondary) }
                             }.frame(width: 96, alignment: .leading).accessibilityElement(children: .combine)
                         }
                     }.buttonStyle(.springPress).accessibilityIdentifier("voice-actor-\(actor.id)")
                 }
-            }
+            } }
         }
     }
     private func appearsIn(_ items: [AniAppearance]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Appears in").font(.app(size: 24, weight: .bold)).tracking(-0.5).foregroundStyle(HomeStyle.primary)
-            ProfileShelf {
+            Text("Appears in").shelfHeading()
+            if items.count == 1, let item = items.first {
+                AnimeAppearanceButton(appearance: item) {
+                    PersonOneRow(image: item.cover, name: item.title,
+                                 detail: [item.year.map(String.init), item.role == "MAIN" ? "Main character" : item.role == "SUPPORTING" ? "Supporting character" : nil].compactMap { $0 }.joined(separator: " · "),
+                                 score: TilePrefs.shared.posterRatings && Studio.showsBadge ? item.rating : nil)
+                }.buttonStyle(.springPress).accessibilityIdentifier("anime-appearance-\(item.id)")
+            } else { ProfileShelf {
                 ForEach(items) { item in
                     AnimeAppearanceButton(appearance: item) {
                         let detail = [item.year.map(String.init), item.role == "MAIN" ? "Main" : item.role == "SUPPORTING" ? "Supporting" : nil].compactMap { $0 }.joined(separator: " · ")
                         if typeSize.isAccessibilitySize {
                             ProfileMediaRow(image: item.cover, name: item.title, detail: detail, score: item.rating, provider: "AniList")
                         } else {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Artwork(path: item.cover, title: item.title).frame(width: 104, height: 156).clipShape(RoundedRectangle(cornerRadius: 12))
+                            VStack(alignment: .leading, spacing: 0) {
+                                Artwork(path: item.cover, title: item.title).frame(width: 104, height: 156).clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                                     .overlay(alignment: Studio.badgeCorner(.topLeading)) {
                                         if let score = item.rating, score > 0 {
                                             PosterScoreBadge(score: score)
                                                 .accessibilityIdentifier("character-appearance-rating-\(item.id)")
                                         }
                                     }
-                                ProfileCardCaption(title: item.title)
-                                Text(detail).font(.caption).foregroundStyle(.secondary)
+                                PosterCaption(name: item.title, detail: detail)
                             }.frame(width: 104, alignment: .leading).contentShape(Rectangle())
                         }
                     }.buttonStyle(.springPress).accessibilityIdentifier("anime-appearance-\(item.id)")
                 }
-            }
+            } }
         }
     }
     private func load() async {
@@ -211,10 +223,8 @@ struct CharacterView: View {
 /// you've hearted, as posters. "Favourites" titles the page; the tabs are its first row.
 struct FavouritesView: View {
     @Environment(DiaryStore.self) private var store
-    /// The tab whose page shows, and the pill: the pill moves on the tap itself, the page follows
-    /// on the next frame, so the slide starts before the page is rebuilt (it used to wait for it).
+    /// The tab whose page shows.
     @State private var selectedTab = UserDefaults.standard.string(forKey: "favouritesTab") ?? Favourite.Kind.character.rawValue
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var tab: Favourite.Kind { Favourite.Kind(rawValue: selectedTab) ?? .character }
     @AppStorage("favouritesCastGrid") private var castGrid = true
     @AppStorage("favouritesCharactersGrid") private var charactersGrid = true
@@ -222,7 +232,6 @@ struct FavouritesView: View {
     /// recent, oldest or name.
     @AppStorage("favouritesSort") private var sort = "recent"
     @State private var query = ""
-    @Namespace private var tabPill
     private var favourites: FavouritesStore { .shared }
     var body: some View {
         let all = favourites.items(tab)
@@ -247,7 +256,7 @@ struct FavouritesView: View {
                 }.id(tab).padding(.horizontal, 16).padding(.top, 14)
                 HStack(spacing: 10) {
                     Image(systemName: "heart.fill").font(.app(size: 20)).foregroundStyle(HomeStyle.chipText).accessibilityHidden(true)
-                    Text("Favourites").font(.app(size: 26, weight: .bold)).tracking(-0.4).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader)
+                    Text("Favourites").shelfHeading()
                         .accessibilityIdentifier("favourites-hearted-heading")
                     if !all.isEmpty {
                         Text(all.count.formatted()).font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText).monospacedDigit()
@@ -287,7 +296,7 @@ struct FavouritesView: View {
                     }.layoutFade(grid.wrappedValue).padding(.horizontal, 16).padding(.top, 12)
                 }
             }
-        }.contentMargins(.bottom, 100, for: .scrollContent).diaryScreenBackground().navigationTitle("Favourites").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.contentMargins(.bottom, 100, for: .scrollContent).diaryScreenBackground().diaryPageNavigation("Favourites")
             .tint(Color(themed: "#e6e2ec"))
     }
     private var grid: Binding<Bool> {
@@ -304,35 +313,14 @@ struct FavouritesView: View {
         case .voice: "Tap the heart on a voice actor’s page to keep them here."
         }
     }
-    /// Cast · Characters · Voice actors in one dark track; the chosen one is a sliding lilac pill.
-    /// The tabs at their own widths (a long name like "Voice actors" gets the room it needs), the
-    /// space left shared between them; one pill slides to the selected one.
+    /// Titles · Cast · Characters · Voice actors. The page swaps at once (no cross-fade through a half-blank page).
     private var tabs: some View {
-        let kinds = ["shows"] + Favourite.Kind.allCases.map(\.rawValue)
-        return HStack(spacing: 0) {
-            ForEach(Array(kinds.enumerated()), id: \.element) { index, kind in
-                if index > 0 { Spacer(minLength: 2) }
-                let on = selectedTab == kind
-                // The page swaps at once (no cross-fade through a half-blank page); only the pill slides.
-                Button { choose(kind) } label: {
-                    Text(Favourite.Kind(rawValue: kind)?.label ?? "Titles").font(.app(size: 15, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(on ? ThemeStore.current.accentInk : Color(themed: "#c5c0cf"))
-                        .padding(.horizontal, 12).frame(height: 40)
-                        .background {
-                            if on {
-                                Capsule().fill(LinearGradient(colors: [ThemeStore.current.accentTop, ThemeStore.current.accentBottom], startPoint: .top, endPoint: .bottom))
-                                    .matchedGeometryEffect(id: "favourites-pill", in: tabPill)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }.buttonStyle(.plain).layoutPriority(1).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("favourites-tab-" + kind)
-            }
-        }.padding(4).background(HomeStyle.card, in: Capsule()).overlay(Capsule().strokeBorder(HomeStyle.dateChipBorder, lineWidth: 1))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: selectedTab)
+        UnderlinedTabs(tabs: (["shows"] + Favourite.Kind.allCases.map(\.rawValue)).map { kind in
+            NativeSegment(value: kind, title: Favourite.Kind(rawValue: kind)?.label ?? "Titles", id: "favourites-tab-" + kind)
+        }, selection: Binding(get: { selectedTab }, set: { choose($0) }))
     }
     private func choose(_ kind: String) {
         guard kind != selectedTab else { return }
-        Haptics.play(.selection)
         selectedTab = kind
         UserDefaults.standard.set(kind, forKey: "favouritesTab")
     }
@@ -349,16 +337,16 @@ private struct FavouriteTitlesSection: View {
     var body: some View {
         let sorted = titles.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         VStack(alignment: .leading, spacing: 26) {
-            row("Favourite Shows", id: "shows", empty: "No favourite shows yet", sorted.filter { $0.category == "show" })
-            row("Favourite Movies", id: "movies", empty: "No favourite movies yet", sorted.filter { $0.category == "movie" })
-            row("Favourite Animes", id: "animes", empty: "No favourite anime yet", sorted.filter { $0.category.hasPrefix("anime") })
+            row("Favourite shows", id: "shows", empty: "No favourite shows yet", sorted.filter { $0.category == "show" })
+            row("Favourite movies", id: "movies", empty: "No favourite movies yet", sorted.filter { $0.category == "movie" })
+            row("Favourite anime", id: "animes", empty: "No favourite anime yet", sorted.filter { $0.category.hasPrefix("anime") })
         }.padding(.vertical, 16)
     }
 
     private func row(_ heading: String, id: String, empty: String, _ items: [MediaTitle]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Text(heading).font(.title2.bold()).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader)
+                Text(heading).shelfHeading()
                 if !items.isEmpty {
                     Text(items.count.formatted()).font(.app(size: 13, weight: .bold)).foregroundStyle(HomeStyle.chipText).monospacedDigit()
                         .frame(minWidth: 24).padding(.horizontal, 4).frame(height: 24).background(HomeStyle.chip, in: Capsule())
@@ -394,7 +382,7 @@ struct FavouriteLink: View {
     var size: CGFloat = 82
     var poster = false
     var row = false
-    /// Home uses portraits while retaining these same provider-specific navigation links.
+    /// Home's round ones, with these same provider-specific navigation links.
     var homeCard = false
     /// Favourites page: a filled heart on each card (tap to remove).
     var hearts = false
@@ -421,10 +409,10 @@ struct FavouriteLink: View {
     }
     @ViewBuilder private var label: some View {
         if homeCard {
-            HomeFavouriteCard(item: item)
+            HomeFavouriteCircle(artwork: item.image, name: item.name, detail: item.kind.singular, person: true)
         } else if row {
             HStack(spacing: 14) {
-                Artwork(path: item.image, title: item.name, alignment: .top).frame(width: 56, height: 64).clipShape(RoundedRectangle(cornerRadius: 12))
+                Artwork(path: item.image, title: item.name, alignment: .top).frame(width: 56, height: 64).clipShape(RoundedRectangle(cornerRadius: Studio.corner(12)))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.name).font(.app(size: 17, weight: .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1).truncationMode(.tail)
                     Text(supportingText).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.tail)
@@ -439,9 +427,9 @@ struct FavouriteLink: View {
             VStack(alignment: .leading, spacing: 4) {
                 Color.clear.aspectRatio(0.83, contentMode: .fit)
                     .overlay { Artwork(path: item.image, title: item.name, personPlaceholder: true, alignment: .top) }
-                    .clipShape(RoundedRectangle(cornerRadius: 18)).overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(HomeStyle.outline(0.08)))
+                    .clipShape(RoundedRectangle(cornerRadius: Studio.corner(18))).overlay(RoundedRectangle(cornerRadius: Studio.corner(18)).strokeBorder(HomeStyle.outline(0.08)))
                     .padding(.bottom, 6)
-                Text(item.name).font(.app(size: 15, weight: .bold)).shelfNameLines().foregroundStyle(HomeStyle.primary)
+                Text(item.name).font(.app(size: 14, weight: .semibold)).shelfNameLines().foregroundStyle(HomeStyle.primary)
                 Text(supportingText).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.tail)
             }.multilineTextAlignment(.leading).accessibilityElement(children: .combine)
         } else {

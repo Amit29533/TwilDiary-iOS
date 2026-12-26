@@ -20,4 +20,14 @@ import TwilDiaryCore
             matches.end("Done", success: true)
         }
     }
+    /// iOS says "time's up" for a background sync from a thread of its own. A closure of the main actor called there ends
+    /// the app under Swift 6: that's how each sync iOS woke the app for ended (found 26 Dec 2026).
+    func testTimesUpCanComeFromAnyThread() async {
+        let work = Task<Void, Never> { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) } }
+        let said = expectation(description: "Said done"), after = expectation(description: "Then the rest, on the main actor")
+        let handler = BackgroundSyncCoordinator.expiry(work, finish: { said.fulfill() }, then: { MainActor.assertIsolated(); after.fulfill() })
+        DispatchQueue.global(qos: .utility).async { handler() }
+        await fulfillment(of: [said, after], timeout: 3)
+        await work.value; XCTAssertTrue(work.isCancelled, "The sync is stopped")
+    }
 }

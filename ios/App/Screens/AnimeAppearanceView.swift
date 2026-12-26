@@ -24,7 +24,7 @@ struct AnimeAppearanceView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         HStack(alignment: .top, spacing: 14) {
                             Artwork(path: appearance.cover, title: appearance.title)
-                                .frame(width: 80, height: 120).clipShape(RoundedRectangle(cornerRadius: 10))
+                                .frame(width: 80, height: 120).clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(appearance.title).font(.title2.weight(.semibold))
                                 if let year = appearance.year { Text(String(year)).foregroundStyle(.secondary) }
@@ -38,10 +38,10 @@ struct AnimeAppearanceView: View {
                                 Button { Task { await chooseLibrary(title.id) } } label: {
                                     HStack(spacing: 12) {
                                         Artwork(path: title.artwork, title: title.name)
-                                            .frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: 8))
+                                            .frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(title.name).font(.headline).foregroundStyle(.primary)
-                                            Text("In your library").font(.caption).foregroundStyle(.secondary)
+                                            Text("In your library").font(.footnote).foregroundStyle(.secondary)
                                         }.frame(maxWidth: .infinity, alignment: .leading)
                                         Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                     }.contentShape(Rectangle())

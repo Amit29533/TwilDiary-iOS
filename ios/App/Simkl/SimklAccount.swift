@@ -52,7 +52,7 @@ enum SimklStorage {
     }
 }
 
-/// Simkl's sign-in and the "Also save my activity to Simkl" switch, kept in the shared provider
+/// Simkl's sign-in and the "Send my edits to Simkl" switch, kept in the shared provider
 /// settings (`providerSettings.simkl`). Signing in goes through the shared web sign-in
 /// (`ServiceSignIn`): Simkl's page in Apple's sheet, OAuth 2 with PKCE, back to
 /// twildiary://auth/simkl. Simkl's tokens last a week; they're renewed a day before.
@@ -162,3 +162,10 @@ enum SimklStorage {
         SimklStorage.removeEverything()
     }
 }
+
+#if DEBUG
+extension SimklAccount {
+    /// The screen tests' sample account (see TrackerSamples): a preview's store, which `adopt` leaves out.
+    func sample(_ store: DiaryStore) { self.store = store }
+}
+#endif

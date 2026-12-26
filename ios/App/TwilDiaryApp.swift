@@ -33,6 +33,7 @@ struct PresentationArrival: UIViewControllerRepresentable {
         // Studio was a theme for one build: it becomes Native with Design Lab's Studio preset,
         // before anything reads the theme.
         DesignLabMigration.run()
+        _ = KeyboardAway.shared
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
             // Use the owner's Native Dark appearance in isolated simulator fixtures.
@@ -230,9 +231,11 @@ struct SavedTitleRoute: Hashable {
                 selectedTab = .home
                 var path = NavigationPath()
                 switch parts[0] {
-                case "cast": path.append(PersonRoute(id: id, sourceTitle: id == 974169 ? "Wednesday" : nil, sourceRole: id == 974169 ? "Wednesday Addams" : nil))
-                case "character": path.append(CharacterRoute(id: id))
-                case "voice": path.append(VoiceActorRoute(id: id, watchedCount: 15))
+                case "cast":
+                    let from = PersonCases.source(id) ?? (id == 974169 ? ("Wednesday", "Wednesday Addams") : nil)
+                    path.append(PersonRoute(id: id, sourceTitle: from?.0, sourceRole: from?.1))
+                case "character": path.append(CharacterRoute(id: id, sourceTitle: PersonCases.source(id)?.0))
+                case "voice": path.append(VoiceActorRoute(id: id, tmdbID: PersonCases.tmdb(id), watchedCount: PersonCases.isCase(id) ? (id == 991001 ? 1234 : nil) : 15))
                 default: break
                 }
                 paths[.home] = path
@@ -271,11 +274,10 @@ struct SavedTitleRoute: Hashable {
     func statsWeek() { statsRevision += 1; paths[.more] = NavigationPath(); paths[.more, default: NavigationPath()].append(AppDestination.weeklyStatistics(statsRevision)); selectedTab = .more }
     func search() { selectedTab = .search; paths[.search] = NavigationPath() }
     func openTitle(_ id: String, tab: AppTab) {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         selectedTab = tab; push(id, tab: tab)
     }
     func push<Value: Hashable>(_ value: Value, tab: AppTab) {
-        paths[tab, default: NavigationPath()].append(value)
+        KeyboardAway.shared.then { self.paths[tab, default: NavigationPath()].append(value) }
     }
     /// The last title opened from a poster in each tab, and how deep in the tab it is.
     @ObservationIgnored private var opened: [AppTab: (opening: PosterOpening, depth: Int, at: Date)] = [:]
@@ -295,12 +297,11 @@ struct SavedTitleRoute: Hashable {
         #if DEBUG
         NavigationTiming.cardOpened()
         #endif
+        opened[tab] = (opening, (paths[tab]?.count ?? 0) + 1, .now)
         push(opening, tab: tab)
-        opened[tab] = (opening, paths[tab]?.count ?? 0, .now)
     }
 
     func openCatalog(_ route: CatalogRoute) {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         push(route, tab: selectedTab)
     }
     func replaceTitle(_ id: String, tab: AppTab) {

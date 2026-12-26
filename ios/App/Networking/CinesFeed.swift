@@ -172,7 +172,7 @@ enum CinesTab: String, CaseIterable, Identifiable, Sendable {
         if CinesSample.on { await loadSample(); return }
         #endif
         guard !exhausted || !queue.isEmpty || channelsLeft?.isEmpty == false || !channelClips.isEmpty else { dry = true; return }
-        guard let token = TMDBDirect.token(store) else { failure = "Cines needs TMDB. Add a key in Settings → TMDB."; return }
+        guard let token = TMDBDirect.token(store) else { failure = "Cines needs TMDB. Add a key in Profile → Connections → TMDB."; return }
         loading = true
         defer { loading = false }
         failure = nil; dry = false

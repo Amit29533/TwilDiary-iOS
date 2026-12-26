@@ -39,7 +39,7 @@ struct ConnectionsView: View {
                         }
                     }
                     if let progress = activity {
-                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text(progress).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary) }.padding(.horizontal, 4)
+                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text(progress).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary) }.noteUnderCard()
                     } else if let note = note ?? lastResult {
                         SettingsFootnote(text: note).accessibilityIdentifier("trackers-note")
                     }
@@ -66,7 +66,7 @@ struct ConnectionsView: View {
                         SettingsTile(symbol: "server.rack")
                         Text("Your server").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                         Spacer(minLength: 4)
-                        Toggle("", isOn: $server).labelsHidden().tint(theme.switchTint)
+                        Toggle("Your server", isOn: $server).labelsHidden().tint(theme.switchTint)
                     }.padding(.horizontal, 15).frame(minHeight: 64).accessibilityIdentifier("connections-server")
                     }
                     // The browsing preview shows them too (its UI tests open them).
@@ -126,16 +126,8 @@ struct ConnectionsView: View {
     private func syncing(_ tracker: MainTracker) -> Bool {
         tracker == .trakt ? connected(.trakt) : connected(tracker) && store.providerSettings.config(for: tracker.provider).enabled
     }
-    /// "Connected", "Not connected", "Reconnect"… (Trakt's from your server).
-    private func badge(_ tracker: MainTracker) -> String {
-        switch tracker {
-        case .trakt:
-            store.traktSignedInOnPhone ? "Connected" : "Not connected"
-        case .mdblist: connected(.mdblist) ? "Connected" : "Not connected"
-        case .wetrakr: connected(.wetrakr) ? "Connected" : "Not connected"
-        case .simkl: connected(.simkl) ? "Connected" : "Not connected"
-        }
-    }
+    /// (In the words of each one's own page.)
+    private func badge(_ tracker: MainTracker) -> String { connected(tracker) ? "Signed in" : "Not signed in" }
     private func account(_ tracker: MainTracker) -> String? {
         switch tracker {
         case .trakt: store.traktSignedInOnPhone ? store.providerSettings.trakt.username : nil
@@ -168,20 +160,14 @@ struct ConnectionsView: View {
         let profile = on ? profiles.account(tracker) : nil
         let checked = checkedAt(tracker).map { $0.formatted(.relative(presentation: .named)) }
         let sync = syncing(tracker)
-        let detail = on ? [profile?.name ?? account(tracker), sync ? checked : "Sync off"].compactMap { $0 }.joined(separator: " · ") : ""
-        // A connection that needs attention says so (in amber), instead of looking healthy.
-        let status = badge(tracker), problem = ["Reconnect", "Unavailable"].contains(status)
+        let detail = on ? [TrackerLine.name(profile?.name ?? account(tracker)), sync ? checked : "Sync off"].compactMap { $0 }.joined(separator: " · ") : ""
+        let status = badge(tracker)
         let native = ThemeStore.current.native
         return HStack(spacing: 4) {
             NavigationLink(value: destination) {
                 HStack(spacing: 14) {
                     // As Cinopsys: your picture on the service, its logo on the corner.
-                    avatar(profile?.avatar, on: on)
-                        .overlay(alignment: .bottomTrailing) {
-                            BrandLogo(service: tracker.brand, size: native ? 18 : 20)
-                                .overlay(RoundedRectangle(cornerRadius: 20 * 0.225).strokeBorder(native ? Color(uiColor: .secondarySystemBackground) : Color(themed: "#111115"), lineWidth: 2))
-                                .offset(x: 4, y: 4)
-                        }.opacity(on || isMain ? 1 : 0.6)
+                    TrackerAvatar(brand: tracker.brand, path: profile?.avatar, size: native ? 42 : 46).opacity(on || isMain ? 1 : 0.6)
                     VStack(alignment: .leading, spacing: native ? 1 : 3) {
                         HStack(spacing: 6) {
                             // Native: a list row's 17 pt title and 13 pt line, as the other settings rows.
@@ -194,12 +180,11 @@ struct ConnectionsView: View {
                             }
                         }.lineLimit(1)
                         HStack(spacing: 6) {
-                            if on && !problem {
+                            if on {
                                 Circle().fill(native ? Color(uiColor: sync ? .systemGreen : .systemGray) : sync ? Color(themed: "#7fe0b5") : Color(themed: "#8e8e9c"))
                                     .frame(width: 6, height: 6)
                             }
-                            Text(on && !detail.isEmpty && !problem ? detail : status).font(.app(size: native ? 13 : 12))
-                                .foregroundStyle(problem ? (native ? Color(uiColor: .systemOrange) : Color(themed: "#f5c26b")) : HomeStyle.secondary).lineLimit(1)
+                            Text(on && !detail.isEmpty ? detail : status).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
@@ -210,17 +195,17 @@ struct ConnectionsView: View {
                 .accessibilityLabel([tracker.name, isMain ? "Main" : nil, status, detail.isEmpty ? nil : detail].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityIdentifier("settings-" + tracker.rawValue)
             // Not signed in: one tap opens the service's own sign-in page right here.
-            if !on || problem, ServiceSignIn.supportsSheet(tracker.provider) {
+            if !on, ServiceSignIn.supportsSheet(tracker.provider) {
                 if native {
                     // Native: the same small button as every other row's ("Run", "Check").
-                    Button(signingIn == tracker ? "Opening…" : problem ? "Reconnect" : "Sign in") { Task { await signIn(tracker) } }
+                    Button(signingIn == tracker ? "Opening…" : "Sign in") { Task { await signIn(tracker) } }
                         .buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingIn != nil)
                         .accessibilityIdentifier(tracker.rawValue + "-quick-sign-in").padding(.trailing, on ? 0 : 14)
                 } else {
                 Button { Task { await signIn(tracker) } } label: {
                     Group {
                         if signingIn == tracker { ProgressView().controlSize(.small) }
-                        else { Text(problem ? "Reconnect" : "Sign in").font(.app(size: 13, weight: .semibold)).lineLimit(1) }
+                        else { Text("Sign in").font(.app(size: 13, weight: .semibold)).lineLimit(1) }
                     }.padding(.horizontal, 14).frame(height: 32).foregroundStyle(HomeStyle.chipText).background(HomeStyle.chip, in: Capsule())
                 }.buttonStyle(.plain).disabled(signingIn != nil).accessibilityIdentifier(tracker.rawValue + "-quick-sign-in").padding(.trailing, on ? 0 : 14)
                 }
@@ -255,16 +240,11 @@ struct ConnectionsView: View {
         let on = aniList.signedIn, sync = on && aniList.saving
         let native = ThemeStore.current.native
         let sent = aniListSync.lastSentAt.map { $0.formatted(.relative(presentation: .named)) }
-        let detail = on ? [aniList.username.map { "@" + $0 }, sync ? sent : "Sync off"].compactMap { $0 }.joined(separator: " · ") : "Not signed in"
+        let detail = on ? [TrackerLine.name(aniList.username), sync ? sent : "Sync off"].compactMap { $0 }.joined(separator: " · ") : "Not signed in"
         return HStack(spacing: 4) {
             NavigationLink(value: AppDestination.anilist) {
                 HStack(spacing: 14) {
-                    avatar(on ? aniList.avatar : nil, on: on)
-                        .overlay(alignment: .bottomTrailing) {
-                            BrandLogo(service: .anilist, size: native ? 18 : 20)
-                                .overlay(RoundedRectangle(cornerRadius: 20 * 0.225).strokeBorder(native ? Color(uiColor: .secondarySystemBackground) : Color(themed: "#111115"), lineWidth: 2))
-                                .offset(x: 4, y: 4)
-                        }.opacity(on ? 1 : 0.6)
+                    TrackerAvatar(brand: .anilist, path: on ? aniList.avatar : nil, size: native ? 42 : 46).opacity(on ? 1 : 0.6)
                     VStack(alignment: .leading, spacing: native ? 1 : 3) {
                         Text("AniList").font(.app(size: native ? 17 : 16, weight: native ? .semibold : .bold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                         HStack(spacing: 6) {
@@ -272,7 +252,7 @@ struct ConnectionsView: View {
                                 Circle().fill(native ? Color(uiColor: sync ? .systemGreen : .systemGray) : sync ? Color(themed: "#7fe0b5") : Color(themed: "#8e8e9c"))
                                     .frame(width: 6, height: 6)
                             }
-                            Text(detail).font(.app(size: native ? 13 : 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                            Text(detail).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
@@ -302,19 +282,6 @@ struct ConnectionsView: View {
         }
     }
 
-    /// Your picture on the service, or a plain person while it's unknown or you're not signed in.
-    private func avatar(_ path: String?, on: Bool) -> some View {
-        ZStack {
-            Circle().fill(ThemeStore.current.native ? Color(uiColor: .systemGray4) : Color(themed: "#2a2a31"))
-            Image(systemName: "person.fill").font(.app(size: 20)).foregroundStyle(ThemeStore.current.native ? Color.white : Color(themed: "#8e8e9c"))
-            // Account pictures live on each service's own host (not TMDB's), so they load directly.
-            if let path, let url = URL(string: path), url.scheme == "https" {
-                AsyncImage(url: url, transaction: Transaction(animation: .smooth(duration: 0.25))) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() } else { Color.clear }
-                }.clipShape(Circle())
-            }
-        }.frame(width: ThemeStore.current.native ? 42 : 46, height: ThemeStore.current.native ? 42 : 46)
-    }
     private func signIn(_ tracker: MainTracker) async {
         signingIn = tracker; note = nil
         defer { signingIn = nil }
@@ -362,7 +329,7 @@ struct ConnectionsView: View {
                 leading
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                    if !subtitle.isEmpty { Text(subtitle).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
+                    if !subtitle.isEmpty { Text(subtitle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
                 }
                 Spacer(minLength: 4)
                 if let value { Text(value).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }

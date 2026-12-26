@@ -429,6 +429,23 @@ extension JellyRecommender {
     }
 }
 
+// MARK: A library's All row
+
+extension JellyRecommender {
+    /// Titles from all over a library, others each day and the same all day; a film or show it holds twice comes once.
+    /// (Your own videos are each their own: "Clip 1" and "Clip 2" have the same words.)
+    static func mix(_ library: String, in index: JellyLibraryIndex, day: String = today, most: Int = 80) -> [JellyfinClient.Item] {
+        var copies = Set<String>()
+        return index.entries.filter { $0.library == library && copies.insert($0.tmdb == nil ? $0.item.Id : $0.duplicateKey).inserted }
+            .map { (rank: DailyOrder.rank($0.item.Id, day: day), item: $0.item) }.sorted { $0.rank < $1.rank }.prefix(most).map(\.item)
+    }
+    /// The row's own: none of those in Top picks under it, unless there's hardly anything else.
+    static func spread(_ mix: [JellyfinClient.Item], without top: Set<String>, most: Int = 20) -> [JellyfinClient.Item] {
+        let others = mix.filter { !top.contains($0.Id) }
+        return Array((others.count >= 6 ? others : others + mix.filter { top.contains($0.Id) }).prefix(most))
+    }
+}
+
 // MARK: A folder of your own videos
 
 extension JellyRecommender {

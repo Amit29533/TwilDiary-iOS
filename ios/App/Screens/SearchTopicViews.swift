@@ -79,7 +79,7 @@ struct SearchTopicShelf: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(topic.rawValue).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Text(topic.rawValue).shelfHeading()
                 Spacer()
                 SectionMoreLink(label: "See all " + topic.rawValue, value: SearchBrowseRoute.topics(topic),
                                 identifier: "search-topics-more-" + topic.rawValue)
@@ -88,7 +88,7 @@ struct SearchTopicShelf: View {
                 LazyHStack(spacing: Gap.item) {
                     ForEach(topic.tiles) { tile in
                         SearchTopicLink(tile: tile)
-                            .containerRelativeFrame(.horizontal) { width, _ in min(210, width * 0.44) }
+                            .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(210, width * 0.44) }
                     }
                 }.padding(.horizontal, 14)
             }.scrollIndicators(.hidden).padding(.horizontal, -14)

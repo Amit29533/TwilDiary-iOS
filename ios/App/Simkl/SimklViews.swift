@@ -1,176 +1,69 @@
 import SwiftUI
 import TwilDiaryCore
 
-/// Simkl's page: sign in, the "Also save my activity to Simkl" switch, what's waiting, what Simkl
-/// couldn't take, and "Disconnect and remove".
+/// Simkl's page: your account, how it compares with the diary, the options, what's waiting, what
+/// Simkl couldn't take, and signing out.
 struct SimklSettingsView: View {
+    @Environment(DiaryStore.self) private var store
     @State private var account = SimklAccount.shared
     @State private var mirror = SimklMirror.shared
-    @State private var others = TrackerPreviewStore.shared
-    @AppStorage("theme") private var theme = DiaryTheme.twilight
+    @State private var profiles = AccountProfiles.shared
     @Environment(\.webAuthenticationSession) private var webSession
     @State private var working = false
     @State private var message: String?
-    @State private var confirmRemove = false
 
-    /// "Paused until 5:35 am · 590 requests today": why it is waiting and how much of the day is used.
-    private var waitingDetail: String {
+    /// Why it's waiting ("Paused until 5:35 am") and how much of Simkl's day is used.
+    private var waitingDetail: String? {
+        if !account.signedIn { return "Sign in again to send" }
+        if !account.saving { return "Turn on Send my edits to Simkl" }
         let usage = SimklUsage.today()
         // Simkl's own count for the account when known ("222 of 500 today"), else TwilDiary's.
-        let today = ProviderQuota.daily(host: SimklAPI.quotaHost).map { "\($0.used.formatted()) of \($0.limit.formatted()) today" }
-            ?? "\(usage.count.formatted()) \(usage.count == 1 ? "request" : "requests") today"
-        if let wake = mirror.nextTry, wake.timeIntervalSinceNow > 600 {
-            return (usage.limitReachedAt != nil ? "Daily limit reached · resumes " : "Paused until ") + wake.diaryTime() + " · " + today
-        }
-        return today
+        let today = ProviderQuota.daily(host: SimklAPI.quotaHost).map { "\($0.used.formatted()) of \($0.limit.formatted()) requests today" }
+            ?? (usage.count > 0 ? usage.count.counted("request", "requests") + " today" : nil)
+        guard let wake = mirror.nextTry, wake.timeIntervalSinceNow > 600 else { return today }
+        return [(usage.limitReachedAt != nil ? "Daily limit reached · resumes " : "Paused until ") + wake.diaryTime(), today].compactMap { $0 }.joined(separator: " · ")
     }
     var body: some View {
+        let profile = account.signedIn ? profiles.account(.simkl) : nil
+        let waiting = mirror.queue.jobs.count
         EdgeToEdgeScroll {
-            VStack(alignment: .leading, spacing: ThemeStore.current.native ? 16 : 20) {
-                if ThemeStore.current.native {
-                    // Native: the same header and Account list as the other services' pages.
-                    SettingsServiceHeader(logo: .simkl, title: "Simkl", subtitle: account.signedIn ? (account.username.map { "@" + $0 } ?? "Signed in") : "",
-                                          badge: account.signedIn ? ("Connected", .good) : nil) {
-                        EmptyView()
-                    }
-                    if !account.signedIn {
-                        SettingsGroup(label: "Account") {
-                            SettingsRow(title: "Not signed in") {
-                                Button(working ? "Opening…" : "Sign in") { Task { await signIn() } }.buttonStyle(SettingsPillButtonStyle())
-                                    .disabled(working).accessibilityIdentifier("simkl-sign-in")
-                            }
-                        }
-                    }
-                } else {
-                SettingsGroup(label: "Account") {
-                    HStack(spacing: 14) {
-                        BrandLogo(service: .simkl, size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(account.signedIn ? (account.username.map { "@" + $0 } ?? "Signed in") : "Simkl")
-                                .font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                        }
-                        Spacer(minLength: 4)
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    TrackerAccountCard(brand: .simkl, signedIn: account.signedIn, account: TrackerLine.name(account.username ?? profile?.name), plan: profile?.plan, avatar: profile?.avatar,
+                                       line: TrackerLine.words(on: account.saving, sent: DiaryDate.parse(store.providerSettings.simkl.lastSyncedAt)), syncing: account.saving) {
                         if !account.signedIn {
-                            Button { Task { await signIn() } } label: {
-                                Text(working ? "Opening…" : "Sign in").font(.app(size: 14, weight: .bold)).foregroundStyle(WatchStyle.ink)
-                                    .padding(.horizontal, 14).frame(height: 34).background(WatchStyle.fill, in: Capsule())
-                            }.buttonStyle(.plain).disabled(working).accessibilityIdentifier("simkl-sign-in")
+                            Button(working ? "Opening…" : "Sign in") { Task { await signIn() } }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize()
+                                .disabled(working).accessibilityIdentifier("simkl-sign-in")
                         }
-                    }.padding(.horizontal, 15).frame(minHeight: 72)
-                }
+                    }.accessibilityIdentifier("simkl-account").task(id: account.signedIn) { if account.signedIn { await profiles.refresh(.simkl, store: store) } }
+                    if let message { SettingsFootnote(text: message) }
                 }
                 if account.signedIn {
-                    if !ThemeStore.current.native {
-                    SettingsGroup {
-                        HStack(spacing: 14) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Also save my activity to Simkl").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            }
-                            Spacer(minLength: 4)
-                            Toggle("", isOn: $account.saving).labelsHidden().tint(theme.accent).accessibilityIdentifier("simkl-saving")
-                        }.padding(.horizontal, 15).frame(minHeight: 64)
-                    }
-                    }
-                    if ThemeStore.current.native, !mirror.queue.jobs.isEmpty || mirror.lastProblem != nil {
-                        // Native: one row with the small button, and the bar under it.
-                        SettingsGroup(label: "Waiting") {
-                            SettingsRow(title: mirror.sending ? "Sending \(mirror.queue.jobs.count)…" : "\(mirror.queue.jobs.count) waiting", subtitle: waitingDetail) {
-                                Button("Send now") { Task { await mirror.sendNow() } }.buttonStyle(SettingsPillButtonStyle())
-                                    .disabled(mirror.sending || !account.saving)
-                            }
-                            if let fraction = mirror.sendFraction { SendProgressBar(fraction: fraction).padding(.horizontal, 16).padding(.bottom, 12) }
-                        }
-                        if let problem = mirror.lastProblem { SettingsFootnote(text: problem) }
-                    } else if !mirror.queue.jobs.isEmpty || mirror.lastProblem != nil {
-                        SettingsGroup(label: "Waiting") {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(mirror.sending ? "Sending \(mirror.queue.jobs.count)…" : "\(mirror.queue.jobs.count) waiting")
-                                        .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                    // Where it stands: paused until a time (Simkl's daily limit or a long wait), and today's requests.
-                                    Text(waitingDetail).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
-                                    if let fraction = mirror.sendFraction { SendProgressBar(fraction: fraction).padding(.top, 4) }
-                                }
-                                Spacer()
-                                Button("Send now") { Task { await mirror.sendNow() } }.font(.app(size: 14, weight: .semibold)).tint(theme.accent)
-                                    .disabled(mirror.sending || !account.saving)
-                            }.padding(.horizontal, 15).frame(minHeight: 56)
-                        }
-                        if let problem = mirror.lastProblem { SettingsFootnote(text: problem) }
-                    }
-                    if ThemeStore.current.native {
-                        TrackerPreviewPanel(tracker: .simkl, leadingOptions: AnyView(
-                            Toggle(isOn: $account.saving) { SettingsRowTitle("Also save my activity to Simkl", "").frame(maxWidth: .infinity, alignment: .leading) }
-                                .settingsRowFrame().accessibilityIdentifier("simkl-saving")), trailingOptions: AnyView(
-                            NavigationLink { ServiceLimitsView(tracker: .simkl) } label: {
-                                SettingsRow(title: "Account limits") { SettingsChevron() }
-                            }.buttonStyle(.plain).accessibilityIdentifier("simkl-account-limits")))
-                    } else {
-                        TrackerPreviewPanel(tracker: .simkl)
-                    }
-                    if others.simklWaiting > 0 {
-                        SettingsFootnote(text: "\(others.simklWaiting.formatted()) anime \(others.simklWaiting == 1 ? "episode is" : "episodes are") excluded until matched with Simkl.")
-                    }
-                    if !ThemeStore.current.native {
-                        NavigationLink { ServiceLimitsView(tracker: .simkl) } label: {
-                            SettingsRow(title: "Account limits") { SettingsChevron() }
-                                .modifier(SettingsCard())
-                        }.buttonStyle(.plain).accessibilityIdentifier("simkl-account-limits")
+                    TrackerPreviewPanel(tracker: .simkl, leadingOptions: [TrackerSendSwitch(name: "Simkl", id: "simkl-saving", on: $account.saving).trackerRow],
+                                        trailingOptions: [TrackerLimitsRow(id: "simkl") { ServiceLimitsView(tracker: .simkl) }.trackerRow])
+                }
+                if waiting > 0 || mirror.lastProblem != nil {
+                    TrackerWaiting(count: waiting, sending: mirror.sending, detail: waitingDetail, fraction: mirror.sendFraction, disabled: !account.canSend, id: "simkl") {
+                        Task { await mirror.sendNow() }
+                    } extra: {
+                        if let problem = mirror.lastProblem { TrackerNote(text: problem).padding(.horizontal, 16).padding(.bottom, 12) }
                     }
                 }
                 if !mirror.notKept.isEmpty {
-                    SettingsGroup(label: "Not kept on Simkl") {
-                        ForEach(Array(mirror.notKept.prefix(30).enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { SettingsDivider() }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.label).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                                Text(item.reason).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2)
-                                if let reply = item.reply, !reply.isEmpty {
-                                    // Simkl's own answer, for a closer look, folded away.
-                                    DisclosureGroup("Simkl’s answer") {
-                                        Text(reply).font(.app(size: 11, design: .monospaced)).foregroundStyle(HomeStyle.secondary).textSelection(.enabled)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }.font(.app(size: 12)).tint(HomeStyle.secondary)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 15).padding(.vertical, 10)
-                        }
-                        SettingsDivider()
-                        HStack {
-                            Button("Try again") { Task { await mirror.retryNotKept() } }.font(.app(size: 14, weight: .semibold)).tint(theme.accent)
-                                .frame(maxWidth: .infinity, minHeight: 48).disabled(!account.canSend || mirror.sending)
-                            Button("Clear this list") { mirror.clearNotKept() }.font(.app(size: 14, weight: .semibold)).tint(theme.accent)
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                        }
-                    }
+                    TrackerRefusals(label: "Not kept on Simkl", items: mirror.notKept.map { .init(id: $0.id, title: $0.label, reason: $0.reason, reply: $0.reply) },
+                                    retry: { Task { await mirror.retryNotKept() } }, retryDisabled: !account.canSend || mirror.sending) { mirror.clearNotKept() }
                 }
                 if !mirror.filedDifferently.isEmpty {
-                    SettingsGroup(label: "Check on Simkl") {
-                        ForEach(Array(mirror.filedDifferently.prefix(20).enumerated()), id: \.element.id) { index, item in
-                            if index > 0 { SettingsDivider() }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.label).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                                Text(item.reason).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2)
-                            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 15).padding(.vertical, 10)
-                        }
-                        SettingsDivider()
-                        Button("Clear this list") { mirror.clearFiledDifferently() }.font(.app(size: 14, weight: .semibold)).tint(theme.accent)
-                            .frame(maxWidth: .infinity, minHeight: 48)
+                    TrackerRefusals(label: "Check on Simkl", items: mirror.filedDifferently.map { .init(id: $0.id, title: $0.label, reason: $0.reason) }, clear: { mirror.clearFiledDifferently() })
+                }
+                if account.signedIn || waiting > 0 || !mirror.notKept.isEmpty {
+                    TrackerSignOut(name: "Simkl", id: "simkl-remove", note: "Also clears what’s waiting and kept here for Simkl. Nothing on Simkl changes.",
+                                   clearing: !account.signedIn, again: { Task { await signIn() } }) {
+                        account.removeEverything(); message = "Signed out of Simkl on this iPhone."
                     }
                 }
-                if let message { SettingsFootnote(text: message) }
-                if account.signedIn || !mirror.queue.jobs.isEmpty || !mirror.notKept.isEmpty {
-                    Button(role: .destructive) { confirmRemove = true } label: {
-                        Text("Disconnect and remove").font(.app(size: ThemeStore.current.native ? 17 : 15, weight: ThemeStore.current.native ? .regular : .semibold))
-                            .frame(maxWidth: .infinity, minHeight: ThemeStore.current.native ? 52 : 50)
-                    }.buttonStyle(.plain).foregroundStyle(.red).cardSurface(16)
-                        .accessibilityIdentifier("simkl-remove")
-                    SettingsFootnote(text: "Signs out and clears local Simkl data. Your Simkl account is unchanged.")
-                }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("Simkl").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
-            .confirmationDialog("Disconnect Simkl and remove what TwilDiary kept for it?", isPresented: $confirmRemove, titleVisibility: .visible) {
-                Button("Disconnect and remove", role: .destructive) { account.removeEverything(); message = "Simkl is disconnected and removed from this iPhone." }
-            }
+        }.diaryScreenBackground().diaryPageNavigation("Simkl")
             .task { await mirror.resume() }
     }
 
@@ -178,7 +71,10 @@ struct SimklSettingsView: View {
         working = true; message = nil
         defer { working = false }
         do {
-            if try await account.signIn(using: webSession) { message = "Signed in. Turn on “Also save my activity to Simkl” to start." }
+            if try await account.signIn(using: webSession) {
+                await profiles.refresh(.simkl, store: store, force: true)
+                message = account.saving ? "Signed in to Simkl." : "Signed in. Turn on Send my edits to Simkl to start."
+            }
         } catch { message = FriendlyError.message(error) }
     }
 }

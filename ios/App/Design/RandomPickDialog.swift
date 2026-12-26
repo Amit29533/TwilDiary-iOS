@@ -98,12 +98,12 @@ struct RandomPickDialog: View {
     private func pickCard(_ title: MediaTitle, compact: Bool) -> some View {
         HStack(spacing: compact ? 12 : 18) {
             Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: compact ? 85 : 115, height: compact ? 128 : 173)
-                .clipShape(RoundedRectangle(cornerRadius: 11)).shadow(color: .black.opacity(0.53), radius: 13, y: 10).rotationEffect(.degrees(-3))
+                .clipShape(RoundedRectangle(cornerRadius: Studio.corner(11))).shadow(color: .black.opacity(0.53), radius: 13, y: 10).rotationEffect(.degrees(-3))
             VStack(alignment: .leading, spacing: 10) {
                 Text("FROM YOUR COLLECTION").font(.app(size: 11)).tracking(0.77).foregroundStyle(theme.accent)
                 Text(title.name).font(.app(size: 19.2, weight: .bold)).tracking(-0.5).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("random-picked-name")
                 Text([title.year.map(String.init), title.categoryName].compactMap { $0 }.joined(separator: " · ")).font(.app(size: 13)).foregroundStyle(Color(themed: "#c5c0cf"))
-                Text(title.status.capitalized).font(.app(size: 12)).foregroundStyle(theme.accent)
+                Text(title.status.capitalized).font(.app(size: 13)).foregroundStyle(theme.accent)
                     .padding(.horizontal, 9).padding(.vertical, 4).background(theme.accent.opacity(0.0784), in: Capsule()).overlay(Capsule().strokeBorder(theme.accent.opacity(0.2667)))
             }.frame(maxWidth: .infinity, alignment: .leading)
         }.padding(.horizontal, compact ? 12 : 18).padding(.vertical, compact ? 20 : 26).frame(minHeight: 240)
@@ -114,7 +114,7 @@ struct RandomPickDialog: View {
                     LinearGradient(colors: [theme.pickVeil, Color(themed: "#0a090df2")], startPoint: .leading, endPoint: .trailing)
                     LinearGradient(colors: [Color(themed: "#08080d"), .clear], startPoint: .bottom, endPoint: .top)
                 }.allowsHitTesting(false)
-            }.clipShape(RoundedRectangle(cornerRadius: 17)).overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(HomeStyle.outline(0.125)))
+            }.clipShape(RoundedRectangle(cornerRadius: Studio.corner(17))).overlay(RoundedRectangle(cornerRadius: Studio.corner(17)).strokeBorder(HomeStyle.outline(0.125)))
     }
     private func choose() {
         guard !rolling else { return }

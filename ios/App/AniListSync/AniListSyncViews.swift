@@ -1,11 +1,11 @@
 import SwiftUI
 import TwilDiaryCore
 
-/// AniList's page under its header, laid out as Simkl's: Account (only while signed out), DIRECT
-/// FROM ANILIST (Preview, what Check read and what differs), OPTIONS (Also save, Make AniList
-/// match, Source of truth, Force Match, Compare with your diary, Account limits, notes, private),
-/// Waiting, Not kept, and Disconnect and remove.
-struct AniListSyncSection: View {
+/// AniList's page, as the other trackers': your account, how it compares with the diary, the
+/// options, what's waiting, what AniList wouldn't keep, and signing out. (Favourites ranks
+/// characters from the signed-in account, its name filled in at sign-in.)
+struct AniListSettingsView: View {
+    @AppStorage(AniListMostWatched.userKey) private var user = ""
     @State private var account = AniListSyncAccount.shared
     @State private var sync = AniListSync.shared
     @Environment(DiaryStore.self) private var store
@@ -13,181 +13,103 @@ struct AniListSyncSection: View {
     @State private var working = false
     @State private var message: String?
     @State private var confirmForce = false
-    @State private var confirmRemove = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if !account.signedIn {
-                SettingsGroup(label: "Account") {
-                    SettingsRow(title: "Not signed in") {
-                        Button(working ? "Opening…" : "Sign in") { Task { await signIn() } }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1)
-                            .disabled(working).accessibilityIdentifier("anilist-sync-sign-in")
+        EdgeToEdgeScroll {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    TrackerAccountCard(brand: .anilist, signedIn: account.signedIn, account: TrackerLine.name(account.username ?? (user.isEmpty ? nil : user)), avatar: account.avatar,
+                                       line: TrackerLine.words(on: account.saving, sent: sync.lastSentAt), syncing: account.saving) {
+                        if !account.signedIn {
+                            Button(working ? "Opening…" : "Sign in") { Task { await signIn() } }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize()
+                                .disabled(working).accessibilityIdentifier("anilist-sync-sign-in")
+                        }
+                    }.accessibilityIdentifier("anilist-account").task(id: account.signedIn) { if account.signedIn { await account.refreshProfile() } }
+                    if let message { SettingsFootnote(text: message) }
+                }
+                if account.signedIn {
+                    comparison
+                    TrackerOptions(rows: options)
+                }
+                if !sync.waiting.isEmpty || sync.lastProblem != nil {
+                    TrackerWaiting(count: sync.waiting.count, sending: sync.sending, detail: sync.lastProblem ?? (account.signedIn ? account.saving ? nil : "Turn on Send my edits to AniList" : "Sign in again to send"),
+                                   fraction: sync.progress.flatMap { $0.total > 0 ? Double($0.done) / Double($0.total) : nil }, disabled: !account.canSend, id: "anilist") {
+                        Task { await sync.resume(store: store) }
                     }
                 }
-            } else {
-                directPanel
-                optionsGroup
-            }
-            if !sync.waiting.isEmpty || sync.lastProblem != nil {
-                SettingsGroup(label: "Waiting") {
-                    SettingsRow(title: sync.sending ? "Sending \(sync.waiting.count.formatted())…" : "\(sync.waiting.count.formatted()) waiting",
-                                subtitle: sync.lastProblem) {
-                        Button("Send now") { Task { await sync.resume(store: store) } }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1)
-                            .disabled(sync.sending || !account.canSend)
-                    }
-                    if let progress = sync.progress, progress.total > 0 {
-                        SendProgressBar(fraction: Double(progress.done) / Double(progress.total)).padding(.horizontal, 16).padding(.bottom, 12)
+                if !sync.notKept.isEmpty {
+                    TrackerRefusals(label: "Not kept on AniList", items: sync.notKept.map { .init(id: $0.id, title: $0.label, reason: $0.reason) }, clear: { sync.clearNotKept() })
+                }
+                if account.signedIn || !sync.waiting.isEmpty || !sync.notKept.isEmpty {
+                    TrackerSignOut(name: "AniList", id: "anilist-sync-remove", note: "Also clears what’s waiting and kept here for AniList. Nothing on AniList changes.",
+                                   clearing: !account.signedIn, again: { Task { await signIn() } }) {
+                        account.removeEverything(); message = "Signed out of AniList on this iPhone."
                     }
                 }
+            }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
+        }.diaryScreenBackground().diaryPageNavigation("AniList")
+            .task { await sync.resume(store: store) }
+            .confirmationDialog(account.aniListWins ? "Bring AniList into your diary?" : "Make AniList exactly like your diary?", isPresented: $confirmForce, titleVisibility: .visible) {
+                Button("Force Match", role: account.aniListWins ? nil : .destructive) { sync.forceMatch(store: store) }
+            } message: {
+                Text(forceMessage)
             }
-            if !sync.notKept.isEmpty {
-                SettingsGroup(label: "Not kept on AniList") {
-                    ForEach(Array(sync.notKept.prefix(30).enumerated()), id: \.element.id) { index, item in
-                        if index > 0 { SettingsDivider() }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.label).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                            Text(item.reason).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
-                    }
-                    SettingsDivider()
-                    Button("Clear this list") { sync.clearNotKept() }.font(.app(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                }
-            }
-            if let message { SettingsFootnote(text: message) }
-            if account.signedIn || !sync.waiting.isEmpty || !sync.notKept.isEmpty {
-                Button(role: .destructive) { confirmRemove = true } label: {
-                    Text("Disconnect and remove").font(.app(size: 17)).frame(maxWidth: .infinity, minHeight: 52)
-                }.buttonStyle(.plain).foregroundStyle(.red).cardSurface(16).accessibilityIdentifier("anilist-sync-remove")
-                SettingsFootnote(text: "Signs out and clears local AniList data. Your AniList account is unchanged.")
-            }
-        }
-        .task { await sync.resume(store: store) }
-        .confirmationDialog(account.aniListWins ? "Bring AniList into your diary?" : "Make AniList exactly like your diary?", isPresented: $confirmForce, titleVisibility: .visible) {
-            Button("Force Match", role: account.aniListWins ? nil : .destructive) { sync.forceMatch(store: store) }
-        } message: {
-            Text(forceMessage)
-        }
-        .confirmationDialog("Disconnect AniList and remove what TwilDiary kept for it?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Disconnect and remove", role: .destructive) { account.removeEverything(); message = "AniList is disconnected and removed from this iPhone. Nothing on AniList changed." }
-        }
     }
 
-    // MARK: Direct from AniList (as Simkl's card)
+    // MARK: How it compares
 
-    private var directPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SettingsLabel(text: "Direct from AniList") {
-                SettingsBadge(text: "Preview", tone: .configured)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                if let progress = sync.lookupProgress, progress.total > 0 {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Looking up your anime on AniList: \(progress.done.formatted()) of \(progress.total.formatted())…")
-                            .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                        SendProgressBar(fraction: Double(progress.done) / Double(progress.total))
-                        Text("First lookup takes about 2 seconds per title. No edits sent.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
-                    }
-                } else if sync.checking {
-                    Text("Reading AniList…").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                }
-                if let stats = sync.readStats {
-                    Text("Read in \(stats.seconds < 10 ? String(format: "%.1f", stats.seconds) : String(Int(stats.seconds))) s · \(stats.requests.counted("request", "requests")) · progress, status, scores")
-                        .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                    Text(statusLine(stats)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
-                }
-                if let comparison = sync.comparison {
-                    if comparison.notLookedUp > 0 {
-                        Text(comparison.notLookedUp.counted("title", "titles") + " not looked up on AniList yet").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
-                    }
-                    if comparison.matches {
-                        Label("Matches your diary: " + comparison.matching.counted("entry", "entries"), systemImage: "checkmark.seal.fill")
-                            .font(.app(size: 17, weight: .semibold)).foregroundStyle(Color.accentColor)
-                    } else {
-                        Text("\(comparison.matching.formatted()) entries match. Differences:").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                        differences("Only in the diary", comparison.missing)
-                        differences("Progress, status or rating", comparison.different)
-                        differences("Only on AniList", comparison.onlyOnAniList)
-                    }
-                } else if !sync.checking {
-                    Text(sync.checkProblem ?? "Tap Check to compare.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
-                }
-                if let problem = sync.checkProblem, sync.comparison != nil {
-                    Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if let result = sync.lastResult {
-                    Label(result, systemImage: "checkmark").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(15).modifier(SettingsCard())
-        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("anilist-sync-direct")
+    private var standing: TrackerStanding {
+        if let progress = sync.lookupProgress, progress.total > 0 { return .reading("Finding your anime: \(progress.done.formatted()) of \(progress.total.formatted())") }
+        if sync.checking { return .reading("Reading AniList…") }
+        guard let compared = sync.comparison else { return .unread }
+        return compared.matches ? .matches : .differs(compared.missing.count + compared.different.count + compared.onlyOnAniList.count)
     }
-    private func statusLine(_ stats: AniListSync.ReadStats) -> String {
+    private var comparison: some View {
+        func kind(_ name: String, _ items: [AniListPlan.Difference]) -> TrackerDifference { TrackerDifference(name, items.map { ($0.title, $0.detail) }) }
+        let compared = sync.comparison
+        return TrackerComparison(info: sync.readStats.map(contents), id: "anilist-direct", standing: standing,
+                                 matching: compared.flatMap { $0.matching > 0 ? $0.matching.counted("entry matches", "entries match") : nil }, checked: sync.checkedAt,
+                                 kinds: sync.checking ? [] : compared.map { [kind("Only on AniList", $0.onlyOnAniList), kind("Only in the diary", $0.missing), kind("Progress, status, score", $0.different)] } ?? [],
+                                 fraction: sync.lookupProgress.flatMap { $0.total > 0 ? Double($0.done) / Double($0.total) : nil }, problem: sync.checkProblem) {
+            Task { await sync.check(store: store) }
+        } extra: {
+            if sync.lookupProgress != nil { TrackerNote(text: "The first time takes about 2 seconds per title. Nothing is sent.") }
+            if let compared, compared.notLookedUp > 0 { TrackerNote(text: compared.notLookedUp.counted("title", "titles") + " not looked up on AniList yet") }
+            if let result = sync.lastResult { TrackerNote(text: result, symbol: "checkmark") }
+        }
+    }
+    /// "On AniList: 214 entries, 151 completed, 12 watching." with how long the last read took.
+    private func contents(_ stats: AniListSync.ReadStats) -> String {
         var parts = [stats.entries.counted("entry", "entries")]
         for (status, word) in [("COMPLETED", "completed"), ("CURRENT", "watching"), ("PLANNING", "planned"), ("PAUSED", "on hold"), ("DROPPED", "dropped")] {
             if let count = stats.byStatus[status], count > 0 { parts.append("\(count.formatted()) \(word)") }
         }
-        return parts.joined(separator: " · ")
-    }
-    @ViewBuilder private func differences(_ name: String, _ items: [AniListPlan.Difference]) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(name): \(items.count.formatted())").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                ForEach(Array(items.prefix(3).enumerated()), id: \.offset) { _, item in
-                    Text("· \(item.title) — \(item.detail)").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
+        return "On AniList: " + parts.joined(separator: ", ") + ". Read in " + stats.seconds.formatted(.number.precision(.fractionLength(1))) + " s with " + stats.requests.counted("request", "requests") + "."
     }
 
-    // MARK: Options (Simkl's order)
+    // MARK: Options (the other trackers' order, then AniList's own two)
 
-    private var optionsGroup: some View {
-        let comparison = sync.comparison
-        let bringing = sync.adoptions.count
-        return SettingsGroup(label: "Options") {
-            Toggle(isOn: $account.saving) { SettingsRowTitle("Also save my activity to AniList", "").frame(maxWidth: .infinity, alignment: .leading) }
-                .settingsRowFrame().accessibilityIdentifier("anilist-sync-saving")
-            SettingsDivider()
-            SettingsRow(title: "Make AniList match", subtitle: comparison.map { $0.keysToSend.isEmpty ? "Nothing to send" : $0.keysToSend.count.counted("title", "titles") + " sent from your diary" } ?? "Check first") {
-                Button("Send") { sync.makeMatch(store: store) }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1)
-                    .disabled((comparison?.keysToSend.isEmpty ?? true) || sync.sending || !account.canSend)
-            }.accessibilityIdentifier("anilist-sync-make-match")
-            SettingsDivider()
-            SettingsRow(title: "Source of truth", subtitle: account.aniListWins ? "AniList wins" : "Your diary wins") {
-                Menu {
-                    Picker("Source of truth", selection: $account.aniListWins) {
-                        Text("Diary").tag(false)
-                        Text("AniList").tag(true)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(account.aniListWins ? "AniList" : "Diary").lineLimit(1)
-                        Image(systemName: "chevron.down").font(.app(size: 12, weight: .bold))
-                    }.font(.app(size: 17, weight: .semibold)).foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 16).frame(height: 40).background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                }.accessibilityIdentifier("anilist-sync-truth")
-            }
-            SettingsDivider()
-            SettingsRow(title: "Force Match", subtitle: account.aniListWins ? (comparison == nil ? "Bring AniList into your diary" : bringing.counted("title", "titles") + " brought into your diary") : "Make one side exactly like the other") {
-                Button("Run") { confirmForce = true }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1)
-                    .disabled(comparison == nil || sync.sending || sync.checking || (account.aniListWins ? bringing == 0 : (comparison?.matches ?? true) || !account.canSend))
-            }.accessibilityIdentifier("anilist-sync-force")
-            SettingsDivider()
-            SettingsRow(title: "Compare with your diary") {
-                Button(sync.checking ? "Reading…" : "Check") { Task { await sync.check(store: store) } }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1)
-                    .disabled(sync.checking)
-            }.accessibilityIdentifier("anilist-sync-compare")
-            SettingsDivider()
-            NavigationLink { AniListLimitsView() } label: {
-                SettingsRow(title: "Account limits") { SettingsChevron() }
-            }.buttonStyle(.plain).accessibilityIdentifier("anilist-account-limits")
-            SettingsDivider()
-            Toggle(isOn: $account.sendNotes) { SettingsRowTitle("Send my notes", "").frame(maxWidth: .infinity, alignment: .leading) }
-                .settingsRowFrame().accessibilityIdentifier("anilist-sync-notes")
-            SettingsDivider()
-            Toggle(isOn: $account.keepPrivate) { SettingsRowTitle("Keep entries private on AniList", "").frame(maxWidth: .infinity, alignment: .leading) }
-                .settingsRowFrame().accessibilityIdentifier("anilist-sync-private")
+    private var options: [AnyView] {
+        let comparison = sync.comparison, bringing = sync.adoptions.count
+        var rows = [TrackerSendSwitch(name: "AniList", id: "anilist-sync-saving", on: $account.saving).trackerRow,
+                    Toggle(isOn: $account.sendNotes) { SettingsRowTitle("Send my notes", "").frame(maxWidth: .infinity, alignment: .leading) }
+                        .settingsRowFrame().accessibilityIdentifier("anilist-sync-notes").trackerRow,
+                    Toggle(isOn: $account.keepPrivate) { SettingsRowTitle("Keep entries private", "").frame(maxWidth: .infinity, alignment: .leading) }
+                        .settingsRowFrame().accessibilityIdentifier("anilist-sync-private").trackerRow]
+        if let keys = comparison?.keysToSend, !keys.isEmpty {
+            rows.append(SettingsRow(title: "Make AniList match", subtitle: keys.count.counted("title", "titles") + " sent from your diary") {
+                Button("Send") { sync.makeMatch(store: store) }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize()
+                    .disabled(sync.sending || !account.canSend).accessibilityIdentifier("anilist-sync-make-match")
+            }.trackerRow)
         }
+        rows.append(TrackerTruthRow(name: "AniList", id: "anilist-sync-truth", service: $account.aniListWins).trackerRow)
+        let blocked = comparison == nil || sync.sending || sync.checking || (account.aniListWins ? bringing == 0 : (comparison?.matches ?? true) || !account.canSend)
+        rows.append(SettingsRow(title: "Force Match", subtitle: comparison == nil ? "Check first" : account.aniListWins ? bringing.counted("title", "titles") + " brought into your diary" : "Make AniList the same as your diary") {
+            Button("Run") { confirmForce = true }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize().disabled(blocked)
+                .accessibilityIdentifier("anilist-sync-force")
+        }.trackerRow)
+        rows.append(TrackerLimitsRow(id: "anilist") { AniListLimitsView() }.trackerRow)
+        return rows
     }
     private var forceMessage: String {
         if account.aniListWins {
@@ -211,7 +133,7 @@ struct AniListSyncSection: View {
         working = true; message = nil
         defer { working = false }
         do {
-            if try await account.signIn(using: webSession) { message = "Signed in. Enable “Also save my activity to AniList” to sync anime." }
+            if try await account.signIn(using: webSession) { message = account.saving ? "Signed in to AniList." : "Signed in. Turn on Send my edits to AniList to start." }
         } catch { message = FriendlyError.message(error) }
     }
 }
@@ -236,6 +158,6 @@ struct AniListLimitsView: View {
                     }
                 }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("Account limits").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.diaryScreenBackground().diaryPageNavigation("AniList limits")
     }
 }

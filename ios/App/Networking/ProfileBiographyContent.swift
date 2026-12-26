@@ -45,6 +45,11 @@ struct ProfileWebsiteLink: Identifiable, Hashable {
     let asset: String?
     let symbol: String
     var id: String { url.absoluteString }
+    /// Each site once, in the order given.
+    static func once(_ links: [ProfileWebsiteLink]) -> [ProfileWebsiteLink] {
+        var seen = Set<String>()
+        return links.filter { seen.insert($0.id).inserted }
+    }
     init?(url: URL, title: String) {
         guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""), let host = url.host?.lowercased(), !host.isEmpty else { return nil }
         self.url = url
@@ -97,6 +102,11 @@ enum ProfileDate {
                 formatter.dateFormat = input
                 if let date = formatter.date(from: value) { formatter.dateFormat = output; return formatter.string(from: date) }
             }
+        }
+        // "1943-06-00", "1943-00-00": what is known of it.
+        let parts = value.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) }
+        if parts.count == 3, value.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil, let year = parts[0], year > 0 {
+            return partial(year: year, month: parts[1].flatMap { (1...12).contains($0) ? $0 : nil }, day: nil) ?? String(year)
         }
         return value
     }

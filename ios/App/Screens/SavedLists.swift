@@ -155,7 +155,7 @@ struct SavedListsSection: View {
             .frame(width: 48, height: 48).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(list.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                if let detail = list.detail { Text(detail).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+                if let detail = list.detail { Text(detail).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.app(size: 13, weight: .semibold)).foregroundStyle(.tertiary)

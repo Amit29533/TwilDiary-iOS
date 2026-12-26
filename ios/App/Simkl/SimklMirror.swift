@@ -165,7 +165,7 @@ struct SimklPause: Codable, Equatable, Sendable {
     mutating func lift() { if !asked { until = nil } }
 }
 
-/// Copies what you do in TwilDiary to Simkl when "Also save my activity to Simkl" is on.
+/// Copies what you do in TwilDiary to Simkl when "Send my edits to Simkl" is on.
 @MainActor @Observable final class SimklMirror {
     static let shared = SimklMirror()
     private(set) var queue: SimklQueue
@@ -1232,7 +1232,7 @@ struct SimklPause: Codable, Equatable, Sendable {
         let count = total > waiting ? "\((total - waiting).formatted()) of \(total.formatted()) sent · \(waiting.formatted()) waiting"
             : "\(waiting.formatted()) \(waiting == 1 ? "change" : "changes") waiting"
         if !SimklAccount.shared.signedIn { return (count + " · paused: sign in to Simkl again to send", true) }
-        if !SimklAccount.shared.saving { return (count + " · paused: turn on “Also save my activity to Simkl” to send", true) }
+        if !SimklAccount.shared.saving { return (count + " · paused: turn on “Send my edits to Simkl” to send", true) }
         if sending { return ("Sending · " + count, false) }
         if let wake = nextTry, wake.timeIntervalSinceNow > 60 {
             let time = wake.diaryTime()
@@ -1276,3 +1276,14 @@ struct SimklPause: Codable, Equatable, Sendable {
         queue = SimklQueue(); notKept = []; filedDifferently = []; matches = [:]; lookups = Lookups(); external = [:]; placements = [:]; lastProblem = nil
     }
 }
+
+#if DEBUG
+extension SimklMirror {
+    /// The screen tests' sample account (see TrackerSamples). Nothing is saved, and nothing goes: it waits two hours.
+    func sample(waiting: [SimklJob], notKept: [SimklNotKept], filed: [SimklNotKept]) {
+        queue = SimklQueue()
+        for job in waiting { var later = job; later.notBefore = .now.addingTimeInterval(7_200); queue.add(later) }
+        self.notKept = notKept; filedDifferently = filed
+    }
+}
+#endif

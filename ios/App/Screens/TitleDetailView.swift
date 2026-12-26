@@ -365,11 +365,11 @@ struct TitleDetailView: View {
                 HStack(spacing: 6) {
                     Circle().frame(width: 5, height: 5)
                     Text(location.evidence == "present" ? "Available" : location.evidence == "unavailable" ? "Drive offline" : location.evidence == "missing" ? "Not available" : "Not confirmed")
-                }.font(.app(size: 12.8)).foregroundStyle(Color(themed: location.evidence == "present" ? "#9edbc4" : "#e7ca90"))
+                }.font(.app(size: 13)).foregroundStyle(Color(themed: location.evidence == "present" ? "#9edbc4" : "#e7ca90"))
             }
             Text(location.path).font(.app(size: 12, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
-                Text(location.fileCount.counted("file", "files") + " · \(location.deviceName)").font(.app(size: 12.8)).foregroundStyle(.secondary)
+                Text(location.fileCount.counted("file", "files") + " · \(location.deviceName)").font(.app(size: 13)).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Button { UIPasteboard.general.string = location.path; copiedLocation = location.id } label: { DiaryIcon(name: copiedLocation == location.id ? "check" : "copy", size: 16).frame(width: 44, height: 44) }
                     .buttonStyle(.plain).accessibilityLabel("Copy path for " + title.name).accessibilityValue(copiedLocation == location.id ? "Copied" : "Copy")
@@ -562,15 +562,15 @@ struct TitleDetailView: View {
                 }
             }
             let toWatch = episodes.filter { !seen.contains($0.id) }.count
-            SlimSwitch(segments: [
-                NativeSegment(value: EpisodeFilter.all, title: "All \(episodes.count)", id: "episodes-filter-all"),
-                NativeSegment(value: EpisodeFilter.watched, title: "Watched \(episodes.count - toWatch)", id: "episodes-filter-watched", dimmed: toWatch == episodes.count),
-                NativeSegment(value: EpisodeFilter.toWatch, title: "To watch \(toWatch)", id: "episodes-filter-towatch", dimmed: toWatch == 0)
+            UnderlinedTabs(tabs: [
+                NativeSegment(value: EpisodeFilter.all, title: "All", id: "episodes-filter-all", count: episodes.count),
+                NativeSegment(value: EpisodeFilter.watched, title: "Watched", id: "episodes-filter-watched", count: episodes.count - toWatch, dimmed: toWatch == episodes.count),
+                NativeSegment(value: EpisodeFilter.toWatch, title: "To watch", id: "episodes-filter-towatch", count: toWatch, dimmed: toWatch == 0)
             ], selection: Binding(get: { episodeFilter }, set: { filter in
                 guard filter != episodeFilter else { return }
                 resetEpisodeAnchor()
                 episodeFilter = filter
-            })).padding(.bottom, episodesGrid ? 12 : 4)
+            }), small: true).padding(.bottom, episodesGrid ? 12 : 4)
             Group {
                 if !seasonCanEdit(title), !preparingSeason, seasonLoadError == nil { Button("Load season episodes") { Task { await store.loadSeason(title, number: season); await loadCard(title) } }.buttonStyle(.glass).disabled(store.writesBlocked) }
                 if let seasonLoadError { RetryNotice(message: seasonLoadError) { Task { await prepareSeason(title, force: true) } } }
@@ -753,7 +753,7 @@ struct TitleDetailView: View {
                     if !editing { Task { await saveRating(value: ratingField.draft) } }
                 }.haptic(.selection, trigger: ratingField.draft).accessibilityLabel("Your rating out of 10").accessibilityIdentifier("title-rating-slider")
                 Text("10").foregroundStyle(.secondary)
-            }.font(.app(size: 12))
+            }.font(.app(size: 13))
             if ratingField.conflict != nil {
                 fieldConflict("Your rating changed elsewhere.", useSaved: { ratingField.useSaved() }, keepDraft: { ratingField.keepDraft() })
             }
@@ -878,7 +878,7 @@ struct NotesEditor: View {
                     Button("Done") { focused = false }.font(.app(size: 15, weight: .semibold)).tint(accent)
                         .frame(minHeight: 44).padding(.leading, 8).accessibilityIdentifier("notes-keyboard-done")
                 }
-            }.font(.caption)
+            }.font(.footnote)
         }
     }
 }

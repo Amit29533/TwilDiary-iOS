@@ -198,16 +198,7 @@ struct LibraryView: View {
         EdgeToEdgeScroll {
             VStack(spacing: 0) {
                 if !selecting { libraryHeader }
-                let picker = CategoryPicker(selection: Binding(get: { category }, set: { category = $0 }))
-                ViewThatFits(in: .horizontal) {
-                    if ThemeStore.current.native {
-                        picker
-                    } else {
-                        picker.fixedSize(horizontal: true, vertical: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    ScrollView(.horizontal) { picker }.scrollIndicators(.hidden)
-                }
+                CategoryPicker(selection: Binding(get: { category }, set: { category = $0 }))
                 statusChips
                 sortRow
                 if activeFilterCount > 0 && !selecting {
@@ -353,7 +344,7 @@ struct LibraryView: View {
         }.padding(.horizontal, 14)
     }
     private func ratingStatus(_ message: String) -> some View {
-        Text(message).font(.app(size: 12)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10)
+        Text(message).font(.app(size: 13)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.bottom, 10)
     }
     /// Names the filters that hide everything and clears them in one tap.
     private var noMatches: some View {
@@ -429,7 +420,7 @@ struct LibraryView: View {
         Button(action: action) { barLabel(name, icon: icon, color: color) }.buttonStyle(.plain).frame(maxWidth: .infinity).accessibilityIdentifier(identifier)
     }
     private func barLabel(_ name: String, icon: String, color: Color) -> some View {
-        VStack(spacing: 3) { DiaryIcon(name: icon, size: 20); Text(name).font(.app(size: 12, weight: .medium)) }
+        VStack(spacing: 3) { DiaryIcon(name: icon, size: 20); Text(name).font(.app(size: 13, weight: .medium)) }
             .foregroundStyle(color).frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
     }
     private func prepareReview(_ change: CollectionChange) { let titles = filtered.filter { selected.contains($0.id) }; if !titles.isEmpty { review = CollectionReview(titles: titles, change: change) } }
@@ -745,12 +736,12 @@ struct LibraryListRow: View {
     var body: some View {
         let score = store.publicScore(title, source: ratingSource)
         HStack(spacing: 12) {
-            Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 7))
+            Artwork(path: title.poster, title: title.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8)))
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(Color(themed: "#f3f0f7")).lineLimit(1)
-                Text(([title.year.map(String.init), title.categoryName, title.genres.first]).compactMap { $0 }.joined(separator: " · ")).font(.app(size: 12)).foregroundStyle(Color(themed: "#a09aa9")).lineLimit(1)
+                Text(([title.year.map(String.init), title.categoryName, title.genres.first]).compactMap { $0 }.joined(separator: " · ")).font(.app(size: 13)).foregroundStyle(Color(themed: "#a09aa9")).lineLimit(1)
                 HStack(spacing: 6) {
-                    Text(title.status.capitalized).font(.app(size: 12, weight: .medium)).foregroundStyle(Color(themed: "#c5c0cf"))
+                    Text(title.status.capitalized).font(.app(size: 13, weight: .medium)).foregroundStyle(Color(themed: "#c5c0cf"))
                         .padding(.horizontal, 8).frame(minHeight: 24).overlay(Capsule().strokeBorder(HomeStyle.outline(0.16)))
                     if let score {
                         Label("\(ratingSource.label) \(score.formatted(.number.precision(.fractionLength(1))))", systemImage: "star.fill")
@@ -795,12 +786,7 @@ struct GlanceView: View {
                     header
 
                     let categoryCounts = Dictionary(uniqueKeysWithValues: LibraryCategory.allCases.map { item in (item, watching.filter { item.includes($0) }.count) })
-                    if ThemeStore.current.native {
-                        // Native: a segmented control as wide as the screen; a sideways scroll would shrink it to its labels.
-                        CategoryPicker(selection: $category, counts: categoryCounts)
-                    } else {
-                        ScrollView(.horizontal) { CategoryPicker(selection: $category, counts: categoryCounts) }.scrollIndicators(.hidden)
-                    }
+                    CategoryPicker(selection: $category, counts: categoryCounts)
                     HStack(spacing: 10) {
                         Menu {
                             Picker("Order", selection: sort) { ForEach(GlanceSort.allCases, id: \.self) { Text($0.label).tag($0) } }

@@ -256,7 +256,7 @@ struct EpisodeBeside: View {
             HStack(spacing: 10) {
                 if !forward { picture }
                 VStack(alignment: forward ? .trailing : .leading, spacing: 1) {
-                    Text(forward ? "Next" : "Previous").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                    Text(forward ? "Next" : "Previous").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     Text(episode?.heading ?? "None").font(.app(size: 13.5, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(2).multilineTextAlignment(forward ? .trailing : .leading)
                 }.frame(maxWidth: .infinity, alignment: forward ? .trailing : .leading)
                 if forward { picture }

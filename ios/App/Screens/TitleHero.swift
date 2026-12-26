@@ -90,10 +90,10 @@ struct TitleHero<Ratings: View>: View {
             // Design: a 112 × 168 poster (radius 16, white 12 % hairline), the text column 14 pt to its
             // right starting 8 pt below the poster's top.
             HStack(alignment: .top, spacing: 14) {
-                Artwork(path: poster, title: name, initialsOnly: false).frame(width: 112, height: 168).clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.12), lineWidth: HomeStyle.hairline))
+                Artwork(path: poster, title: name, initialsOnly: false).frame(width: 112, height: 168).clipShape(RoundedRectangle(cornerRadius: Studio.corner(16)))
+                    .overlay(RoundedRectangle(cornerRadius: Studio.corner(16)).strokeBorder(HomeStyle.outline(0.12), lineWidth: HomeStyle.hairline))
                     .shadow(color: .black.opacity(0.6), radius: 14, y: 10)
-                    .contentShape(RoundedRectangle(cornerRadius: 16)).fullScreenArtwork(poster, title: name)
+                    .contentShape(RoundedRectangle(cornerRadius: Studio.corner(16))).fullScreenArtwork(poster, title: name)
                     .accessibilityIdentifier("title-hero-poster")
                 VStack(alignment: .leading, spacing: 0) {
                     Text(name).font(.app(size: 26, weight: .bold)).tracking(-0.52).foregroundStyle(HomeStyle.primary)
@@ -114,7 +114,7 @@ struct TitleHero<Ratings: View>: View {
                                     badge.padding(.vertical, 12).padding(.horizontal, 4).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain).padding(.vertical, -12)
-                                .accessibilityLabel("Parental Guide, rated " + rating)
+                                .accessibilityLabel("Parental guide, rated " + rating)
                                 .accessibilityIdentifier("title-age-guide")
                             } else { badge }
                         }

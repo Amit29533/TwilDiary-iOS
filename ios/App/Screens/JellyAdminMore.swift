@@ -136,7 +136,7 @@ struct JellyAdminUsersPage: View {
                     }
                     .padding(.horizontal, 14).frame(height: 44).modifier(SettingsCard())
                     ForEach(shown) { user in row(user) }
-                    if let notice { Text(notice).font(.footnote).foregroundStyle(HomeStyle.secondary).padding(.horizontal, 4) }
+                    if let notice { Text(notice).font(.footnote).foregroundStyle(HomeStyle.secondary).noteUnderCard() }
                 } else if let failure {
                     RetryNotice(message: failure) { Task { await load() } }
                 } else {
@@ -221,7 +221,7 @@ struct JellyAdminUsersPage: View {
         .frame(width: 48, height: 48).clipShape(Circle()).accessibilityHidden(true)
     }
     private func mark(_ text: String, _ symbol: String, _ color: Color) -> some View {
-        Label(text, systemImage: symbol).font(.app(size: 12, weight: .semibold)).foregroundStyle(color)
+        Label(text, systemImage: symbol).font(.app(size: 13, weight: .semibold)).foregroundStyle(color)
             .padding(.horizontal, 9).frame(height: 26).background(color.opacity(0.14), in: Capsule())
     }
 
@@ -434,7 +434,7 @@ struct JellyAdminActivityPage: View {
             }
             Spacer(minLength: 8)
             if let date = JellyAdmin.date(entry.Date) {
-                Text(DateParsers.relative.localizedString(for: date, relativeTo: .now)).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                Text(DateParsers.relative.localizedString(for: date, relativeTo: .now)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 12).accessibilityElement(children: .combine)

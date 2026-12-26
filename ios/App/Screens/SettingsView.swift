@@ -209,7 +209,7 @@ struct SettingsView: View {
                 Text("\(Text("TwilDiary \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0") · ").foregroundStyle(HomeStyle.secondary))\(Text("About and licenses").fontWeight(.semibold).foregroundStyle(HomeStyle.chipText))")
                     .font(.app(size: 13)).frame(maxWidth: .infinity, minHeight: 44)
             }.accessibilityIdentifier("settings-about")
-            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.center)
+            Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).multilineTextAlignment(.center)
             Button { confirmSignOut = true } label: {
                 Text("Sign out").font(.app(size: 15, weight: .bold)).foregroundStyle(Color(themed: "#ffb3c0"))
                     .frame(maxWidth: .infinity, minHeight: 52).pillSurface(border: nil)
@@ -225,16 +225,10 @@ struct SettingsView: View {
     /// With no server sign-in, the diary is the service's: reading it, sending your edits, or synced.
     private var diarySyncState: String {
         if !store.isPreview {
-            let activity = SyncActivity.shared
-            let anime = AniListSync.shared
             let phase = SyncPhase.current(store)
-            if activity.storageError != nil || JellyDiaryQueue.shared.storageError != nil || store.outboxDamaged || phase == .attention { return "Needs attention" }
-            if (AniListSyncAccount.shared.signedIn && anime.comparison?.matches == false) ||
-                MainTracker.allCases.contains(where: { tracker in
-                    guard store.providerSettings.config(for: tracker.provider).isAuthenticated else { return false }
-                    let report = tracker == .trakt ? TraktDirectStore.shared.report : TrackerPreviewStore.shared.reports[tracker]
-                    return report?.comparison.matches == false
-                }) { return "Needs attention" }
+            // Only for what Sync Centre shows: a card there that failed or conflicts, or its warning.
+            if SyncActivity.shared.storageError != nil || JellyDiaryQueue.shared.storageError != nil || store.outboxDamaged
+                || phase == .attention || SyncCentreItem.hasDifferences(store) { return "Needs attention" }
             switch phase {
             case .syncing where !store.loading && !store.busy: return "Syncing…"
             case .waiting: return "Edits pending"
@@ -286,7 +280,7 @@ struct SettingsView: View {
     private func statTile(_ value: Int, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value.formatted()).font(.app(size: 20, weight: .bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+            Text(label).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
         }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 59, alignment: .leading)
             .background(HomeStyle.round, in: RoundedRectangle(cornerRadius: 14))
             .accessibilityElement(children: .combine)
@@ -391,7 +385,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.app(size: ThemeStore.current.native ? 17 : 15, weight: ThemeStore.current.native ? .regular : .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                 // Native: no explanation on the list (owner); the row's own page explains.
-                if let subtitle, !ThemeStore.current.native { Text(subtitle).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true) }
+                if let subtitle, !ThemeStore.current.native { Text(subtitle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true) }
             }.layoutPriority(1)
             Spacer(minLength: 4)
             // The value gives way (one line, …) before the title wraps.
@@ -501,9 +495,7 @@ struct TMDBConnectionView: View {
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
         }
         .diaryScreenBackground()
-        .navigationTitle("TMDB")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+        .diaryPageNavigation("TMDB")
         .task { await check() }
     }
 
@@ -551,7 +543,6 @@ struct ExternalProviderConnectionView: View {
     /// TwilDiary's own app client IDs from the server (Settings → APIs), for "Sign in with …".
     @State private var apps: ProviderApps?
     @State private var signingIn = false
-    @State private var confirmTraktSignOut = false
     @State private var legacyReview: (ids: Set<String>, direct: Set<String>, destination: String)?
     /// MDBList's code to approve on mdblist.com, while waiting for approval.
     @State private var approval: ProviderDeviceSignIn.Authorization?
@@ -593,112 +584,107 @@ struct ExternalProviderConnectionView: View {
         store.outbox.pending(for: provider).count + (tracker.flatMap { TrackerPreviewStore.shared.pending[$0]?.count } ?? 0)
     }
 
+    /// In the page's own order, as every tracker's: your account, how it compares, the options, what's
+    /// waiting, your own key, signing out.
     var body: some View {
+        let signedIn = self.signedIn
         EdgeToEdgeScroll {
             VStack(alignment: .leading, spacing: 16) {
-                headerCard
-                connectCard
-                let native = ThemeStore.current.native
-                if (currentConfig.isAuthenticated || pendingOutboxCount > 0) && !(native && currentConfig.isAuthenticated && tracker != nil) { sendEditsCard }
+                accountCard
+                if !signedIn && appClientId == nil { setup }
                 if currentConfig.isAuthenticated, let tracker {
-                    if native {
-                        // Native: one Options list, as Trakt's page: Send my edits, the actions, Account limits.
-                        TrackerPreviewPanel(tracker: tracker, leadingOptions: AnyView(sendEditsRows), trailingOptions: tracker == .trakt ? nil : AnyView(
-                            NavigationLink { ServiceLimitsView(tracker: tracker) } label: {
-                                SettingsRow(title: "Account limits") { SettingsChevron() }
-                            }.buttonStyle(.plain).accessibilityIdentifier("\(tracker.rawValue)-account-limits")))
-                    } else {
-                        TrackerPreviewPanel(tracker: tracker)
-                    }
+                    TrackerPreviewPanel(tracker: tracker, leadingOptions: [TrackerSendSwitch(name: displayName, id: "\(provider.rawValue)-enable-toggle", on: sending).trackerRow],
+                                        trailingOptions: provider == .trakt
+                                        ? [NavigationLink(value: AppDestination.trakt) { SettingsRow(title: "Trakt page") { SettingsChevron() } }.buttonStyle(.plain).accessibilityIdentifier("trakt-open-page").trackerRow]
+                                        : [TrackerLimitsRow(id: tracker.rawValue) { ServiceLimitsView(tracker: tracker) }.trackerRow])
                 }
-                if currentConfig.isAuthenticated, let tracker, tracker != .trakt, !native {
-                    NavigationLink { ServiceLimitsView(tracker: tracker) } label: {
-                        SettingsRow(title: "Account limits") { SettingsChevron() }
-                            .modifier(SettingsCard())
-                    }.buttonStyle(.plain).accessibilityIdentifier("\(tracker.rawValue)-account-limits")
-                }
+                if pendingOutboxCount > 0 { waitingCard }
                 ownKeySection
+                if signedIn || currentConfig.hasCredentials {
+                    TrackerSignOut(name: displayName, id: "\(provider.rawValue)-sign-out", note: "Edits still waiting go when you sign in again. Nothing on \(displayName) changes.",
+                                   again: signIn, action: signOut)
+                }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
         }
         .diaryScreenBackground()
-        .navigationTitle(displayName)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+        .diaryPageNavigation(displayName)
         .onAppear { loadFromStore() }
         .task { await loadApps() }
         .onDisappear { signInTask?.cancel(); signInTask = nil }
-        .alert("Sign out of Trakt on this iPhone? Pending edits stay queued until you sign in again.", isPresented: $confirmTraktSignOut) {
-            Button("Sign out", role: .destructive) { Task { if await store.signOutTraktOnPhone() { loadFromStore(); statusMessage = "Signed out of Trakt." } else { errorMessage = store.error } } }
-            Button("Cancel", role: .cancel) {}
+    }
+
+    private var signedIn: Bool { provider == .trakt ? store.traktSignedInOnPhone : currentConfig.isAuthenticated }
+    /// Whether your edits go to this service.
+    private var sending: Binding<Bool> {
+        Binding(get: { enabled }, set: { on in
+            enabled = on
+            if on { loggingMethod = .serverAndDirectAPI }
+            persistDraft()
+        })
+    }
+    private func signIn() {
+        if let id = appClientId ?? ProfileText.line(signInAppID) { startSignIn(id) } else {
+            errorMessage = "Paste your \(displayName) client ID below."
+            appIDFocused = true
         }
+    }
+    private func signOut() {
+        statusMessage = nil; errorMessage = nil; deviceSession = nil
+        if provider == .trakt {
+            Task { if await store.signOutTraktOnPhone() { loadFromStore(); statusMessage = "Signed out of Trakt." } else { errorMessage = store.error } }
+        } else if store.updateProviderConfig(ExternalProviderConfig(provider: provider)) {
+            // Its name and picture go too: the next account isn't this one.
+            if let tracker { AccountProfiles.shared.forget(tracker) }
+            loadFromStore(); statusMessage = "Signed out of \(displayName) on this iPhone."
+        } else { errorMessage = store.error }
     }
 
     private var tracker: MainTracker? {
         switch provider { case .trakt: .trakt; case .mdblist: .mdblist; case .wetrakr: .wetrakr; case .simkl: .simkl; case .cloudflare: nil }
     }
 
-    /// One switch: whether your edits go to this service, and what's still on its way.
-    private var sendEditsCard: some View { sendEditsRows.modifier(SettingsCard()) }
-    private var sendEditsRows: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Toggle(isOn: $enabled) {
-                VStack(alignment: .leading, spacing: ThemeStore.current.native ? 1 : 2) {
-                    Text("Send my edits to \(displayName)").font(.app(size: ThemeStore.current.native ? 17 : 15, weight: ThemeStore.current.native ? .regular : .semibold)).foregroundStyle(HomeStyle.primary)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }.toggleStyle(SettingsToggleStyle()).settingsRowFrame()
-                .onChange(of: enabled) { _, on in if on { loggingMethod = .serverAndDirectAPI }; persistDraft() }
-                .accessibilityIdentifier("\(provider.rawValue)-enable-toggle")
-            if pendingOutboxCount > 0 {
-                let waiting = store.outbox.pending(for: provider)
-                let legacy = waiting.filter { $0.destinations?[provider.rawValue] == nil }
-                let direct = (tracker.flatMap { TrackerPreviewStore.shared.pending[$0] } ?? []).filter { $0.destination == nil }.compactMap(\.id)
-                let count = legacy.count + direct.count
-                if let destination = DiaryStore.destination(currentConfig) {
-                    if count > 0 {
-                        Button("Review \(count) older edits") {
-                            legacyReview = (Set(legacy.map(\.id)), Set(direct), destination)
-                        }
-                        .alert("Send these \(count) older edits to the current \(displayName) account?",
-                               isPresented: Binding(get: { legacyReview != nil }, set: { if !$0 { legacyReview = nil } }), presenting: legacyReview) { review in
-                            Button("Send") {
-                                do {
-                                    if !review.ids.isEmpty { try store.confirmLegacyEdits(review.ids, for: provider, destination: review.destination) }
-                                    if let tracker, !review.direct.isEmpty {
-                                        try TrackerPreviewStore.shared.confirmLegacy(tracker, ids: review.direct, destination: review.destination, store: store)
-                                    }
-                                    Task { await store.flushDirectProviders() }
-                                } catch { errorMessage = FriendlyError.message(error) }
-                            }
-                            Button("Cancel", role: .cancel) {}
-                        } message: { _ in Text("These edits predate account tracking. Send only if they belong to this account.") }
-                    }
-                    if waiting.contains(where: { entry in
-                        guard let saved = entry.destinations?[provider.rawValue] else { return false }
-                        return saved != destination
-                    }) {
-                        Text("Some edits are waiting for the original connection.").font(.footnote)
-                    }
-                }
+    /// Edits still on their way to it.
+    private var waitingCard: some View {
+        let waiting = store.outbox.pending(for: provider)
+        let legacy = waiting.filter { $0.destinations?[provider.rawValue] == nil }
+        let direct = (tracker.flatMap { TrackerPreviewStore.shared.pending[$0] } ?? []).filter { $0.destination == nil }.compactMap(\.id)
+        let older = legacy.count + direct.count
+        let destination = DiaryStore.destination(currentConfig)
+        let elsewhere = destination != nil && waiting.contains { entry in entry.destinations?[provider.rawValue].map { $0 != destination } ?? false }
+        return TrackerWaiting(count: pendingOutboxCount, sending: syncing, detail: elsewhere ? "Some wait for the account they were made for" : signedIn ? nil : "Sign in again to send",
+                              disabled: !currentConfig.isAuthenticated, id: provider.rawValue, send: sendNow) {
+            if older > 0, let destination {
                 SettingsDivider()
-                HStack {
-                    Text("\(pendingOutboxCount) waiting to send").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
-                        .accessibilityIdentifier("\(provider.rawValue)-outbox-count")
-                    Spacer()
-                    Button(syncing ? "Sending…" : "Send now") {
-                        Task {
-                            syncing = true; defer { syncing = false }
-                            errorMessage = nil; statusMessage = nil
-                            if let tracker, !(TrackerPreviewStore.shared.pending[tracker] ?? []).isEmpty {
-                                TrackerPreviewStore.shared.flush(tracker, store: store)
+                SettingsRow(title: "\(older.formatted()) from before", subtitle: "Made before accounts were kept apart") {
+                    Button("Review") { legacyReview = (Set(legacy.map(\.id)), Set(direct), destination) }.buttonStyle(SettingsPillButtonStyle(outlined: true)).lineLimit(1).fixedSize()
+                }
+                .alert("Send these \(older) older edits to the current \(displayName) account?",
+                       isPresented: Binding(get: { legacyReview != nil }, set: { if !$0 { legacyReview = nil } }), presenting: legacyReview) { review in
+                    Button("Send") {
+                        do {
+                            if !review.ids.isEmpty { try store.confirmLegacyEdits(review.ids, for: provider, destination: review.destination) }
+                            if let tracker, !review.direct.isEmpty {
+                                try TrackerPreviewStore.shared.confirmLegacy(tracker, ids: review.direct, destination: review.destination, store: store)
                             }
-                            await store.flushDirectProviders()
-                            let pending = store.outbox.pending(for: provider)
-                            if pendingOutboxCount == 0 { statusMessage = "Everything reached \(displayName)." }
-                            else { errorMessage = "\(pendingOutboxCount) still waiting. " + (pending.first?.lastError ?? "") }
-                        }
-                    }.buttonStyle(SettingsPillButtonStyle()).disabled(syncing || !currentConfig.isAuthenticated).accessibilityIdentifier("\(provider.rawValue)-sync-now")
-                }.padding(.horizontal, 15).padding(.vertical, 10)
+                            Task { await store.flushDirectProviders() }
+                        } catch { errorMessage = FriendlyError.message(error) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in Text("These edits predate account tracking. Send only if they belong to this account.") }
             }
+        }
+    }
+    private func sendNow() {
+        Task {
+            syncing = true; defer { syncing = false }
+            errorMessage = nil; statusMessage = nil
+            if let tracker, !(TrackerPreviewStore.shared.pending[tracker] ?? []).isEmpty {
+                TrackerPreviewStore.shared.flush(tracker, store: store)
+            }
+            await store.flushDirectProviders()
+            let pending = store.outbox.pending(for: provider)
+            if pendingOutboxCount == 0 { statusMessage = "Everything reached \(displayName)." }
+            else { errorMessage = "\(pendingOutboxCount) still waiting. " + (pending.first?.lastError ?? "") }
         }
     }
 
@@ -720,37 +706,20 @@ struct ExternalProviderConnectionView: View {
         }
     }
 
-    /// Two ways in: sign in to the service, or (below) your own API key or token.
-    @ViewBuilder private var connectCard: some View {
-        if ThemeStore.current.native { nativeConnect } else { classicConnect }
-    }
-    /// Native: an Account list as iOS Settings: who you're signed in as with a small Sign in button,
-    /// Sign out in red, and the one-time setup as rows only while it's needed.
-    private var nativeConnect: some View {
-        let isTrakt = provider == .trakt
-        let signedIn = isTrakt ? store.traktSignedInOnPhone : currentConfig.isAuthenticated
-        let appId = appClientId ?? ProfileText.line(signInAppID)
-        let needsSetup = appClientId == nil
-        let developer = isTrakt ? "https://trakt.tv/oauth/applications" : provider == .wetrakr ? "https://api.wetrakr.com/" : provider == .simkl ? "https://simkl.com/settings/developer/" : "https://mdblist.com/developer/"
-        let setupInfo: String? = !needsSetup ? nil : isTrakt
-            ? "At trakt.tv/oauth/applications, add \(ProviderWebSignIn.redirect(for: .trakt)) as a redirect URI. Paste your client ID here."
-            : provider == .mdblist
-            ? "Create a Device Code app on MDBList’s developer page. No redirect needed. Paste the client ID here or in All keys."
-            : provider == .wetrakr
-            ? "In WeTrakr → Settings → API, create an app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the app key here."
-            : "Create a \(displayName) V2 mobile app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the client ID here or in All keys."
+    /// Who you are there, or Sign in; MDBList's code to approve while it waits for one.
+    private var accountCard: some View {
+        let profile = signedIn ? tracker.flatMap { AccountProfiles.shared.account($0) } : nil
         return VStack(alignment: .leading, spacing: 8) {
-            SettingsGroup(label: "Account", info: setupInfo) {
-                SettingsRow(title: signedIn ? (currentConfig.username.map { "@" + $0 } ?? "Signed in") : "Not signed in") {
-                    Button(signingIn ? "Signing in…" : signedIn ? "Sign in again" : "Sign in") {
-                        if let appId { startSignIn(appId) } else {
-                            errorMessage = "Paste your \(displayName) client ID below."
-                            appIDFocused = true
-                        }
-                    }.buttonStyle(SettingsPillButtonStyle()).lineLimit(1).disabled(signingIn).accessibilityIdentifier("\(provider.rawValue)-sign-in")
-                }.accessibilityElement(children: .contain).accessibilityIdentifier(isTrakt ? "trakt-sign-in-state" : "\(provider.rawValue)-account")
-                if let approval {
-                    SettingsDivider()
+            TrackerAccountCard(brand: brand, signedIn: signedIn, account: TrackerLine.name(currentConfig.username ?? profile?.name), plan: profile?.plan, avatar: profile?.avatar,
+                               line: TrackerLine.words(on: currentConfig.enabled, sent: DiaryDate.parse(currentConfig.lastSyncedAt)), syncing: currentConfig.enabled) {
+                if !signedIn {
+                    Button(signingIn ? "Signing in…" : "Sign in", action: signIn).buttonStyle(SettingsPillButtonStyle()).lineLimit(1).fixedSize()
+                        .disabled(signingIn).accessibilityIdentifier("\(provider.rawValue)-sign-in")
+                }
+            }.accessibilityIdentifier("\(provider.rawValue)-account")
+                .task(id: signedIn) { if signedIn, let tracker { await AccountProfiles.shared.refresh(tracker, store: store) } }
+            if let approval {
+                SettingsGroup {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Approve TwilDiary on \(displayName) with this code:").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                         Text(approval.userCode).font(.app(size: 26, weight: .bold, design: .monospaced)).textSelection(.enabled)
@@ -761,142 +730,31 @@ struct ExternalProviderConnectionView: View {
                         }
                     }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if needsSetup {
-                    SettingsDivider()
-                    TextField("\(displayName) app client ID", text: $signInAppID).font(.app(size: 17, design: .monospaced))
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($appIDFocused).submitLabel(.go).onSubmit { if let id = ProfileText.line(signInAppID) { startSignIn(id) } }
-                        .settingsRowFrame().accessibilityIdentifier("\(provider.rawValue)-sign-in-app-id")
-                    SettingsDivider()
-                    Link(destination: URL(string: developer)!) {
-                        SettingsRow(title: isTrakt ? "Trakt app settings" : "\(displayName) developer page") {
-                            Image(systemName: "arrow.up.right").font(.app(size: 14, weight: .semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
-                        }
-                    }.buttonStyle(.plain)
-                }
-                if isTrakt {
-                    SettingsDivider()
-                    NavigationLink(value: AppDestination.trakt) { SettingsRow(title: "Trakt page") { SettingsChevron() } }
-                        .buttonStyle(.plain).accessibilityIdentifier("trakt-open-page")
-                }
-                if isTrakt && signedIn {
-                    SettingsDivider()
-                    Button { confirmTraktSignOut = true } label: {
-                        Text("Sign out of Trakt").font(.app(size: 17)).foregroundStyle(Color(uiColor: .systemRed))
-                            .frame(maxWidth: .infinity, alignment: .leading).settingsRowFrame().contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("trakt-sign-out")
-                }
             }
-            messages.padding(.horizontal, 16)
+            messages.noteUnderCard()
         }
     }
-    private var classicConnect: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SettingsLabel(text: "Connect") { EmptyView() }
-            VStack(alignment: .leading, spacing: 12) {
-                switch provider {
-                case .trakt:
-                    // Signed in on this iPhone: Trakt's own page, PKCE, tokens in the Keychain; the
-                    // server isn't involved. A sign-in made earlier through the server still works.
-                    let onPhone = store.traktSignedInOnPhone
-                    let appId = appClientId ?? ProfileText.line(signInAppID)
-                    Text(onPhone ? "Signed in on this iPhone\(currentConfig.username.map { " as @" + $0 } ?? "")."
-                         : "Sign in on Trakt and come straight back.")
-                        .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("trakt-sign-in-state")
-                    Button {
-                        if let appId { startSignIn(appId) } else {
-                            errorMessage = "Paste your Trakt client ID below."
-                            appIDFocused = true
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if signingIn { ProgressView().controlSize(.small) } else { Image(systemName: "person.crop.circle.badge.checkmark") }
-                            Text(signingIn ? "Signing in…" : onPhone ? "Sign in again" : "Sign in with Trakt").lineLimit(1)
-                        }.frame(maxWidth: .infinity)
-                    }.buttonStyle(SettingsPrimaryButtonStyle()).disabled(signingIn).accessibilityIdentifier("trakt-sign-in")
-                    if onPhone {
-                        Button(role: .destructive) { confirmTraktSignOut = true } label: {
-                            Text("Sign out of Trakt").frame(maxWidth: .infinity)
-                        }.buttonStyle(SettingsDestructiveButtonStyle()).accessibilityIdentifier("trakt-sign-out")
-                    }
-                    NavigationLink(value: AppDestination.trakt) { SettingsLinkLabel(text: "Open the Trakt page") }
-                        .accessibilityIdentifier("trakt-open-page")
-                    SettingsDivider().padding(.horizontal, -15).padding(.vertical, 4)
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("One-time setup").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                            Spacer(minLength: 8)
-                            SettingsInfoButton(text: "At trakt.tv/oauth/applications, add \(ProviderWebSignIn.redirect(for: .trakt)) on a new redirect URI line.")
-                        }
-                        Text("Your Trakt app needs the redirect \(ProviderWebSignIn.redirect(for: .trakt)).")
-                            .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
-                        if appClientId == nil {
-                            TextField("Trakt app client ID", text: $signInAppID).settingsField(monospaced: true)
-                                .focused($appIDFocused)
-                                .submitLabel(.go).onSubmit { if let id = ProfileText.line(signInAppID) { startSignIn(id) } }
-                                .accessibilityIdentifier("trakt-sign-in-app-id")
-                        }
-                        Link(destination: URL(string: "https://trakt.tv/oauth/applications")!) { SettingsLinkLabel(text: "Open Trakt’s app settings") }
-                    }
-                case .mdblist, .wetrakr, .simkl:
-                    // Web sign-in is always offered: with TwilDiary's app ID from your server, or one
-                    // you paste here once (a free \(displayName) app with redirect twildiary://auth/…).
-                    let appId = appClientId ?? ProfileText.line(signInAppID)
-                    Button {
-                        if let appId { startSignIn(appId) } else {
-                            errorMessage = "Paste your \(displayName) app ID below."
-                            appIDFocused = true
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if signingIn { ProgressView().controlSize(.small) } else { Image(systemName: "globe") }
-                            Text(signingIn ? "Signing in…" : currentConfig.connection == .signIn && currentConfig.isAuthenticated ? "Sign in again" : "Sign in with \(displayName)")
-                        }.frame(maxWidth: .infinity)
-                    }.buttonStyle(SettingsPrimaryButtonStyle()).disabled(signingIn).accessibilityIdentifier("\(provider.rawValue)-sign-in")
-                    if let approval {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Approve TwilDiary on \(displayName) with this code:").font(.caption).foregroundStyle(.secondary)
-                            Text(approval.userCode).font(.app(size: 26, weight: .bold, design: .monospaced)).textSelection(.enabled)
-                                .accessibilityIdentifier("\(provider.rawValue)-user-code")
-                            HStack(spacing: 10) {
-                                Button("Open \(displayName)") { openURL(approval.verificationURLComplete ?? approval.verificationURL) }
-                                    .buttonStyle(.diarySecondary)
-                                Button("Cancel", role: .cancel) { signInTask?.cancel(); self.approval = nil; signingIn = false }
-                                    .buttonStyle(.diarySecondary)
-                            }.font(.subheadline)
-                            Text("Return here after approval to finish signing in.").font(.caption).foregroundStyle(.secondary)
-                        }.padding(12).background(HomeStyle.round, in: RoundedRectangle(cornerRadius: 14))
-                    }
-                    if appClientId == nil {
-                        SettingsDivider().padding(.horizontal, -15).padding(.vertical, 4)
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("One-time setup").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                                Spacer(minLength: 8)
-                                SettingsInfoButton(text: provider == .mdblist
-                                    ? "Create a Device Code app on MDBList’s developer page. No redirect needed. Paste the client ID here or in All keys."
-                                    : provider == .wetrakr
-                                    ? "In WeTrakr → Settings → API, create an app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the app key here."
-                                    : "Create a \(displayName) V2 mobile app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the client ID here or in All keys.")
-                            }
-                            Text(apps == nil ? "Checking for TwilDiary’s \(displayName) app…" : "Paste your \(displayName) client ID.")
-                                .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("\(provider.rawValue)-sign-in-unavailable")
-                            TextField("\(displayName) app client ID", text: $signInAppID).settingsField(monospaced: true)
-                                .focused($appIDFocused)
-                                .submitLabel(.go).onSubmit { if let id = ProfileText.line(signInAppID) { startSignIn(id) } }
-                                .accessibilityIdentifier("\(provider.rawValue)-sign-in-app-id")
-                            Link(destination: URL(string: provider == .wetrakr ? "https://api.wetrakr.com/" : provider == .simkl ? "https://simkl.com/settings/developer/" : "https://mdblist.com/developer/")!) {
-                                SettingsLinkLabel(text: "Open \(displayName)’s developer page")
-                            }
-                        }
-                    }
-                case .cloudflare:
-                    EmptyView()
+    /// The one-time setup, only while this copy of TwilDiary has no app ID for the service.
+    private var setup: some View {
+        let developer = provider == .trakt ? "https://trakt.tv/oauth/applications" : provider == .wetrakr ? "https://api.wetrakr.com/" : provider == .simkl ? "https://simkl.com/settings/developer/" : "https://mdblist.com/developer/"
+        let info = provider == .trakt
+            ? "At trakt.tv/oauth/applications, add \(ProviderWebSignIn.redirect(for: .trakt)) as a redirect URI. Paste your client ID here."
+            : provider == .mdblist
+            ? "Create a Device Code app on MDBList’s developer page. No redirect needed. Paste the client ID here or in All keys."
+            : provider == .wetrakr
+            ? "In WeTrakr → Settings → API, create an app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the app key here."
+            : "Create a \(displayName) V2 mobile app with redirect \(ProviderWebSignIn.redirect(for: provider)). Paste the client ID here or in All keys."
+        return SettingsGroup(label: "One-time setup", info: info) {
+            TextField("\(displayName) app client ID", text: $signInAppID).font(.app(size: 17, design: .monospaced))
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .focused($appIDFocused).submitLabel(.go).onSubmit { if let id = ProfileText.line(signInAppID) { startSignIn(id) } }
+                .settingsRowFrame().accessibilityIdentifier("\(provider.rawValue)-sign-in-app-id")
+            SettingsDivider()
+            Link(destination: URL(string: developer)!) {
+                SettingsRow(title: provider == .trakt ? "Trakt app settings" : "\(displayName) developer page") {
+                    Image(systemName: "arrow.up.right").font(.app(size: 14, weight: .semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
                 }
-                messages
-            }.padding(15).frame(maxWidth: .infinity, alignment: .leading).modifier(SettingsCard())
+            }.buttonStyle(.plain)
         }
     }
     private var appClientId: String? {
@@ -994,24 +852,13 @@ struct ExternalProviderConnectionView: View {
 
     @ViewBuilder private var messages: some View {
         if let statusMessage {
-            Text(statusMessage).font(.caption).foregroundStyle(.mint).fixedSize(horizontal: false, vertical: true)
+            Text(statusMessage).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("\(provider.rawValue)-status-message")
         }
         if let errorMessage {
-            Text(errorMessage).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            Text(errorMessage).font(.app(size: 13)).foregroundStyle(Color(uiColor: .systemOrange)).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("\(provider.rawValue)-error-message")
         }
-    }
-
-    private var headerCard: some View {
-        let badge = currentConfig.statusBadge
-        let tone: SettingsTone = badge == "Connected" ? .good : badge == "Configured" ? .configured : .plain
-        return SettingsServiceHeader(logo: brand, title: displayName, subtitle: currentConfig.username.map { "@" + $0 } ?? "",
-                                     badge: provider == .trakt && !store.traktSignedInOnPhone ? nil : (badge, tone)) {
-            if let lastSync = currentConfig.lastSyncedAt, let date = DiaryDate.parse(lastSync) {
-                Text("Last sent \(date.diaryTime(date: .abbreviated))").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
-            }
-        }.accessibilityIdentifier("\(provider.rawValue)-status-badge")
     }
 
     private var apiSettingsCard: some View {
@@ -1019,7 +866,7 @@ struct ExternalProviderConnectionView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if provider == .mdblist {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("MDBList API Key (apikey)").font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
+                        Text("API key").font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
                         SecureField("Paste your MDBList API key", text: $apiKey)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -1028,8 +875,8 @@ struct ExternalProviderConnectionView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Client ID (\(provider.rawValue)-api-key)")
-                            .font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
+                        Text("Client ID")
+                            .font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
                         TextField("Your \(displayName) Client ID", text: $clientId)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -1037,8 +884,8 @@ struct ExternalProviderConnectionView: View {
                             .accessibilityIdentifier("\(provider.rawValue)-client-id-field")
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("OAuth Access Token (Bearer)")
-                            .font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
+                        Text("Access token")
+                            .font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
                         SecureField("Paste your access token", text: $accessToken)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -1047,7 +894,7 @@ struct ExternalProviderConnectionView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Account username (optional)").font(.app(size: 12, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
+                    Text("Username (optional)").font(.app(size: 13, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
                     TextField("username", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -1076,16 +923,6 @@ struct ExternalProviderConnectionView: View {
                     .buttonStyle(SettingsPillButtonStyle(outlined: true))
                     .disabled(testing || !draftConfig().hasCredentials)
                     .accessibilityIdentifier("\(provider.rawValue)-test-button")
-
-                    if currentConfig.hasCredentials {
-                        Button("Disconnect", role: .destructive) {
-                            enabled = false; clientId = ""; apiKey = ""; accessToken = ""; username = ""
-                            deviceSession = nil; statusMessage = nil; errorMessage = nil
-                            store.updateProviderConfig(ExternalProviderConfig(provider: provider))
-                        }
-                        .buttonStyle(SettingsPillButtonStyle(outlined: true))
-                        .accessibilityIdentifier("\(provider.rawValue)-disconnect-button")
-                    }
 
                     if provider == .trakt && !clientId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         Button("Sign in with PIN") {
@@ -1218,9 +1055,9 @@ struct ExternalProviderConnectionView: View {
 struct AboutView: View {
     var body: some View {
         EdgeToEdgeScroll { VStack(alignment: .leading, spacing: 24) {
-            VStack(spacing: 12) { BrandMark().fill(.tint).frame(width: 54, height: 54); Text("TwilDiary").font(.title.bold()); Text("Your stories, at your pace.").foregroundStyle(.secondary); Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0") · Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")").font(.caption) }.frame(maxWidth: .infinity).diaryPanel()
-            VStack(alignment: .leading, spacing: 16) { Text("Attribution & licenses").font(.title2.bold()); Text("Movie & television data").font(.headline); Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.subheadline).foregroundStyle(.secondary); Link("The Movie Database ↗", destination: URL(string: "https://www.themoviedb.org")!); Text("Trakt").font(.headline); Text("Trakt syncs watches, ratings and watchlists with your permission. Review changes before applying them.").font(.subheadline).foregroundStyle(.secondary); Link("Trakt ↗", destination: URL(string: "https://trakt.tv")!); Text("Icons").font(.headline); Text("Lucide icons are provided under the ISC license.").font(.subheadline).foregroundStyle(.secondary) }.diaryPanel()
-            if let url = Bundle.main.url(forResource: "Lucide-LICENSE", withExtension: "txt"), let license = try? String(contentsOf: url, encoding: .utf8) { DisclosureGroup("Lucide ISC license") { Text(license).font(.caption).textSelection(.enabled).padding(.top, 12) }.diaryPanel() }
-        }.padding(16) }.diaryScreenBackground().navigationTitle("About").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+            VStack(spacing: 12) { BrandMark().fill(.tint).frame(width: 54, height: 54); Text("TwilDiary").font(.title.bold()); Text("Your stories, at your pace.").foregroundStyle(.secondary); Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0") · Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")").font(.footnote) }.frame(maxWidth: .infinity).diaryPanel()
+            VStack(alignment: .leading, spacing: 16) { Text("Attribution & licenses").font(.title2.bold()); Text("Movie & television data").font(.headline); Text("This product uses the TMDB API but is not endorsed or certified by TMDB.").font(.subheadline).foregroundStyle(.secondary); Link("The Movie Database ↗", destination: URL(string: "https://www.themoviedb.org")!); Text("Trakt").font(.headline); Text("Trakt syncs watches, ratings and watchlists with your permission. Review changes before applying them.").font(.subheadline).foregroundStyle(.secondary); Link("Trakt ↗", destination: URL(string: "https://trakt.tv")!); Text("Icons").font(.headline); Text("Lucide icons are provided under the ISC license.").font(.subheadline).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading).diaryPanel()
+            if let url = Bundle.main.url(forResource: "Lucide-LICENSE", withExtension: "txt"), let license = try? String(contentsOf: url, encoding: .utf8) { DisclosureGroup("Lucide ISC license") { Text(license).font(.footnote).textSelection(.enabled).padding(.top, 12) }.diaryPanel() }
+        }.padding(16) }.diaryScreenBackground().diaryPageNavigation("About")
     }
 }

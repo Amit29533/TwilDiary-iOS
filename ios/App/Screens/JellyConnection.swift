@@ -31,7 +31,7 @@ struct JellyConnectionGroups: View {
                     SettingsDivider()
                     JellySettingsRows.button("Add a server", accent: accent) { adding = true }.accessibilityIdentifier("jellyspace-add-server")
                 }
-                if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
+                if let problem { Text(problem).font(.footnote).foregroundStyle(.secondary).noteUnderCard() }
             }
             if !home.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
@@ -50,7 +50,7 @@ struct JellyConnectionGroups: View {
                         JellySettingsRows.button(checking ? "Checking…" : "Save", accent: accent) { Task { await saveAway() } }
                             .disabled(checking || typed.trimmingCharacters(in: .whitespaces) == away).accessibilityIdentifier("jellyspace-away-save")
                     }
-                    Text(notice ?? "JellySpace uses whichever address answers, home first.").font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    Text(notice ?? "JellySpace uses whichever address answers, home first.").font(.footnote).foregroundStyle(.secondary).noteUnderCard()
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
@@ -59,7 +59,7 @@ struct JellyConnectionGroups: View {
                     SettingsDivider()
                     JellySettingsRows.choice("On mobile data", $cellular, JellyQuality.allCases.map { ($0.title, $0) })
                 }
-                Text("Below Original, your server converts bigger files as you watch. AetherEngine only.").font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4)
+                Text("Below Original, your server converts bigger files as you watch. AetherEngine only.").font(.footnote).foregroundStyle(.secondary).noteUnderCard()
             }
             SettingsGroup(label: "Downloads") {
                 NavigationLink(value: JellyDownloadsRoute()) {
@@ -162,7 +162,7 @@ struct JellyNearbyServers: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(finder.looking ? "Looking on your Wi-Fi…" : "No servers found on your Wi-Fi").font(.app(size: 15)).foregroundStyle(HomeStyle.secondary)
                 if !finder.looking {
-                    Text("Local Network must be on for TwilDiary in iPhone Settings.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                    Text("Local Network must be on for TwilDiary in iPhone Settings.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                 }
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -180,7 +180,7 @@ struct JellyNearbyServers: View {
                 Image(systemName: "server.rack").font(.app(size: 17, weight: .medium)).foregroundStyle(HomeStyle.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(server.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
-                    Text(verbatim: server.address.absoluteString).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                    Text(verbatim: server.address.absoluteString).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                 }.lineLimit(1)
                 Spacer(minLength: 0)
                 if added { Text("Added").font(.app(size: 13, weight: .medium)).foregroundStyle(HomeStyle.secondary) }

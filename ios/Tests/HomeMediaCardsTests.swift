@@ -24,6 +24,40 @@ final class HomeMediaCardsTests: XCTestCase {
         return try XCTUnwrap(result)
     }
 
+    // MARK: Explore, Canvas and Cines
+
+    /// Their pictures come from the diary, are others each day, and never leave a button empty for long.
+    @MainActor func testTheThreeButtonsPictures() throws {
+        func title(_ id: Int, poster: Bool = true, wide: Bool = true) throws -> MediaTitle {
+            var object: [String: Any] = ["id": "t\(id)", "name": "T\(id)", "category": "movie", "overview": "", "genres": [], "status": "planned", "favorite": false, "notes": ""]
+            if poster { object["poster"] = "/p\(id).jpg" }; if wide { object["backdrop"] = "/b\(id).jpg" }
+            return try JSONDecoder().decode(MediaTitle.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        let titles = try (1...30).map { try title($0) }, trailers = (1...6).map { "/trailer\($0).jpg" }
+        let first = ShortcutPictures.make(titles, planned: [titles[4], titles[9]], trailers: trailers, day: "2026-12-25")
+        XCTAssertEqual(first.explore, ["/b5.jpg"], "the title at the top of Explore")
+        XCTAssertEqual(Set(first.canvas).count, 3); XCTAssertTrue(first.canvas.allSatisfy { $0.hasPrefix("/p") })
+        XCTAssertEqual(first.cines.count, 1); XCTAssertTrue(trailers.contains(first.cines[0]))
+        XCTAssertEqual(first, ShortcutPictures.make(titles, planned: [titles[4], titles[9]], trailers: trailers, day: "2026-12-25"), "the same all day")
+        let days = (1...9).map { ShortcutPictures.make(titles, planned: [], trailers: trailers, day: "2026-12-0\($0)") }
+        XCTAssertGreaterThan(Set(days.map(\.explore)).count, 4); XCTAssertGreaterThan(Set(days.map(\.canvas)).count, 6); XCTAssertGreaterThan(Set(days.map(\.cines)).count, 2)
+        // Today's pick has no wide picture: the next one's.
+        XCTAssertEqual(ShortcutPictures.make(titles, planned: [try title(40, wide: false), titles[2]], trailers: [], day: "a").explore, ["/b3.jpg"])
+        // Cines not opened yet: a title of yours, not Explore's.
+        let fresh = ShortcutPictures.make(titles, planned: [], trailers: [], day: "a")
+        XCTAssertEqual(fresh.cines.count, 1); XCTAssertNotEqual(fresh.cines, fresh.explore)
+        XCTAssertEqual(ShortcutPictures.make([], planned: [], trailers: [], day: "a"), ShortcutPictures(), "an empty diary has none")
+        // The rest of Explore's cover changes from day to day too: the same seven came every day.
+        var workspace = Workspace(); workspace.titles = titles
+        let covers = (1...9).map { ExploreContent.heroPicks(workspace, day: "2026-12-0\($0)").dropFirst().map(\.id) }
+        XCTAssertGreaterThan(Set(covers).count, 7); XCTAssertGreaterThan(Set(covers.flatMap { $0 }).count, 20, "most titles get their turn")
+        // Cines remembers a few, one a title, and forgets a hidden one.
+        var lines: [String] = []
+        for n in 1...20 { lines = CinesMemory.adding("/a\(n)|x.jpg", of: "tv:\(n)", to: lines) }
+        XCTAssertEqual(lines.count, 12); XCTAssertEqual(lines.last, "tv:20|/a20|x.jpg")
+        XCTAssertEqual(CinesMemory.adding("/new.jpg", of: "tv:15", to: lines).filter { $0.hasPrefix("tv:15|") }, ["tv:15|/new.jpg"])
+    }
+
     /// A poster opens its title inside its tab, so the tab bar stays and each tab keeps its place.
     @MainActor func testAPosterOpensInsideItsTab() throws {
         let router = AppRouter()

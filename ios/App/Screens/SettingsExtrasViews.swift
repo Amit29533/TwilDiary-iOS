@@ -16,7 +16,7 @@ struct SettingsLine<Trailing: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let subtitle { Text(subtitle).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
+                if let subtitle { Text(subtitle).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(2) }
             }
             Spacer(minLength: 8)
             trailing.layoutPriority(1)
@@ -48,7 +48,7 @@ struct ExtrasStorageGroup: View {
             }
             SettingsDivider()
             SettingsLine(title: "Google Drive", subtitle: driveConnected ? "Sync via TwilDiary’s Drive folder" : "Connect Google Drive below") {
-                Toggle("", isOn: $drive).labelsHidden().tint(theme.switchTint)
+                Toggle("Google Drive", isOn: $drive).labelsHidden().tint(theme.switchTint)
             }.accessibilityIdentifier("extras-drive")
             SettingsDivider()
             // The switch lives in Connections only (owner's request: one switch, one place).
@@ -112,13 +112,13 @@ struct LanguageRegionView: View {
                         }
                     }
                     SettingsDivider()
-                    row("clock", "24-hour time", subtitle: "Instead of AM/PM") { Toggle("", isOn: $use24Hour).labelsHidden().tint(theme.switchTint) }
+                    row("clock", "24-hour time", subtitle: "Instead of AM/PM") { Toggle("24-hour time", isOn: $use24Hour).labelsHidden().tint(theme.switchTint) }
                 }
                 SettingsGroup(label: "Titles") {
-                    SettingsLine(title: "Anime titles in English", subtitle: "Instead of romaji, for anime names from AniList") { Toggle("", isOn: $animeEnglish).labelsHidden().tint(theme.switchTint) }
+                    SettingsLine(title: "Anime titles in English", subtitle: "Instead of romaji, for anime names from AniList") { Toggle("Anime titles in English", isOn: $animeEnglish).labelsHidden().tint(theme.switchTint) }
                         .onChange(of: animeEnglish) { _, _ in Task { await AniListClient.shared.forgetTitles() } }
                     SettingsDivider()
-                    SettingsLine(title: "Ignore \u{201C}A\u{201D}, \u{201C}An\u{201D}, \u{201C}The\u{201D}", subtitle: "When sorting titles") { Toggle("", isOn: $ignoreArticles).labelsHidden().tint(theme.switchTint) }
+                    SettingsLine(title: "Ignore \u{201C}A\u{201D}, \u{201C}An\u{201D}, \u{201C}The\u{201D}", subtitle: "When sorting titles") { Toggle("Ignore A, An, The", isOn: $ignoreArticles).labelsHidden().tint(theme.switchTint) }
                 }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }.diaryScreenBackground().diaryPageNavigation("Language & region")
@@ -176,14 +176,14 @@ struct NotificationsSettingsView: View {
             VStack(alignment: .leading, spacing: 22) {
                 SettingsGroup(label: "Alerts") {
                     SettingsLine(title: "New episodes", subtitle: "New episodes of shows you watch") {
-                        Toggle("", isOn: Binding(get: { episodeAlerts }, set: { on in
+                        Toggle("New episodes", isOn: Binding(get: { episodeAlerts }, set: { on in
                             if on { Task { if await !EpisodeNotifications.enable(store: store) { notice = "Allow notifications for TwilDiary in the Settings app." } } }
                             else { EpisodeNotifications.disable() }
                         })).labelsHidden().tint(theme.switchTint)
                     }.accessibilityIdentifier("sync-episode-alerts")
                     SettingsDivider()
                     SettingsLine(title: "Releases", subtitle: "Releases, new seasons and returns") {
-                        Toggle("", isOn: Binding(get: { releaseAlerts }, set: { on in
+                        Toggle("Releases", isOn: Binding(get: { releaseAlerts }, set: { on in
                             releaseAlerts = on
                             Task { if await !ReleaseAlerts.setEnabled(on, store: store) { releaseAlerts = false; notice = "Allow notifications for TwilDiary in the Settings app." } }
                         })).labelsHidden().tint(theme.switchTint)
@@ -191,7 +191,7 @@ struct NotificationsSettingsView: View {
                 }
                 if episodeAlerts || releaseAlerts, let summary { SettingsFootnote(text: summary) }
                 SettingsFootnote(text: "With alerts on, you’ll know when a check-in is logged.")
-                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
+                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).noteUnderCard() }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }.diaryScreenBackground().diaryPageNavigation("Notifications")
         .task(id: "\(episodeAlerts)|\(releaseAlerts)") {
@@ -226,7 +226,7 @@ struct SyncBackupView: View {
                             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).padding(.horizontal, 16)
                     }.buttonStyle(.plain).accessibilityHint("Background App Refresh is turned on in the Settings app")
                     SettingsDivider()
-                    SettingsLine(title: "Confirm deletions", subtitle: "Ask before removing titles") { Toggle("", isOn: $confirmDeletions).labelsHidden().tint(theme.switchTint) }
+                    SettingsLine(title: "Confirm deletions", subtitle: "Ask before removing titles") { Toggle("Confirm deletions", isOn: $confirmDeletions).labelsHidden().tint(theme.switchTint) }
                 }
                 if ServerBackups.available(store) {
                 SettingsGroup(label: "Backup") {
@@ -242,7 +242,7 @@ struct SyncBackupView: View {
                 if store.phoneOnly { ExtrasStorageGroup() }
                 SettingsGroup(label: ServerBackups.available(store) ? "Extra backup" : "Backup") {
                     SettingsLine(title: "Back up to Files", subtitle: "Daily backup") {
-                        Toggle("", isOn: $filesBackup).labelsHidden().tint(theme.switchTint)
+                        Toggle("Back up to Files", isOn: $filesBackup).labelsHidden().tint(theme.switchTint)
                     }.accessibilityIdentifier("sync-backup-files")
                     SettingsDivider()
                     GoogleDriveRow()
@@ -253,7 +253,7 @@ struct SyncBackupView: View {
                         }
                     }.buttonStyle(.plain).accessibilityIdentifier("sync-import")
                 }
-                if let localNotice { Text(localNotice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
+                if let localNotice { Text(localNotice).font(.footnote).foregroundStyle(.secondary).noteUnderCard() }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 32)
         }.diaryScreenBackground().diaryPageNavigation("Sync & backup")
             .sheet(isPresented: $importing) { ImportHistoryView() }

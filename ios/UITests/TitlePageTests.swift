@@ -9,13 +9,13 @@ import XCTest
         app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-design-data", "--ui-keep-launch-tab", "-theme", "native", "-nativeAppearance", "dark", "-launchTab", tab]
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.appTabBars.buttons["Home"].waitForExistence(timeout: 20))
     }
     private func shot(_ name: String) {
         Thread.sleep(forTimeInterval: 0.8)
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); picture.name = name; picture.lifetime = .keepAlways; add(picture)
     }
-    private func bar(_ place: String) { for name in ["Home", "Library", "Search"] { XCTAssertTrue(app.tabBars.buttons[name].isHittable, "\(name) on \(place)") } }
+    private func bar(_ place: String) { for name in ["Home", "Library", "Search"] { XCTAssertTrue(app.appTabBars.buttons[name].isHittable, "\(name) on \(place)") } }
     private func back() { app.navigationBars.buttons.element(boundBy: 0).tap(); Thread.sleep(forTimeInterval: 0.9) }
 
     func testTheTabBarStaysAndEachTabKeepsItsPlace() throws {
@@ -31,8 +31,8 @@ import XCTest
         XCTAssertTrue(app.staticTexts["Awards and nominations"].firstMatch.waitForExistence(timeout: 5)); shot("awards-page"); bar("its awards")
         app.swipeUp(); shot("awards-page-down")
         // Another tab, and back: the awards are still there.
-        app.tabBars.buttons["Home"].tap(); XCTAssertTrue(app.buttons["cines-shortcut"].firstMatch.waitForExistence(timeout: 6) || app.buttons["canvas-shortcut"].exists)
-        app.tabBars.buttons["Library"].tap(); XCTAssertTrue(app.buttons["awards-filter-all"].waitForExistence(timeout: 5), "The tab kept its place")
+        app.appTabBars.buttons["Home"].tap(); XCTAssertTrue(app.buttons["cines-shortcut"].firstMatch.waitForExistence(timeout: 6) || app.buttons["canvas-shortcut"].exists)
+        app.appTabBars.buttons["Library"].tap(); XCTAssertTrue(app.buttons["awards-filter-all"].waitForExistence(timeout: 5), "The tab kept its place")
         back(); XCTAssertTrue(awards.waitForExistence(timeout: 3)); back()
         XCTAssertTrue(show.waitForExistence(timeout: 4)); XCTAssertTrue(show.isHittable); bar("Library again")
         // A swipe across the page goes back too, into the poster.
@@ -84,6 +84,8 @@ import XCTest
         // The season is the heading; one button for list or cards; the way to all of them; then the tags.
         let all = app.buttons["title-all-episodes"], season = app.buttons["title-season"], layout = app.buttons["episodes-layout"]
         for _ in 0..<8 where !(all.isHittable && all.frame.maxY < app.frame.height * 0.82) { app.swipeUp(velocity: .slow) }
+        // (On a busy Mac a slow swipe can go past the heading.)
+        for _ in 0..<3 where !season.isHittable { app.swipeDown(velocity: .slow) }
         shot("title-episodes"); XCTAssertTrue(season.isHittable && layout.isHittable); XCTAssertEqual(season.frame.midY, layout.frame.midY, accuracy: 3)
         XCTAssertTrue(app.buttons["title-episode-9"].isHittable); layout.tap(); XCTAssertTrue(app.buttons["episode-thumbnail-9"].waitForExistence(timeout: 4)); shot("title-episodes-cards")
         layout.tap(); XCTAssertTrue(app.buttons["title-episode-9"].waitForExistence(timeout: 4))
@@ -106,6 +108,10 @@ import XCTest
         for _ in 0..<24 where !(all.exists && all.isHittable && all.frame.maxY < app.frame.height * 0.86) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56)), withVelocity: .default, thenHoldForDuration: 0.1)
         }
+        // A drag can carry on past the heading (it went off the top once): back to it, the last line still in view.
+        for _ in 0..<8 where !season.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.56)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
         let tag = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'title-tag-'")).firstMatch
         if tag.exists { XCTAssertGreaterThan(tag.frame.minY, all.frame.maxY, "The tags come after the episodes") }
         shot("preview-episodes"); XCTAssertTrue(all.isHittable && season.isHittable && layout.isHittable); XCTAssertEqual(season.frame.midY, layout.frame.midY, accuracy: 3)
@@ -125,9 +131,9 @@ import XCTest
         let title = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'progress-title-'")).firstMatch, name = app.staticTexts["title-hero-name"]
         XCTAssertTrue(title.waitForExistence(timeout: 10)); title.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 6)); bar("a title from Home"); shot("title-from-home")
-        app.tabBars.buttons["Home"].tap()
+        app.appTabBars.buttons["Home"].tap()
         XCTAssertTrue(name.waitForNonExistence(timeout: 4)); XCTAssertTrue(title.waitForExistence(timeout: 4)); shot("home-after")
-        app.tabBars.buttons["Search"].tap()
+        app.appTabBars.buttons["Search"].tap()
         let field = app.textFields["Search library and online"]
         XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Frieren\n")
         let result = app.buttons["search-library-frieren"]
@@ -136,7 +142,7 @@ import XCTest
         // An anime character's page: its heart on the bar's own glass.
         let character = app.buttons["anime-character-2"]
         // Clear of the tab bar: with its middle under the bar it still counts as hittable, and the tap was the bar's.
-        let foot = app.tabBars.firstMatch.frame.minY - 8
+        let foot = app.appTabBars.firstMatch.frame.minY - 8
         for _ in 0..<24 where !(character.exists && character.isHittable && character.frame.maxY < foot) { app.swipeUp(velocity: .slow) }
         XCTAssertLessThan(character.frame.maxY, foot); character.tap(); XCTAssertTrue(app.buttons["character-favourite"].waitForExistence(timeout: 6)); bar("a character"); shot("character-heart")
         app.buttons["character-favourite"].tap(); shot("character-heart-on"); app.buttons["character-favourite"].tap()
@@ -153,7 +159,7 @@ import XCTest
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing", "--ui-design-data", "--ui-keep-launch-tab", "-theme", "native", "-nativeAppearance", "dark", "-launchTab", tab] + more
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.appTabBars.buttons["Home"].waitForExistence(timeout: 20))
         return app
     }
     private func shot(_ name: String) {
@@ -176,14 +182,17 @@ import XCTest
         XCTAssertEqual(place.midY, beside.midY, accuracy: 1); XCTAssertEqual(place.height, beside.height, accuracy: 1); XCTAssertLessThan(place.maxX, beside.minX)
         // Both go after a few seconds, and a tap on the video brings them back.
         XCTAssertTrue(full.waitForNonExistence(timeout: 6)); XCTAssertFalse(play.exists)
-        video.tap(); shot("trailer-buttons"); XCTAssertTrue(full.waitForExistence(timeout: 3)); full.tap()
+        video.tap(); XCTAssertTrue(full.waitForExistence(timeout: 3)); shot("trailer-buttons")
+        // (Tapped where it is: on a busy Mac it had faded while its place was looked up again.)
+        if !full.exists { video.tap(); _ = full.waitForExistence(timeout: 3) }
+        app.coordinate(withNormalizedOffset: spot).tap()
         // Opened by the button, with the phone upright: sideways, and it stays.
         let heading = app.descendants(matching: .any)["cines-turned-title"], arrow = app.buttons["cines-turned-back"]
         XCTAssertTrue(heading.waitForExistence(timeout: 5)); shot("trailer-full"); XCTAssertEqual(heading.label, "Severance"); XCTAssertGreaterThan(app.frame.width, app.frame.height)
         Thread.sleep(forTimeInterval: 3.5); XCTAssertGreaterThan(app.frame.width, app.frame.height); shot("trailer-full-faded")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap(); XCTAssertTrue(arrow.waitForExistence(timeout: 3)); arrow.tap()
         XCTAssertTrue(name.waitForExistence(timeout: 5)); XCTAssertTrue(full.waitForExistence(timeout: 4), "Back on the page, still playing"); XCTAssertLessThan(app.frame.width, app.frame.height); shot("trailer-back")
-        XCTAssertTrue(app.tabBars.buttons["Home"].isHittable)
+        XCTAssertTrue(app.appTabBars.buttons["Home"].isHittable)
         // Out and straight back in: it stays open (the one before was still being closed, and took this one
         // with it). Tapped where the button is, at once: looking for it first takes a second or more.
         // (Its arrow just brought back: tapped as it faded, that tap only brought it back.)
@@ -191,7 +200,7 @@ import XCTest
             _ = arrow.waitForNonExistence(timeout: 5)
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap(); XCTAssertTrue(arrow.waitForExistence(timeout: 3)); arrow.tap()
         }
-        XCTAssertTrue(full.waitForNonExistence(timeout: 6)); video.tap(); XCTAssertTrue(full.waitForExistence(timeout: 3)); full.tap(); XCTAssertTrue(heading.waitForExistence(timeout: 5))
+        XCTAssertTrue(full.waitForNonExistence(timeout: 6)); video.tap(); XCTAssertTrue(full.waitForExistence(timeout: 3)); app.coordinate(withNormalizedOffset: spot).tap(); XCTAssertTrue(heading.waitForExistence(timeout: 5))
         leave()
         var again = false
         for _ in 0..<3 where !again { app.coordinate(withNormalizedOffset: spot).tap(); Thread.sleep(forTimeInterval: 0.4); again = heading.exists }
@@ -204,7 +213,7 @@ import XCTest
         XCTAssertTrue(name.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 1); XCTAssertLessThan(app.frame.width, app.frame.height)
         // Watched to its end over the whole screen: back upright by itself, the cover shown again.
         XCTAssertTrue(full.waitForNonExistence(timeout: 6)); video.tap()
-        XCTAssertTrue(full.waitForExistence(timeout: 4)); full.tap(); XCTAssertTrue(heading.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertTrue(full.waitForExistence(timeout: 4)); app.coordinate(withNormalizedOffset: spot).tap(); XCTAssertTrue(heading.waitForExistence(timeout: 5)); Thread.sleep(forTimeInterval: 0.8)
         // (Paused, its bar stays up to be dragged.)
         let bar = app.descendants(matching: .any)["cines-seek"].firstMatch, middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         for _ in 0..<4 {
@@ -221,16 +230,18 @@ import XCTest
     func testCardsAreSwipedAway() throws {
         let app = launch("more", ["--ui-sync-cards"])
         app.buttons["diary-sync-status"].firstMatch.tap()
-        let done = app.staticTexts["Severance"], failed = app.staticTexts["Takopi’s Original Sin"], compared = app.staticTexts["Call of the Night"], other = app.staticTexts["Frieren: Beyond Journey’s End"]
+        // A finished change is a row (a button); what needs you is a card with the title in it.
+        func change(_ title: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "identifier == 'sync-change' AND label BEGINSWITH %@", title)).firstMatch }
+        let done = change("Severance"), other = change("Frieren"), failed = app.staticTexts["Takopi’s Original Sin"], compared = app.staticTexts["Call of the Night"]
         XCTAssertTrue(done.waitForExistence(timeout: 6)); shot("sync-cards")
         func swipe(_ card: XCUIElement, by distance: CGFloat, velocity: XCUIGestureVelocity = .default) {
             let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.midX, dy: card.frame.midY))
             from.press(forDuration: 0.03, thenDragTo: from.withOffset(CGVector(dx: distance, dy: 0)), withVelocity: velocity, thenHoldForDuration: 0.1)
         }
-        // A record goes at once, to the left…
-        swipe(done, by: -170); XCTAssertTrue(done.waitForNonExistence(timeout: 3)); XCTAssertFalse(app.alerts.firstMatch.exists)
-        // …and to the right, without going back a page.
-        swipe(compared, by: 170); XCTAssertTrue(compared.waitForNonExistence(timeout: 3)); XCTAssertTrue(failed.exists, "Still in Sync Centre")
+        // A record goes at once, to the right without going back a page…
+        swipe(compared, by: 170); XCTAssertTrue(compared.waitForNonExistence(timeout: 3)); XCTAssertTrue(failed.exists, "Still in Sync Centre"); Thread.sleep(forTimeInterval: 0.6)
+        // …and to the left.
+        swipe(done, by: -170); XCTAssertTrue(done.waitForNonExistence(timeout: 3)); XCTAssertFalse(app.alerts.firstMatch.exists); Thread.sleep(forTimeInterval: 0.6)
         // A short swipe rests on the bin; another card's closes it.
         swipe(other, by: -70, velocity: .slow); let bin = app.buttons["swipe-delete"]
         XCTAssertTrue(bin.waitForExistence(timeout: 2)); shot("sync-open"); XCTAssertTrue(other.exists)
@@ -239,7 +250,7 @@ import XCTest
         XCTAssertTrue(ask.waitForExistence(timeout: 3)); shot("sync-asks"); ask.buttons["Cancel"].tap()
         XCTAssertTrue(ask.waitForNonExistence(timeout: 3)); XCTAssertTrue(failed.exists); Thread.sleep(forTimeInterval: 0.6)
         swipe(failed, by: -170); XCTAssertTrue(ask.waitForExistence(timeout: 3)); ask.buttons["Delete"].tap()
-        XCTAssertTrue(failed.waitForNonExistence(timeout: 3)); XCTAssertTrue(other.exists); Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertTrue(failed.waitForNonExistence(timeout: 3)); XCTAssertTrue(other.exists); XCTAssertTrue(app.staticTexts["Control Z"].exists); Thread.sleep(forTimeInterval: 0.8)
         // The bin itself.
         swipe(other, by: -70, velocity: .slow); XCTAssertTrue(bin.waitForExistence(timeout: 2)); bin.tap(); XCTAssertTrue(other.waitForNonExistence(timeout: 3)); shot("sync-empty")
         // From the screen's edge it's still iOS's way back.
@@ -247,14 +258,39 @@ import XCTest
         XCTAssertTrue(app.buttons["diary-sync-status"].firstMatch.waitForExistence(timeout: 4))
     }
 
-    /// Canvas has one title, with Library's switch under it.
+    /// One entry per change, opened to its trackers; a logo shows one tracker's; Clear all empties the page, asking
+    /// first while something isn't sent (owner, 25 Dec 2026).
+    func testSyncCentreIsOneEntryPerChangeAndClears() throws {
+        let app = launch("more", ["--ui-sync-cards"])
+        app.buttons["diary-sync-status"].firstMatch.tap()
+        let rows = app.buttons.matching(identifier: "sync-change"), clear = app.buttons["sync-clear-all"], list = rows.matching(NSPredicate(format: "label BEGINSWITH 'Severance'")).firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 6)); XCTAssertEqual(rows.count, 2, "Nine sends, two changes")
+        XCTAssertTrue(list.label.contains("List changed"), list.label); XCTAssertTrue(rows.element(boundBy: 1).label.contains("2 watches"), rows.element(boundBy: 1).label)
+        XCTAssertTrue(app.descendants(matching: .any)["sync-summary"].firstMatch.label.contains("2 titles need you")); shot("sync-page")
+        for _ in 0..<4 where !(list.isHittable && list.frame.maxY < app.frame.height - 220) { app.swipeUp(velocity: .slow) }
+        list.tap(); let sent = app.descendants(matching: .any)["sync-sent-Simkl"].firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 3)); XCTAssertGreaterThan(sent.frame.minY, list.frame.minY); shot("sync-opened"); list.tap(); XCTAssertTrue(sent.waitForNonExistence(timeout: 3))
+        for _ in 0..<3 { app.swipeDown() }
+        // Only WeTrakr's: one change, and nothing that needs you.
+        app.buttons["sync-filter-WeTrakr"].tap(); XCTAssertTrue(app.staticTexts["Call of the Night"].waitForNonExistence(timeout: 3)); XCTAssertEqual(rows.count, 1); shot("sync-one-tracker")
+        app.buttons["sync-filter-all"].tap(); XCTAssertTrue(app.staticTexts["Call of the Night"].waitForExistence(timeout: 3))
+        clear.tap(); let ask = app.alerts["Clear all?"]; XCTAssertTrue(ask.waitForExistence(timeout: 3)); shot("sync-clear-asks"); ask.buttons["Clear finished only"].tap()
+        XCTAssertTrue(app.staticTexts["Frieren: Beyond Journey’s End"].waitForNonExistence(timeout: 3)); XCTAssertEqual(rows.count, 0)
+        for (title, why) in [("Call of the Night", "Its rating waits for you"), ("Takopi’s Original Sin", "Not sent yet"), ("Control Z", "Not sent yet")] { XCTAssertTrue(app.staticTexts[title].exists, why) }
+        XCTAssertTrue(app.descendants(matching: .any)["sync-summary"].firstMatch.label.contains("2 titles need you")); shot("sync-finished-cleared")
+        clear.tap(); XCTAssertTrue(ask.waitForExistence(timeout: 3)); ask.buttons["Clear everything"].tap()
+        XCTAssertTrue(app.staticTexts["Nothing here"].waitForExistence(timeout: 4)); XCTAssertFalse(clear.isEnabled); shot("sync-cleared")
+    }
+
+    /// Canvas has one title, with the underlined words under it.
     func testCanvasHasOneTitle() throws {
         let app = launch("home", [])
         let canvas = app.buttons["canvas-shortcut"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 10)); canvas.tap()
         let movies = app.buttons["canvas-tab-movies"], lists = app.buttons["canvas-tab-lists"]
         XCTAssertTrue(movies.waitForExistence(timeout: 6)); shot("canvas-switch")
-        XCTAssertGreaterThan(movies.frame.width, app.frame.width * 0.25); XCTAssertEqual(movies.frame.width, lists.frame.width, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(movies.frame.height, 44); XCTAssertEqual(movies.frame.midY, lists.frame.midY, accuracy: 1); XCTAssertLessThan(lists.frame.maxX, app.frame.width)
+        XCTAssertTrue(movies.isSelected); XCTAssertFalse(lists.isSelected)
         app.buttons["canvas-tab-shows"].tap(); XCTAssertTrue(app.buttons["canvas-network"].waitForExistence(timeout: 4)); XCTAssertTrue(app.buttons["canvas-tab-shows"].isSelected); shot("canvas-switch-shows")
         lists.tap(); XCTAssertTrue(app.buttons["canvas-list-sort"].waitForExistence(timeout: 4)); shot("canvas-switch-lists")
     }

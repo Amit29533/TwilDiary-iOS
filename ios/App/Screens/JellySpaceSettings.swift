@@ -461,7 +461,7 @@ struct JellySpaceSettingsView: View {
                     JellySettingsLink(page: .server)
                 }
                 JellyStorageGroup(notice: $notice)
-                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
+                if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary).noteUnderCard() }
             }.padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 40)
         }
         .diaryScreenBackground().diaryPageNavigation("JellySpace")
@@ -1130,7 +1130,7 @@ private struct JellySubtitleStyledGroup: View {
             }
         }
         Text(styled == "full" ? "Keep the original fonts, colours and placement." : "Use the text style chosen above.")
-            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4).padding(.top, -14)
+            .font(.footnote).foregroundStyle(.secondary).noteUnderCard().padding(.top, -14)
     }
 }
 
@@ -1247,7 +1247,7 @@ struct JellyEnginesGroups: View {
 private struct JellyDecoderNote: View {
     let text: String
     var body: some View {
-        Text(text).font(.subheadline).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4).padding(.top, -10)
+        Text(text).font(.subheadline).lineSpacing(2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).noteUnderCard().padding(.top, -10)
     }
 }
 
@@ -1332,7 +1332,7 @@ private struct JellyRequestsGroup: View {
             .confirmationDialog("Remove Jellyseerr?", isPresented: $confirmRemoval, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { removeSeerr() }
             }
-            if let seerrNotice { Text(seerrNotice).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 4) }
+            if let seerrNotice { Text(seerrNotice).font(.footnote).foregroundStyle(.secondary).noteUnderCard() }
         }
         .task {
             if seerrAddress.isEmpty { seerrAddress = savedAddress }

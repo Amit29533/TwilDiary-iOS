@@ -215,7 +215,7 @@ struct TitleAwardsPage: View {
                         summaryChip("medal", counts.map(\.nominations).reduce(0, +), "nomination", "nominations", tint: .secondary)
                         Spacer(minLength: 0)
                     }
-                    NativeSegmentedControl(segments: [
+                    UnderlinedTabs(tabs: [
                         NativeSegment(value: Outcome.all, title: "All", id: "awards-filter-all"),
                         NativeSegment(value: Outcome.wins, title: "Wins", id: "awards-filter-wins"),
                         NativeSegment(value: Outcome.nominations, title: "Nominations", id: "awards-filter-nominations")

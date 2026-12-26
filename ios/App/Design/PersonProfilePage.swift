@@ -15,15 +15,17 @@ struct PersonProfilePage<Content: View>: View {
     /// The same person's other identity on this merged page: links to it don't push another page.
     var sameVoice: Int? = nil
     var samePerson: Int? = nil
-    /// Born, age, birthplace, favourites, blood type…: as many as fit sit beside the photo (with
-    /// the name); the rest follow in a card under it. A page with none keeps the full-width portrait.
-    var heroFacts: [ProfileFact] = []
-    /// The gallery under the header.
+    /// Where they're from, whole: a short form of it sits under the name.
+    var place: ProfileFact? = nil
+    /// The title you came from, in a blue line that goes back there.
+    var source: PersonSource? = nil
+    /// Born, age, favourites, blood type…: one card under the header. A lone one is a line under the name.
+    var facts: [ProfileFact] = []
+    /// Their own sites, as round buttons under the facts.
+    var links: [ProfileWebsiteLink] = []
+    /// The gallery behind the photo's Photos button.
     var photos: [PersonPhoto] = []
-    /// False when the page places the Photos shelf itself (a person: after About, as designed).
-    var showsPhotoShelf = false
-    /// Cover art of their best-known title behind the header (owner's request), with the title
-    /// page's soft wash under it; nil keeps the plain accent glow.
+    /// Cover art of their best-known title behind the header (owner's request); nil keeps the plain accent glow.
     var backdrop: String? = nil
     @ViewBuilder let content: Content
     @State private var header = CompactHeaderState()
@@ -32,19 +34,16 @@ struct PersonProfilePage<Content: View>: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let room = geometry.size.width - Gap.gutter * 2
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    // The photo card with the name beside it, for everyone: a person TMDB knows no
-                    // facts about (no birthday, birthplace…) used to get the older full-photo header.
-                    let fit = ProfileHeroFit(width: geometry.size.width, name: name, nativeName: nativeName, role: role, facts: heroFacts,
-                                             largeText: dynamicType.isAccessibilitySize)
-                    cardHero(width: geometry.size.width, topInset: geometry.safeAreaInsets.top, fit: fit)
-                    let below = heroFacts.indices.filter { !fit.beside.contains($0) }.map { heroFacts[$0] }
-                    if !below.isEmpty {
-                        ProfileFacts(items: below).padding(.horizontal, 14).padding(.bottom, 6)
+                VStack(alignment: .leading, spacing: 0) {
+                    PersonHero(width: geometry.size.width, topInset: geometry.safeAreaInsets.top, name: shownName, identifier: identifier, role: roleLine, place: place,
+                               onlyFact: facts.count == 1 ? facts.first : nil, header: header) { photo($0) } cover: { cover(width: geometry.size.width, topInset: geometry.safeAreaInsets.top, fit: $0) } below: {
+                        if let source { sourceLine(source) }
                     }
-                    if showsPhotoShelf { PersonPhotoShelf(name: name, photos: photos).padding(.horizontal, 14).padding(.bottom, 6) }
-                    content.padding(.horizontal, 14)
+                    if facts.count > 1 { PersonFactsCard(facts: facts, width: room).padding(.top, 16).frame(maxWidth: .infinity) }
+                    if !links.isEmpty { ProfileWebsiteButtons(links: links).padding(.horizontal, Gap.gutter).padding(.top, 14) }
+                    content.padding(.horizontal, Gap.gutter).padding(.top, 26)
                 }.padding(.bottom, 28)
             }.coordinateSpace(name: "profile-scroll")
                 .ignoresSafeArea(.container, edges: .top)
@@ -57,7 +56,9 @@ struct PersonProfilePage<Content: View>: View {
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .overlay(alignment: .top) { FeatheredHeaderBackdrop(state: header, height: geometry.safeAreaInsets.top).offset(y: -geometry.safeAreaInsets.top) }
                 .toolbar {
-                    ToolbarItem(placement: .principal) { ProfileCompactName(name: name, image: image, state: header) }
+                    ToolbarItem(placement: .principal) { PersonCompactName(name: shownName, state: header) {
+                        if let image { Artwork(path: image, title: shownName, alignment: .top) } else { Text(String(shownName.prefix(1))).font(.app(size: 14, weight: .bold)).frame(width: 28, height: 28).background(HomeStyle.chip) }
+                    } }
                     ToolbarItem(placement: .topBarTrailing) {
                         ProfileFavourite(name: name, image: image, kind: kind, ref: ref,
                                          subtitle: favouriteSubtitle, identifier: identifier + "-favourite")
@@ -69,54 +70,44 @@ struct PersonProfilePage<Content: View>: View {
             .modifier(ProfileNativeLinks(kind: kind, ref: ref, sameVoice: sameVoice, samePerson: samePerson))
     }
 
-    /// The photo as a card, the name (second part in the accent) with the role, and the top facts
-    /// beside it, divided like a list. The photo's Photos button opens the gallery.
-    private func cardHero(width: CGFloat, topInset: CGFloat, fit: ProfileHeroFit) -> some View {
-        let photoWidth = fit.photoWidth
-        let parts = name.split(separator: " ", maxSplits: 1).map(String.init)
-        return HStack(alignment: .top, spacing: 16) {
-            Artwork(path: image, title: name, alignment: .top, prefersOriginal: true)
-                .frame(width: photoWidth, height: photoWidth * 1.45).clipShape(RoundedRectangle(cornerRadius: 24))
-                .contentShape(RoundedRectangle(cornerRadius: 24)).fullScreenArtwork(image, title: name)
-                .overlay(alignment: .bottomTrailing) {
-                    if photos.count >= 2 {
-                        NavigationLink(value: PersonPhotosRoute(name: name, photos: photos)) {
-                            HStack(spacing: 6) { Image(systemName: "square.on.square").font(.app(size: 13, weight: .semibold)); Text("Photos").font(.app(size: 14, weight: .semibold)) }
-                                .foregroundStyle(.white).padding(.horizontal, 12).frame(height: 36).background(.black.opacity(0.6), in: Capsule())
-                                .overlay(Capsule().strokeBorder(HomeStyle.outline(0.15)))
-                        }.buttonStyle(.springPress).padding(10).accessibilityIdentifier(identifier + "-photos")
-                    }
+    /// AniList knows some only by their name's original writing.
+    private var shownName: String { ProfileText.line(name) ?? ProfileText.line(nativeName) ?? "Unknown" }
+
+    private func photo(_ fit: PersonHeroFit) -> some View {
+        Artwork(path: image, title: shownName, alignment: .top, prefersOriginal: true)
+            .frame(width: fit.photoWidth, height: fit.photoHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(22), style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Studio.corner(22))).fullScreenArtwork(image, title: shownName)
+            .overlay(alignment: .bottomTrailing) {
+                if photos.count >= 2 {
+                    NavigationLink(value: PersonPhotosRoute(name: shownName, photos: photos)) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.on.square").font(.app(size: 12, weight: .semibold))
+                            if !dynamicType.isAccessibilitySize { Text("Photos").font(.app(size: 13, weight: .semibold)).lineLimit(1).fixedSize() }
+                        }.foregroundStyle(.white).padding(.horizontal, 11).frame(height: 32).background(.black.opacity(0.6), in: Capsule())
+                            .overlay(Capsule().strokeBorder(HomeStyle.outline(0.15))).padding(8).contentShape(Rectangle())
+                    }.buttonStyle(.springPress).accessibilityLabel("Photos").accessibilityIdentifier(identifier + "-photos")
                 }
-            VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(parts.first ?? name).foregroundStyle(.white)
-                    // Design Lab: one colour (the accent second name read as a link).
-                    if parts.count > 1 { Text(parts[1]).foregroundStyle(Studio.on(.personName) ? Color.white : theme.accent) }
-                }.font(.app(size: dynamicType.isAccessibilitySize ? max(26, fit.nameSize) : fit.nameSize, weight: .bold)).tracking(-0.9).lineLimit(3).truncationMode(.tail).minimumScaleFactor(0.8)
-                    .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
-                    .accessibilityElement(children: .combine).accessibilityIdentifier(identifier + "-name")
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        CompactHeaderTransition.progress(nameBottom: proxy.frame(in: .named("profile-scroll")).maxY - topInset)
-                    } action: { header.update($0) }
-                if let native = ProfileText.line(nativeName), native != ProfileText.line(name) {
-                    Text(native).font(.app(size: dynamicType.isAccessibilitySize ? 17 : 14)).foregroundStyle(.white.opacity(0.85)).lineLimit(dynamicType.isAccessibilitySize ? nil : 2).truncationMode(.tail).padding(.top, 4)
-                        .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
-                }
-                if let role = ProfileText.line(role) {
-                    Text(role).font(.app(size: dynamicType.isAccessibilitySize ? 18 : 17)).foregroundStyle(.white.opacity(0.78)).lineLimit(dynamicType.isAccessibilitySize ? nil : 1).padding(.top, 4)
-                        .shadow(color: .black.opacity(0.5), radius: 6, y: 1)
-                }
-                // The facts sit together (16 pt values, no dividers), so Born, Age and Birthplace
-                // usually all fit beside the photo.
-                ForEach(fit.beside.map { heroFacts[$0] }) { fact in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) { Image(systemName: fact.icon).font(.app(size: 11)); Text(fact.label) }.font(.app(size: dynamicType.isAccessibilitySize ? 15 : 13)).foregroundStyle(HomeStyle.secondary)
-                        Text(fact.value).font(.app(size: 16, weight: .semibold)).foregroundStyle(.white).lineLimit(2).truncationMode(.tail).minimumScaleFactor(0.85)
-                    }.padding(.vertical, 6).accessibilityElement(children: .combine).accessibilityIdentifier(fact.id)
-                }.padding(.top, heroFacts.isEmpty ? 0 : 8)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.horizontal, 14).padding(.top, topInset + (backdrop == nil ? 16 : 64)).padding(.bottom, 8)
-            .background(alignment: .top) {
+            }
+    }
+    private func sourceLine(_ source: PersonSource) -> some View {
+        Button(action: source.action) {
+            Text(source.text).font(.app(size: 15, weight: .semibold)).foregroundStyle(theme.accent).lineLimit(dynamicType.isAccessibilitySize ? nil : 4)
+                .multilineTextAlignment(.leading).padding(.top, 7).padding(.bottom, 4).frame(minHeight: 44, alignment: .topLeading)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).padding(.bottom, -4).accessibilityHint("Goes back to \(source.title)").accessibilityIdentifier(source.identifier)
+    }
+    /// "Voice actor · 種﨑敦美".
+    private var roleLine: String? {
+        let native = ProfileText.line(nativeName).flatMap { $0 == shownName ? nil : $0 }
+        // (A short Japanese name goes to the next line whole: "美 / 山加恋" was cut in two with larger text.)
+        let whole = native.map { name in name.count <= 8 && name.unicodeScalars.allSatisfy { $0.value > 0x2E80 } ? name.map(String.init).joined(separator: "\u{2060}") : name }
+        let parts = [ProfileText.line(role), whole].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// What's behind the header: the title's cover, dark by the name; or their own photo (Design Lab); or a glow.
+    @ViewBuilder private func cover(width: CGFloat, topInset: CGFloat, fit: PersonHeroFit) -> some View {
+        let photoTop = topInset + fit.photoTop
                 if ProfileHeaderDebug.showsPattern {
                     // UI tests: stripes under the toolbar prove the header stays sharp there.
                     #if DEBUG
@@ -125,8 +116,8 @@ struct PersonProfilePage<Content: View>: View {
                 } else if Studio.on(.personHero), image != nil {
                     // Studio: the person's own photo, blurred and darkened (a title's cover art could
                     // show another actor behind the name).
-                    Artwork(path: image, title: name, alignment: .top)
-                        .frame(width: width, height: topInset + 64 + photoWidth * 1.45 + 60).clipped()
+                    Artwork(path: image, title: shownName, alignment: .top)
+                        .frame(width: width, height: photoTop + fit.photoHeight + 60).clipped()
                         .blur(radius: 32, opaque: true).saturation(1.2)
                         .overlay {
                             LinearGradient(stops: [.init(color: .black.opacity(0.35), location: 0), .init(color: .black.opacity(0.55), location: 0.6),
@@ -134,30 +125,12 @@ struct PersonProfilePage<Content: View>: View {
                         }
                         .allowsHitTesting(false).accessibilityHidden(true)
                 } else if let backdrop {
-                    // The cover stays clear around the buttons; below that it darkens behind the name so
-                    // a white first name never sits on bright artwork (owner's fix).
-                    // The darkening runs on past the photo's foot until the cover's own wash is the page's
-                    // ground, ending in that ground: it stopped at the foot, on a line, with the lighter
-                    // wash showing below it (owner's screenshots).
-                    let ground = ThemeStore.current.native ? Color.black : Color(themed: "#0a0a0e")
-                    let foot = topInset + 64 + photoWidth * 1.45
-                    let span = max(foot, TitleCover.artworkHeight(width: width) + 229) + 8
-                    TitleArtworkBackdrop(path: backdrop, name: name)
-                        .overlay(alignment: .top) {
-                            LinearGradient(stops: [
-                                .init(color: ground.opacity(0), location: 0),
-                                .init(color: ground.opacity(0.08), location: 0.28 * foot / span),
-                                .init(color: ground.opacity(0.55), location: 0.45 * foot / span),
-                                .init(color: ground.opacity(0.78), location: 0.65 * foot / span),
-                                .init(color: ground.opacity(0.88), location: foot / span),
-                                .init(color: ground, location: 1)
-                            ], startPoint: .top, endPoint: .bottom)
-                            .frame(height: span).allowsHitTesting(false).accessibilityHidden(true)
-                        }
+                    TitleArtworkBackdrop(path: backdrop, name: shownName)
+                        .overlay(alignment: .top) { PersonCoverShade(width: width, photoTop: photoTop, fit: fit) }
                         // Press and hold the cover for a peek and View full screen, as on posters.
                         .overlay(alignment: .top) {
                             Color.clear.frame(width: width, height: TitleCover.artworkHeight(width: width)).contentShape(Rectangle())
-                                .fullScreenArtwork(backdrop, title: name, aspect: 16.0 / 9.0)
+                                .fullScreenArtwork(backdrop, title: shownName, aspect: 16.0 / 9.0)
                                 .accessibilityElement().accessibilityLabel("Cover art").accessibilityHint("Press and hold to see it whole")
                                 .accessibilityAddTraits(.isImage)
                         }
@@ -165,24 +138,109 @@ struct PersonProfilePage<Content: View>: View {
                     RadialGradient(colors: [theme.accent.opacity(0.28), .clear], center: .top, startRadius: 0, endRadius: width * 0.9)
                         .frame(height: topInset + 320).allowsHitTesting(false).accessibilityHidden(true)
                 }
-            }
     }
 
 }
 
-/// The name with a small round photo, as title pages show their poster, once the big name scrolls away.
-private struct ProfileCompactName: View {
+/// Layout B (owner's choice, 25 Dec 2026): the cover on top, the photo on the left and a big name beside it (turned
+/// round the next day, for the diary and JellySpace alike). The
+/// words end level with the photo when they're few, and run on past it when they aren't: nothing is squeezed.
+struct PersonHero<Photo: View, Cover: View, Below: View>: View {
+    let width: CGFloat
+    let topInset: CGFloat
     let name: String
-    let image: String?
+    let identifier: String
+    var role: String? = nil
+    var place: ProfileFact? = nil
+    /// The only fact there is: a line here, not a card for one.
+    var onlyFact: ProfileFact? = nil
+    let header: CompactHeaderState
+    @ViewBuilder let photo: (PersonHeroFit) -> Photo
+    @ViewBuilder let cover: (PersonHeroFit) -> Cover
+    /// Under the words: the way back to a title, or to the full profile.
+    @ViewBuilder let below: Below
+    @Environment(\.dynamicTypeSize) private var dynamicType
+
+    var body: some View {
+        let large = dynamicType.isAccessibilitySize
+        let fit = PersonHeroFit(width: width, name: name, largeText: large)
+        return Group {
+            if large {
+                VStack(alignment: .leading, spacing: 14) {
+                    photo(fit)
+                    words(fit, topInset: topInset)
+                }
+            } else {
+                HStack(alignment: .top, spacing: PersonHeroFit.gap) {
+                    photo(fit)
+                    words(fit, topInset: topInset)
+                        .frame(maxWidth: .infinity, minHeight: fit.photoHeight - fit.nameTop, alignment: .bottomLeading).padding(.top, fit.nameTop)
+                }
+            }
+        }.padding(.horizontal, Gap.gutter).padding(.top, topInset + fit.photoTop)
+            .background(alignment: .top) { cover(fit) }
+    }
+    /// The name, what they do, where they're from and the title you came from.
+    private func words(_ fit: PersonHeroFit, topInset: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // A line each, closer than the font sets them.
+            VStack(alignment: .leading, spacing: fit.name.spacing) {
+                ForEach(Array(fit.name.lines.enumerated()), id: \.offset) { _, line in Text(line).lineLimit(1).minimumScaleFactor(0.8) }
+            }.font(.app(size: fit.name.size, weight: .bold)).tracking(-fit.name.size * 0.018).foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.55), radius: 10, y: 2)
+                .accessibilityElement(children: .ignore).accessibilityLabel(name).accessibilityAddTraits([.isStaticText, .isHeader])
+                .accessibilityIdentifier(identifier + "-name")
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    CompactHeaderTransition.progress(nameBottom: proxy.frame(in: .named("profile-scroll")).maxY - topInset)
+                } action: { header.update($0) }
+            if let role {
+                Text(role).font(.app(size: 16)).foregroundStyle(.white.opacity(0.8)).padding(.top, 4)
+                    .accessibilityLabel(role.replacingOccurrences(of: "\u{2060}", with: "")).accessibilityIdentifier(identifier + "-role")
+            }
+            if let place, let short = PersonPlace.short(place.value) {
+                Text(short).font(.app(size: 14)).foregroundStyle(.white.opacity(0.6)).lineLimit(dynamicType.isAccessibilitySize ? nil : 3).padding(.top, 3)
+                    .accessibilityLabel(place.spoken).accessibilityIdentifier(place.id)
+            }
+            if let only = onlyFact {
+                HStack(spacing: 5) {
+                    if only.label == "Favourites" { Image(systemName: "heart.fill").font(.app(size: 11)) }
+                    Text(only.line)
+                }.font(.app(size: 14)).foregroundStyle(.white.opacity(0.6)).padding(.top, 3)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(only.spoken).accessibilityAddTraits(.isStaticText).accessibilityIdentifier(only.id)
+            }
+            below
+        }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The dark over a person's cover: none by the buttons, all of it by the name (which never sits on bright artwork), and on
+/// as far as the cover's own wash runs. (It ended on a line once, with the lighter wash below it: owner's screenshots.)
+struct PersonCoverShade: View {
+    let width: CGFloat
+    let photoTop: CGFloat
+    let fit: PersonHeroFit
+    var body: some View {
+        let ground = ThemeStore.current.native ? Color.black : Color(themed: "#0a0a0e")
+        let dark = photoTop + fit.nameTop, span = max(dark, TitleCover.artworkHeight(width: width) + 229) + 8
+        LinearGradient(stops: [
+            .init(color: ground.opacity(0), location: 0),
+            .init(color: ground.opacity(0.04), location: photoTop / span),
+            .init(color: ground.opacity(0.52), location: (photoTop + fit.nameTop * 0.55) / span),
+            .init(color: ground.opacity(0.94), location: dark / span),
+            .init(color: ground, location: (dark + 14) / span),
+            .init(color: ground, location: 1)
+        ], startPoint: .top, endPoint: .bottom).frame(height: span).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// The name with a small round photo, as title pages show their poster, once the big name scrolls away.
+struct PersonCompactName<Picture: View>: View {
+    let name: String
     let state: CompactHeaderState
+    @ViewBuilder let picture: Picture
     var body: some View {
         HStack(spacing: 8) {
-            if let image {
-                Artwork(path: image, title: name, alignment: .top).frame(width: 28, height: 28).clipShape(Circle())
-            } else {
-                Text(String(name.prefix(1))).font(.app(size: 14, weight: .bold))
-                    .frame(width: 28, height: 28).background(HomeStyle.chip, in: Circle())
-            }
+            picture.frame(width: 28, height: 28).clipShape(Circle())
             Text(name).font(.app(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.tail)
         }.frame(height: 28)
             .foregroundStyle(.white).opacity(Double(state.progress))
@@ -216,53 +274,70 @@ private struct ProfileFavourite: View {
     }
 }
 
+/// A few lines of text with "More" at the end of the last one; the whole of it opens in a sheet, so nothing below jumps.
 struct ProfileBiography: View {
     let text: AttributedString
     @Binding var expanded: Bool
     var identifier = "profile-biography"
-    var collapsedLines = 4
-    var style: Font = .app(size: 17)
-    var moreLabel = "More"
-    var lessLabel = "Less"
+    var collapsedLines = 3
+    var size: CGFloat = 16
+    /// Grey, for the line of other names.
+    var quiet = false
+    var title = "About"
+    /// What the sheet shows, when that's more than these lines say (every name, one under the other).
+    var whole: AttributedString? = nil
     @State private var fullHeight: CGFloat = 0
     @State private var previewHeight: CGFloat = 0
     private var overflows: Bool { fullHeight > previewHeight + 1 }
     var body: some View {
         if !text.characters.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                // The page never grows: "More" opens the whole text in a sheet, so nothing below jumps.
-                prose.lineLimit(collapsedLines)
-                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(identifier)
-                    .background(alignment: .topLeading) {
-                        ZStack(alignment: .topLeading) {
-                            prose.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
-                            prose.lineLimit(collapsedLines).fixedSize(horizontal: false, vertical: true)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
-                        }.hidden().allowsHitTesting(false).accessibilityHidden(true)
+            prose.lineLimit(collapsedLines).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(identifier)
+                .mask { if overflows { fade } else { Rectangle() } }
+                .overlay(alignment: .bottomTrailing) {
+                    if overflows {
+                        Button { expanded = true } label: {
+                            Text("More").font(.app(size: size, weight: .semibold)).foregroundStyle(ThemeStore.accent).lineLimit(1).fixedSize()
+                                .padding(.vertical, 14).padding(.leading, 14).contentShape(Rectangle())
+                        }.buttonStyle(.plain).padding(.vertical, -14)
+                            .accessibilityLabel("Read the whole " + (identifier == "profile-aliases" ? "list of names" : "biography"))
                     }
-                if overflows {
-                    Button { expanded = true } label: {
-                        HStack(spacing: 5) { Text(moreLabel); Image(systemName: "chevron.right").font(.app(size: 12)) }
-                            .font(.app(size: 15)).frame(minHeight: 44)
-                    }.buttonStyle(.plain).foregroundStyle(ThemeStore.current.native ? Color(uiColor: .label) : HomeStyle.chipText).fontWeight(.semibold)
-                        .accessibilityLabel("Read the whole " + (identifier == "profile-aliases" ? "list of names" : "biography"))
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(BiographyCard())
+                .background(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        prose.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fullHeight = $0 }
+                        prose.lineLimit(collapsedLines).fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
+                    }.hidden().allowsHitTesting(false).accessibilityHidden(true)
+                }
                 .onChange(of: String(text.characters)) { _, _ in expanded = false }
                 .sheet(isPresented: $expanded) {
                     NavigationStack {
-                        ScrollView { Text(text).font(.body).lineSpacing(5).lineLimit(nil).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(20) }
-                            .background(Color(themed: "#111116"))
-                            .navigationTitle(identifier == "profile-aliases" ? "Other names" : "About").navigationBarTitleDisplayMode(.inline)
+                        ScrollView {
+                            Text(whole ?? text).font(.body).lineSpacing(5).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                        }.background(Color(themed: "#111116"))
+                            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { expanded = false } } }
                     }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
                 }
         }
     }
+    /// The last line fades out before "More".
+    private var fade: some View {
+        let scaled = size * TextScale.current
+        return VStack(spacing: 0) {
+            Rectangle()
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 34)
+                Color.clear.frame(width: PersonNameFit.width("More", size: scaled, weight: .semibold) + 6)
+            }.frame(height: UIFont.systemFont(ofSize: scaled).lineHeight + 1)
+        }
+    }
     private var prose: some View {
-        Text(text).font(style).lineSpacing(5).foregroundStyle(ThemeStore.current.native ? Color(uiColor: .label).opacity(0.86) : Color(themed: "#cfccda"))
+        Text(text).font(.app(size: size)).lineSpacing(4)
+            .foregroundStyle(quiet ? HomeStyle.secondary : ThemeStore.current.native ? Color(uiColor: .label).opacity(0.86) : Color(themed: "#cfccda"))
             .tint(Color(themed: "#d1cdd8")).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -279,88 +354,28 @@ private struct WebsiteButtonSurface: ViewModifier {
     }
 }
 
-/// Native: the biography in a card, as the About card of an Apple Music artist page.
-private struct BiographyCard: ViewModifier {
-    func body(content: Content) -> some View {
-        if ThemeStore.current.native {
-            content.padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6).nativeCard(radius: 20)
-        } else {
-            content
-        }
-    }
-}
-
+/// Round buttons in the middle of the page; past one row they wrap.
 struct ProfileWebsiteButtons: View {
     let links: [ProfileWebsiteLink]
     @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 20
     var body: some View {
         if !links.isEmpty {
-            InlineFlowLayout(spacing: 8, rowSpacing: 8) {
+            InlineFlowLayout(spacing: 12, rowSpacing: 10, centred: true) {
                 ForEach(links) { link in
                     Link(destination: link.url) {
-                        HStack(spacing: 8) {
-                            Group {
-                                if let asset = link.asset { Image(asset).renderingMode(.template).resizable().scaledToFit() }
-                                else { Image(systemName: link.symbol).resizable().scaledToFit() }
-                            }.frame(width: min(iconSize, 32), height: min(iconSize, 32)).padding(7).foregroundStyle(.white)
-                            if links.count == 1 && link.asset == "site-anilist" {
-                                Text("AniList").font(.app(size: 17, weight: .medium)).foregroundStyle(.white)
-                            }
-                        }
-                        .padding(.horizontal, links.count == 1 && link.asset == "site-anilist" ? 12 : 0)
-                        .frame(minWidth: 44, minHeight: 44)
-                            .modifier(WebsiteButtonSurface())
+                        Group {
+                            if let asset = link.asset { Image(asset).renderingMode(.template).resizable().scaledToFit() }
+                            else { Image(systemName: link.symbol).resizable().scaledToFit() }
+                        }.frame(width: min(iconSize, 32), height: min(iconSize, 32)).padding(7).foregroundStyle(.white)
+                            .frame(minWidth: 44, minHeight: 44).modifier(WebsiteButtonSurface())
                     }.buttonStyle(.plain).accessibilityLabel(link.label)
                         .accessibilityHint(ProfileDeepLink.parse(link.url) == nil ? "Opens website" : "Opens inside TwilDiary").accessibilityIdentifier("profile-site-" + link.id)
                 }
-            }
+            }.frame(maxWidth: .infinity).accessibilityElement(children: .contain).accessibilityIdentifier("profile-links-section")
         }
     }
 }
 
-
-/// How a profile header lays out at this width: the photo's size, the name's size, and how many
-/// facts fit beside the photo without running past it. Long names step down a size, and long
-/// values (a birthplace, "Favourites 12,345") take two lines; facts that don't fit go below.
-struct ProfileHeroFit {
-    let photoWidth: CGFloat
-    let nameSize: CGFloat
-    /// The facts (by position) that sit beside the photo: in order, each that still fits, at most
-    /// four; one too tall (a two-line value) is skipped for a shorter one after it, not the end.
-    let beside: [Int]
-    /// With accessibility text sizes every fact goes to the full-width card below, not the narrow column.
-    /// Fact lines are compact (16 pt values, no dividers), so Born, Age and Birthplace usually all
-    /// fit beside the photo.
-    init(width: CGFloat, name: String, nativeName: String?, role: String?, facts: [ProfileFact], largeText: Bool = false) {
-        photoWidth = largeText ? min(138, (width - 28) * 0.33) : min(220, (width - 28) * 0.47)
-        let column = max(120, width - 28 - photoWidth - 16)
-        let photoHeight = photoWidth * 1.45
-        // The name: the first word on its own line, the rest in the accent (as drawn).
-        let parts = name.split(separator: " ", maxSplits: 1).map(String.init)
-        func lines(_ text: String, size: CGFloat) -> Int {
-            let perLine = max(4, Int(column / (size * 0.56)))
-            return max(1, Int(ceil(Double(text.count) / Double(perLine))))
-        }
-        func nameLines(_ size: CGFloat) -> Int { parts.reduce(0) { $0 + lines($1, size: size) } }
-        var size: CGFloat = 32
-        for candidate in [32.0, 28, 24] as [CGFloat] { size = candidate; if nameLines(candidate) <= 3 { break } }
-        nameSize = size
-        var used = CGFloat(min(3, nameLines(size))) * size * 1.18
-        if let native = ProfileText.line(nativeName), native != ProfileText.line(name) { used += CGFloat(min(2, lines(native, size: 14))) * 18 + 4 }
-        if ProfileText.line(role) != nil { used += 26 }
-        used += 8
-        var chosen: [Int] = []
-        for (index, fact) in facts.enumerated() where !largeText && chosen.count < 4 {
-            let valueLines = CGFloat(min(2, lines(fact.value, size: 16)))
-            let height = 15 + 2 + valueLines * 20 + 12
-            // The column fills the space beside the photo, and may run a little past its bottom;
-            // a fact that would sit far below it goes to the card underneath instead.
-            guard used + height <= photoHeight + 40 else { continue }
-            used += height; chosen.append(index)
-        }
-        beside = chosen
-    }
-}
 
 /// UI tests can swap the header artwork for stripes (`--ui-profile-header-pattern`); never in Release.
 enum ProfileHeaderDebug {

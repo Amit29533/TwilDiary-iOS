@@ -60,7 +60,7 @@ struct APIsView: View {
                 jellyfin
                 if !store.phoneOnly { server }
             }.padding(16).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("APIs").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        }.diaryScreenBackground().diaryPageNavigation("All keys")
             .refreshable { await model?.load() }
             .task { if store.phoneOnly { return }; if model == nil { model = APIKeysModel(store: store) }; await model?.load() }
             .sheet(item: $addingAIKey, onDismiss: reloadAIKeys) { GeminiKeySheet(service: $0) }
@@ -90,7 +90,7 @@ struct APIsView: View {
             }
             if let note {
                 HStack(spacing: 6) {
-                    Text(note).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(note).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
                     if let info { SettingsInfoButton(text: info) }
                 }.padding(.leading, 4)
             }
@@ -115,12 +115,12 @@ struct APIsView: View {
             }
             if key.service == "mdblist" {
                 // The https return page (it hands the reply to the app), as the sign-in sends it.
-                Text("Redirect: " + ProviderWebSignIn.redirect(for: .mdblist)).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                Text("Redirect: " + ProviderWebSignIn.redirect(for: .mdblist)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     .lineLimit(1).minimumScaleFactor(0.8)
             }
             HStack(spacing: 8) {
                 Text(key.hint.map { "••••" + $0 } ?? "No key").font(.app(size: 13, design: .monospaced)).foregroundStyle(HomeStyle.secondary)
-                if let updated = key.updatedAt.flatMap({ DiaryDate.parse($0) }) { Text("· replaced " + updated.formatted(date: .abbreviated, time: .omitted)).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
+                if let updated = key.updatedAt.flatMap({ DiaryDate.parse($0) }) { Text("· replaced " + updated.formatted(date: .abbreviated, time: .omitted)).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1) }
                 Spacer(minLength: 0)
                 if testing { ProgressView().controlSize(.small) }
                 else if let check { status(check.ok, check.message).accessibilityIdentifier("api-status-" + key.name) }
@@ -149,7 +149,7 @@ struct APIsView: View {
     @ViewBuilder private func healthBadge(_ health: SemanticSearch.Health, keys: Int) -> some View {
         if health.total > 0, health.ready == 0, let back = health.back {
             HStack(spacing: 5) { Circle().fill(Color(themed: "#f5c26b")).frame(width: 6, height: 6); Text("Back " + back.diaryTime() + (health.why.map { " · " + $0 } ?? "")) }
-                .font(.app(size: 12, weight: .semibold)).foregroundStyle(Color(themed: "#f5c26b")).lineLimit(1)
+                .font(.app(size: 13, weight: .semibold)).foregroundStyle(Color(themed: "#f5c26b")).lineLimit(1)
         } else if health.ready < health.total {
             status(true, "\(health.ready) of \(health.total) ready")
         } else {
@@ -158,7 +158,7 @@ struct APIsView: View {
     }
     private func status(_ ok: Bool, _ message: String) -> some View {
         HStack(spacing: 5) { Circle().fill(ok ? Color(themed: "#7fe0b5") : Color(themed: "#ff6b6b")).frame(width: 6, height: 6); Text(message) }
-            .font(.app(size: 12, weight: .semibold)).foregroundStyle(ok ? Color(themed: "#7fe0b5") : Color(themed: "#ff8a80")).lineLimit(1)
+            .font(.app(size: 13, weight: .semibold)).foregroundStyle(ok ? Color(themed: "#7fe0b5") : Color(themed: "#ff8a80")).lineLimit(1)
     }
 
     private var jellyfin: some View {
@@ -174,7 +174,7 @@ struct APIsView: View {
                 Text(store.isPreview ? "http://192.168.1.20:8096 · ●●●●a41f" : JellyfinSettings.home.map { $0.absoluteString + (JellyfinSettings.keyHint.map { " · ●●●●" + $0 } ?? " · no key") } ?? "Not set up")
                     .font(.app(size: 13, design: .monospaced)).foregroundStyle(HomeStyle.secondary).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 6) {
-                    Text("Read over your home Wi-Fi.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                    Text("Read over your home Wi-Fi.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     SettingsInfoButton(text: "Maps Movies and Shows over home Wi-Fi. The key stays on this iPhone.")
                 }
                 Button(configured ? "Edit" : "Set up") { editingJellyfin = true }.buttonStyle(SettingsPillButtonStyle()).accessibilityIdentifier("jellyfin-setup")
@@ -210,7 +210,7 @@ struct APIsView: View {
                     status(ready, CinesYouTube.quotaUsedToday ? "Used up today" : ready ? "Ready" : "Not set")
                 }
                 HStack(spacing: 8) {
-                    Text("Older channel clips, scene search").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                    Text("Older channel clips, scene search").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     Spacer(minLength: 0)
                     SettingsInfoButton(text: "Cines uses YouTube to find scenes and check playback. Your key replaces TwilDiary’s, stays in Keychain and goes only to YouTube.")
                 }
@@ -220,7 +220,7 @@ struct APIsView: View {
                         Text(CinesYouTube.masked(own)).font(.app(size: 14, design: .monospaced)).foregroundStyle(HomeStyle.primary)
                         Spacer(minLength: 0)
                         Button(role: .destructive) { CinesYouTube.save(nil); youtubeOwn = nil } label: {
-                            Image(systemName: "trash").font(.app(size: 14)).frame(width: 36, height: 36).contentShape(Rectangle())
+                            Image(systemName: "trash").font(.app(size: 14)).tapArea(36, 36)
                         }.buttonStyle(.plain).foregroundStyle(Color(themed: "#ff8a80")).accessibilityLabel("Remove your YouTube key")
                     }.padding(.horizontal, 12).frame(height: 44).background(Color(themed: "#17171d"), in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -264,7 +264,7 @@ struct APIsView: View {
                     if set { healthBadge(SemanticSearch.health(service), keys: max(1, keys.count)) } else { status(false, "Not set") }
                 }
                 HStack(spacing: 8) {
-                    Text(service == .gemini ? "Lighter model first, then your other keys" : service == .groq ? "Free key, fast open models" : "Free models, 200 requests a day").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                    Text(service == .gemini ? "Lighter model first, then your other keys" : service == .groq ? "Free key, fast open models" : "Free models, 200 requests a day").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     Spacer(minLength: 0)
                     SettingsInfoButton(text: service == .gemini
                         ? "Keys stay in Keychain and rotate per request, skipping exhausted keys. Use separate Google projects for independent quotas."
@@ -277,7 +277,7 @@ struct APIsView: View {
                         Text(SemanticSearch.masked(key)).font(.app(size: 14, design: .monospaced)).foregroundStyle(HomeStyle.primary)
                         Spacer(minLength: 0)
                         Button(role: .destructive) { SemanticSearch.removeKey(key, from: service); reloadAIKeys() } label: {
-                            Image(systemName: "trash").font(.app(size: 14)).frame(width: 36, height: 36).contentShape(Rectangle())
+                            Image(systemName: "trash").font(.app(size: 14)).tapArea(36, 36)
                         }.buttonStyle(.plain).foregroundStyle(Color(themed: "#ff8a80")).accessibilityLabel("Remove key " + SemanticSearch.masked(key))
                     }.padding(.horizontal, 12).frame(height: 44).background(Color(themed: "#17171d"), in: RoundedRectangle(cornerRadius: 12))
                 }
@@ -298,7 +298,7 @@ struct APIsView: View {
                     status(online, store.phoneOnly ? "Not signed in" : online ? "Connected" : "Not connected")
                 }
                 HStack(spacing: 6) {
-                    Text("Fixed in the app.").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary)
+                    Text("Fixed in the app.").font(.app(size: 13)).foregroundStyle(HomeStyle.secondary)
                     SettingsInfoButton(text: "Sign-in goes only to this fixed address.")
                 }
             }.padding(15)

@@ -156,7 +156,7 @@ struct SearchLabView: View {
             }.labField()
             if !filters.searchText.isEmpty {
                 Text("A title search keeps type, genre, rating, year and language. Tags, age rating and status apply without a keyword.")
-                    .font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

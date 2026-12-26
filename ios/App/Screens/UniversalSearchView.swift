@@ -44,17 +44,7 @@ struct SearchLandingView: View {
     private var trendingPending: Bool {
         [.all, .movies, .shows].contains(kind) && shows.isEmpty && failure == nil && loadedRevision != store.sessionRevision
     }
-    private var trendingHeading: String { kind == .movies ? "Trending movies today" : "Trending shows today" }
-    /// A trending title's poster with its place in the chart.
-    private func rankedPoster(index: Int, item: CatalogItem) -> some View {
-        CatalogPoster(item: item).overlay(alignment: .topTrailing) {
-            Text("\(index + 1)").font(.app(size: 15, weight: .heavy)).monospacedDigit()
-                .foregroundStyle(index < 3 ? ThemeStore.current.accentInk : .white)
-                .frame(minWidth: 28, minHeight: 28).padding(.horizontal, 2)
-                .background(index < 3 ? AnyShapeStyle(theme.accent) : AnyShapeStyle(.black.opacity(0.7)), in: Capsule())
-                .padding(6).accessibilityLabel("Number \(index + 1)")
-        }
-    }
+    private var trendingHeading: String { kind == .movies ? "Top 10 movies today" : "Top 10 shows today" }
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.section) {
             RecentlyViewedShelf()
@@ -82,7 +72,7 @@ struct SearchLandingView: View {
                 // stacked both for the length of the fade, so the page grew by a row and snapped back.
                 ZStack(alignment: .topLeading) {
                     if !shows.isEmpty {
-                        // The week's top ten as one row of posters, as the other shelves, each with its rank.
+                        // Today's ten, each poster with its place standing behind it.
                         VStack(alignment: .leading, spacing: 8) {
                             Text(trendingHeading).font(.app(size: 22, weight: .bold))
                                 .foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader).frame(minHeight: Gap.headingRow)
@@ -90,9 +80,9 @@ struct SearchLandingView: View {
                                 LazyHStack(alignment: .top, spacing: Gap.item) {
                                     ForEach(Array(shows.prefix(10).enumerated()), id: \.element.key) { index, item in
                                         Group {
-                                            if let id = store.libraryIdentity(item) { CardLink(value: id) { rankedPoster(index: index, item: item) } }
-                                            else { CardLink(value: item.route) { rankedPoster(index: index, item: item) } }
-                                        }.buttonStyle(.springPress).frame(width: posterSize.shelf)
+                                            let poster = RankedPoster(rank: index + 1, item: item, width: posterSize.shelf)
+                                            if let id = store.libraryIdentity(item) { CardLink(value: id) { poster } } else { CardLink(value: item.route) { poster } }
+                                        }.buttonStyle(.springPress)
                                             .accessibilityIdentifier("trending-show-\(index + 1)")
                                     }
                                 }
@@ -103,7 +93,7 @@ struct SearchLandingView: View {
                         // placeholder was a different height, so the page below jumped when the posters came.
                         VStack(alignment: .leading, spacing: 8) {
                             Text(trendingHeading).font(.app(size: 22, weight: .bold)).foregroundStyle(HomeStyle.primary).accessibilityAddTraits(.isHeader).frame(minHeight: Gap.headingRow)
-                            DiaryLoadingPlaceholder(label: "Loading trending titles", layout: .posterShelf)
+                            DiaryLoadingPlaceholder(label: "Loading trending titles", layout: .rankedShelf)
                         }
                     }
                 }
@@ -236,9 +226,9 @@ struct SearchPeopleView: View {
     }
     private func open(_ person: SearchPerson) {
         switch person.kind {
-        case "character": router.paths[.search, default: NavigationPath()].append(CharacterRoute(id: person.id))
-        case "voice": router.paths[.search, default: NavigationPath()].append(VoiceActorRoute(id: person.id))
-        default: router.paths[.search, default: NavigationPath()].append(PersonRoute(id: person.id))
+        case "character": router.push(CharacterRoute(id: person.id), tab: .search)
+        case "voice": router.push(VoiceActorRoute(id: person.id), tab: .search)
+        default: router.push(PersonRoute(id: person.id), tab: .search)
         }
     }
     private func loadPages() async {

@@ -69,7 +69,7 @@ struct JellySpaceView: View {
     @AppStorage(JellyPrefs.themeCountKey) private var themeCount = 3
     /// Discover: genres, the Top 10, hidden gems, tonight's genre, and every library's random shelf.
     @State private var discover: JellyDiscover?
-    /// The chip chosen: For You, one library, or Categories.
+    /// The page chosen: For You, one library, or Categories.
     @State private var page = Page.forYou
     @State private var rowsRequest = UUID()
     @State private var rowsOwner: String?
@@ -77,7 +77,7 @@ struct JellySpaceView: View {
     @State private var loaded = false
     @State private var failure: String?
     @State private var playing: JellyPlayback?
-    /// The status bar and top bar's height: the chips sit just under the bar's row.
+    /// The status bar and top bar's height: the pages' names sit just under the bar's row.
     @State private var topInset: CGFloat = 0
     /// The top card on show (its colours light the top of the page).
     @State private var hero = JellyHeroSelection()
@@ -117,7 +117,7 @@ struct JellySpaceView: View {
                     // The first load: the page's own shape (the top poster, its title and Play, the first
                     // rows) under the bar, instead of a shelf of blanks behind the top buttons.
                     let firstLoad = loading && !loaded && failure == nil
-                    // The chips on the page, under the bar's row; then the poster as a card; the poster's
+                    // The pages' names on the page, under the bar's row; then the poster as a card; the poster's
                     // colours glowing behind them.
                     VStack(alignment: .leading, spacing: 14) {
                         homeHeader()
@@ -158,7 +158,7 @@ struct JellySpaceView: View {
     private var rising: AnyTransition {
         .asymmetric(insertion: reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)), removal: .identity)
     }
-    /// Under the chips: your rows, a library's own, or every genre.
+    /// Under the names: your rows, a library's own, or every genre.
     @ViewBuilder private func pageRows(_ page: Page, client: JellyfinClient) -> some View {
         Group {
             switch page {
@@ -224,7 +224,7 @@ struct JellySpaceView: View {
     }
     @ViewBuilder private func homeRow(_ row: JellyHomeRow, client: JellyfinClient) -> some View {
         switch row {
-        // The poster and My Media's chips are at the top, not among the rows.
+        // The poster and My Media's names are at the top, not among the rows.
         case .hero, .media: EmptyView()
         case .resume: if !continueItems.isEmpty { continueRow(client) }
         // Picked from your diary (JellyPicker).
@@ -310,50 +310,38 @@ struct JellySpaceView: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(.app(size: 20, weight: .semibold)).tracking(-0.2).foregroundStyle(HomeStyle.primary).lineLimit(1).accessibilityAddTraits(.isHeader)
+        Text(text).lineLimit(1).minimumScaleFactor(0.72).shelfHeading()
     }
 
-    /// The chips under the bar: For You, each library in your order (Settings → JellySpace → My Media),
-    /// and Categories. Each changes the page in place; the one chosen is solid.
+    /// The pages under the bar: For You, each library in your order (Settings → JellySpace → My Media),
+    /// and Categories. Each changes the page in place.
     private func homeHeader() -> some View {
-        let chips = JellyHomeRow.hidden(hiddenRowsRaw).contains(.media) ? [] : JellyMediaOrder.sorted(visibleLibraries, mediaOrderRaw)
-        let showing = showing
+        let libraries = JellyHomeRow.hidden(hiddenRowsRaw).contains(.media) ? [] : JellyMediaOrder.sorted(visibleLibraries, mediaOrderRaw)
+        let chosen = Binding<Page>(get: { showing }, set: { next in withAnimation(.easeOut(duration: 0.24)) { page = next } })
         return VStack(alignment: .leading, spacing: 8) {
-            if !chips.isEmpty {
-                ScrollViewReader { proxy in
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            chipButton("For You", page: .forYou, showing: showing, proxy: proxy, identifier: "jellyspace-for-you")
-                            ForEach(chips) { library in
-                                chipButton(library.name, page: .library(library.id), showing: showing, proxy: proxy, identifier: "jellyspace-library-" + library.id)
-                                    .contextMenu { Button("Hide library", systemImage: "eye.slash") { JellyHidden.hide(library.id, name: library.name) } }
-                            }
-                            if !genreTiles.isEmpty {
-                                chipButton("Categories", page: .categories, showing: showing, proxy: proxy, identifier: "jellyspace-categories")
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden).scrollClipDisabled()
-                    .contentMargins(.horizontal, 16, for: .scrollContent)
-                }
+            if !libraries.isEmpty {
+                UnderlinedTabs(tabs: pageNames(libraries), selection: chosen, onPicture: true, held: { hideLibrary($0, among: libraries) })
+                    .padding(.horizontal, 16)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Just under the bar's row.
         .padding(.top, topInset + 6)
     }
-    private func chipButton(_ name: String, page: Page, showing: Page, proxy: ScrollViewProxy, identifier: String) -> some View {
-        Button {
-            guard showing != page else { return }
-            withAnimation(.easeOut(duration: 0.24)) { self.page = page }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { proxy.scrollTo(page, anchor: .center) }
-        } label: { JellyChip(text: Text(name), on: showing == page) }
-            .buttonStyle(.springPress).id(page)
-            .accessibilityAddTraits(showing == page ? .isSelected : []).accessibilityIdentifier(identifier)
+    private func pageNames(_ libraries: [JellyfinLibrary]) -> [NativeSegment<Page>] {
+        var names = [NativeSegment(value: Page.forYou, title: "For You", id: "jellyspace-for-you")]
+        for library in libraries { names.append(NativeSegment(value: Page.library(library.id), title: library.name, id: "jellyspace-library-" + library.id)) }
+        if !genreTiles.isEmpty { names.append(NativeSegment(value: Page.categories, title: "Categories", id: "jellyspace-categories")) }
+        return names
+    }
+    /// A library's name, held, can be hidden.
+    private func hideLibrary(_ held: Page, among libraries: [JellyfinLibrary]) -> UnderlinedTabAction? {
+        guard case .library(let id) = held, let library = libraries.first(where: { $0.id == id }) else { return nil }
+        return UnderlinedTabAction(title: "Hide library", symbol: "eye.slash") { JellyHidden.hide(library.id, name: library.name) }
     }
 
     /// Continue Watching: what you stopped partway through, then the next episode of each show you're
-    /// following (marked Next up); wide cards that play at once.
+    /// following (marked Next up); wide cards whose picture plays at once and whose name opens the page.
     private func continueRow(_ client: JellyfinClient) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             headingWithAll("Continue Watching", ids: continueItems.map(\.item.Id), identifier: "continue")
@@ -361,7 +349,7 @@ struct JellySpaceView: View {
                 LazyHStack(alignment: .top, spacing: shelfGap) {
                     ForEach(continueItems, id: \.id) { entry in
                         JellyWideCard(item: entry.item, client: client, playing: $playing, nextUp: entry.nextUp, large: true,
-                                      pictureOnly: !captions, onRemove: entry.nextUp ? nil : { removeFromResume(entry.item) })
+                                      pictureOnly: !captions, onRemove: entry.nextUp ? nil : { removeFromResume(entry.item) }, page: JellySpace.page(entry.item))
                             .containerRelativeFrame(.horizontal, count: captions ? 4 : 2, span: captions ? 3 : 1, spacing: shelfGap)
                     }
                 }
@@ -457,7 +445,7 @@ struct JellySpaceView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Gap.item) {
                     ForEach(tags) { tag in
-                        let shape = RoundedRectangle(cornerRadius: 14)
+                        let shape = RoundedRectangle(cornerRadius: Studio.corner(14))
                         NavigationLink(value: JellyListRoute(kind: .tag, id: tag.id, name: tag.name)) {
                             ZStack(alignment: .bottomLeading) {
                                 Color.clear.overlay {
@@ -468,7 +456,7 @@ struct JellySpaceView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(tag.title).font(.app(size: 15, weight: .bold)).foregroundStyle(.white)
                                         .lineLimit(2).multilineTextAlignment(.leading)
-                                    Text("\(tag.count) " + (tag.count == 1 ? "title" : "titles")).font(.app(size: 11, weight: .medium))
+                                    Text("\(tag.count) " + (tag.count == 1 ? "title" : "titles")).font(.app(size: 13, weight: .medium))
                                         .foregroundStyle(.white.opacity(0.75))
                                 }
                                 .padding(10)
@@ -498,8 +486,8 @@ struct JellySpaceView: View {
                                     .foregroundStyle(HomeStyle.primary.opacity(0.18)).fixedSize().offset(y: 16)
                                 JellyPosterImage(item: item, client: client)
                                     .frame(width: posterSize.homeWidth, height: posterSize.homeWidth * 1.5)
-                                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline)).posterArtwork()
+                                    .clipShape(RoundedRectangle(cornerRadius: Studio.corner(16)))
+                                    .overlay(RoundedRectangle(cornerRadius: Studio.corner(16)).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline)).posterArtwork()
                             }.contentShape(Rectangle())
                         }
                         .buttonStyle(.springPress).accessibilityLabel("Number \(index + 1): " + (item.Name ?? ""))
@@ -553,7 +541,7 @@ struct JellySpaceView: View {
                 Spacer(minLength: 8)
                 Button { reshuffle(shelf) } label: {
                     Image(systemName: "shuffle").font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.secondary)
-                        .frame(width: 36, height: 36).contentShape(Rectangle())
+                        .tapArea(36, 36)
                 }.buttonStyle(.plain).accessibilityLabel("Shuffle " + shelf.title).accessibilityIdentifier("jellyspace-shuffle-" + shelf.id)
                 if let library = shelf.library {
                     SectionMoreLink(label: "Open " + library.name, value: JellyFolderRoute(id: library.id, name: library.name, kind: "CollectionFolder", type: library.type),
@@ -989,8 +977,8 @@ private struct JellyHero: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("About " + (item.Name ?? "this title")).accessibilityIdentifier("jellyspace-hero-" + item.Id)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
+        .clipShape(RoundedRectangle(cornerRadius: Studio.corner(18), style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: Studio.corner(18), style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
         // Read the poster once for its written title (kept, so only a new poster is read again).
         .task(id: item.Id) {
@@ -1118,7 +1106,7 @@ private struct JellyHomeSkeleton: View {
         VStack(alignment: .leading, spacing: 22) {
             // The poster card's own shape and place, so nothing moves as it comes in.
             ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.08))
+                RoundedRectangle(cornerRadius: Studio.corner(18), style: .continuous).fill(Color.primary.opacity(0.08))
                 VStack(spacing: 10) {
                     Capsule().fill(fill).frame(width: 210, height: 30)
                     Capsule().fill(fill).frame(width: 150, height: 12)
@@ -1134,7 +1122,7 @@ private struct JellyHomeSkeleton: View {
                 HStack(spacing: 12) {
                     ForEach(0..<2, id: \.self) { _ in
                         VStack(alignment: .leading, spacing: 8) {
-                            RoundedRectangle(cornerRadius: 8).fill(fill).aspectRatio(16 / 9, contentMode: .fit)
+                            RoundedRectangle(cornerRadius: Studio.corner(8)).fill(fill).aspectRatio(16 / 9, contentMode: .fit)
                             Capsule().fill(fill).frame(width: 110, height: 12)
                             Capsule().fill(fill).frame(width: 70, height: 10)
                         }
@@ -1145,7 +1133,7 @@ private struct JellyHomeSkeleton: View {
         // The breathing is the whole skeleton's opacity, and only that animates: an endless animation
         // started as it appeared also carried the skeleton's own settling into place, so its shapes
         // could keep drifting with each breath.
-        .transaction { $0.animation = nil }
+        .transaction { @Sendable change in change.animation = nil }
         .phaseAnimator([1.0, 0.6]) { view, strength in view.opacity(strength) } animation: { _ in .easeInOut(duration: reduceMotion ? 1.6 : 0.9) }
         .accessibilityElement(children: .ignore).accessibilityLabel("Loading Jellyfin")
     }
@@ -1322,9 +1310,8 @@ struct JellyFolderPage: View {
                             .contentTransition(.numericText()).padding(.horizontal, 4).accessibilityIdentifier("jellyspace-grid-count")
                     }
                     if music {
-                        Picker("View", selection: $musicView) {
-                            ForEach(["Albums", "Artists", "Folders"], id: \.self) { Text($0).tag($0) }
-                        }.pickerStyle(.segmented).padding(.horizontal, 6).accessibilityIdentifier("jellyspace-music-view")
+                        UnderlinedTabs(tabs: ["Albums", "Artists", "Folders"].map { NativeSegment(value: $0, title: $0, id: "jellyspace-music-" + $0.lowercased()) }, selection: $musicView)
+                            .padding(.horizontal, 4).accessibilityElement(children: .contain).accessibilityLabel("View").accessibilityIdentifier("jellyspace-music-view")
                     }
                     if let failure { RetryNotice(message: failure) { Task { await load() } } }
                     else if loading && items.isEmpty && tiles.isEmpty { DiaryLoadingPlaceholder(label: "Loading", layout: .posterGrid(columns: 3, rows: 3)) }
@@ -1559,7 +1546,7 @@ struct JellyGrid: View {
                     VStack(alignment: .leading, spacing: 3) {
                         JellyTile(item: item, client: client, playing: $playing, wide: layout == .landscape)
                         if let note = notes[item.Id], !note.isEmpty {
-                            Text(note).font(.app(size: 11, weight: .medium)).foregroundStyle(ThemeStore.accent).lineLimit(1)
+                            Text(note).font(.app(size: 12, weight: .medium)).foregroundStyle(ThemeStore.accent).lineLimit(1)
                                 .accessibilityLabel("Why: " + note)
                         }
                     }
@@ -1738,8 +1725,8 @@ struct JellyTile: View {
             }
             .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
             .overlay(alignment: .topTrailing) { cornerBadge }
-            .clipShape(RoundedRectangle(cornerRadius: 16)).posterArtwork()
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
+            .clipShape(RoundedRectangle(cornerRadius: Studio.corner(16))).posterArtwork()
+            .overlay(RoundedRectangle(cornerRadius: Studio.corner(16)).strokeBorder(HomeStyle.outline(0.08), lineWidth: HomeStyle.hairline))
             .contentShape(Rectangle())
             .accessibilityLabel(JellySpace.name(item))
     }
@@ -1826,10 +1813,10 @@ struct JellySuggestionRow: View {
                             }
                         }
                         .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
-                        .clipShape(RoundedRectangle(cornerRadius: 6)).posterArtwork()
+                        .clipShape(RoundedRectangle(cornerRadius: Studio.corner(6))).posterArtwork()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.Name ?? "").font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                        Text(line).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
+                        Text(line).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
@@ -1841,7 +1828,7 @@ struct JellySuggestionRow: View {
                     if starting { ProgressView().controlSize(.small) } else {
                         Image(systemName: "play.fill").font(.app(size: 14, weight: .bold)).foregroundStyle(HomeStyle.primary).offset(x: 1)
                     }
-                }.frame(width: 38, height: 38).contentShape(Circle())
+                }.frame(width: 38, height: 38).tapArea(38, 38)
             }
             .buttonStyle(.springPress).disabled(starting)
             .accessibilityLabel("Play " + (item.Name ?? "")).accessibilityIdentifier("jellyspace-suggestion-play-" + item.Id)
@@ -1891,11 +1878,11 @@ struct JellyEpisodeRow: View {
                         still
                         VStack(alignment: .leading, spacing: 3) {
                             Text([item.IndexNumber.map { "\($0)." }, item.Name].compactMap { $0 }.joined(separator: " "))
-                                .font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
+                                .font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                 .lineLimit(2).multilineTextAlignment(.leading)
                             HStack(spacing: 5) {
                                 if watched { Image(systemName: "checkmark").font(.app(size: 10, weight: .heavy)).foregroundStyle(Color(themed: "#3fbf6f")).transition(.scale.combined(with: .opacity)) }
-                                if !meta.isEmpty { Text(meta).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).contentTransition(.numericText()) }
+                                if !meta.isEmpty { Text(meta).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1).contentTransition(.numericText()) }
                             }
                         }
                         Spacer(minLength: 0)
@@ -1907,7 +1894,7 @@ struct JellyEpisodeRow: View {
                 JellyEpisodeDownload(item: item)
             }
             if let overview = item.Overview.map(JellySpace.plainText), !overview.isEmpty {
-                Text(overview).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(3)
+                Text(overview).font(.app(size: 15)).foregroundStyle(HomeStyle.secondary).lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1961,7 +1948,7 @@ struct JellyEpisodeRow: View {
                     }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Studio.corner(8), style: .continuous))
     }
     /// "52m", "52m · 31m left" once started, "49m · 28 Nov 2026" for one you haven't.
     private var meta: String {
@@ -2023,7 +2010,8 @@ struct JellyWatchedMark: View {
     }
 }
 
-/// Continue watching and Next up: a wide card (the episode's still or the film's backdrop) that plays at once.
+/// Continue watching and Next up: a wide card (the episode's still or the film's backdrop). Its picture plays
+/// at once; its name opens the film's or show's page (owner, 25 Dec 2026).
 struct JellyWideCard: View {
     let item: JellyfinClient.Item
     let client: JellyfinClient
@@ -2035,46 +2023,62 @@ struct JellyWideCard: View {
     /// Just the picture and the progress bar, smaller corners (Continue Watching with Titles off).
     var pictureOnly = false
     var onRemove: (() -> Void)? = nil
+    /// Where its name and line lead (Continue Watching: the film's page, or an episode's show's). They
+    /// play too, as the picture does, when there's no page.
+    var page: JellyDetailRoute? = nil
     @State private var played: Bool?
     @State private var favourite: Bool?
     var body: some View {
-        Button { playing = JellySpace.playback(item, client: client) } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Color.clear.aspectRatio(16 / 9, contentMode: .fit)
-                    .overlay {
-                        ZStack {
-                            Rectangle().fill(HomeStyle.card)
-                            JellyArt(urls: JellySpace.widePictures(item, base: client.base), shape: .landscape) { Color.clear }
-                        }
-                    }
-                    .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
-                    .overlay(alignment: .topTrailing) { JellyWatchedMark(item: item, played: played) }
-                    .overlay(alignment: .topLeading) {
-                        if nextUp {
-                            Text("NEXT UP").font(.app(size: 12, weight: .bold)).tracking(0.3).foregroundStyle(.white)
-                                .padding(.horizontal, 7).frame(height: 20).background(.black.opacity(0.6), in: Capsule()).padding(large ? 10 : 7)
-                        }
-                    }
-                    .overlay {
-                        if large {
-                            let circle: CGFloat = pictureOnly ? 40 : 58
-                            Image(systemName: "play.fill").font(.app(size: pictureOnly ? 16 : 22, weight: .bold)).foregroundStyle(.white).offset(x: 2)
-                                .frame(width: circle, height: circle).background(.black.opacity(0.28), in: Circle())
-                                .overlay(Circle().strokeBorder(.white, lineWidth: pictureOnly ? 2 : 3)).shadow(color: .black.opacity(0.3), radius: 8)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: pictureOnly ? 5 : large ? 16 : 8))
-                if !pictureOnly {
-                    Text(item.kind == "Episode" ? (item.SeriesName ?? item.Name ?? "") : (item.Name ?? ""))
-                        .font(.app(size: large ? 16 : 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, large ? 10 : 8)
-                    Text(large ? JellySpace.cardLine(item) : nextUp || (item.UserData?.PlayedPercentage ?? 0) > 0 ? JellySpace.continueLine(item) : JellySpace.detail(item))
-                        .font(.app(size: large ? 13 : 12)).foregroundStyle(HomeStyle.secondary).lineLimit(1).padding(.top, large ? 3 : 2)
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: play) { picture }
+                .buttonStyle(.springPress).accessibilityLabel("Play " + JellySpace.name(item)).accessibilityIdentifier("jellyspace-wide-" + item.Id)
+            if !pictureOnly {
+                if let page {
+                    NavigationLink(value: page) { words }.buttonStyle(.springPress)
+                        .accessibilityLabel("Open " + title).accessibilityIdentifier("jellyspace-wide-page-" + item.Id)
+                } else {
+                    // The same as the picture: said once.
+                    Button(action: play) { words }.buttonStyle(.springPress).accessibilityHidden(true)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }
-        .buttonStyle(.springPress).accessibilityLabel("Play " + JellySpace.name(item))
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
         .modifier(JellyItemMenu(item: item, played: $played, favourite: $favourite, play: nil, remove: onRemove))
+    }
+    private func play() { playing = JellySpace.playback(item, client: client) }
+    private var title: String { item.kind == "Episode" ? (item.SeriesName ?? item.Name ?? "") : (item.Name ?? "") }
+    private var picture: some View {
+        Color.clear.aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                ZStack {
+                    Rectangle().fill(HomeStyle.card)
+                    JellyArt(urls: JellySpace.widePictures(item, base: client.base), shape: .landscape) { Color.clear }
+                }
+            }
+            .overlay(alignment: .bottom) { JellyProgress(item: item, played: played) }
+            .overlay(alignment: .topTrailing) { JellyWatchedMark(item: item, played: played) }
+            .overlay(alignment: .topLeading) {
+                if nextUp {
+                    Text("NEXT UP").font(.app(size: 12, weight: .bold)).tracking(0.3).foregroundStyle(.white)
+                        .padding(.horizontal, 7).frame(height: 20).background(.black.opacity(0.6), in: Capsule()).padding(large ? 10 : 7)
+                }
+            }
+            .overlay {
+                if large {
+                    let circle: CGFloat = pictureOnly ? 40 : 58
+                    Image(systemName: "play.fill").font(.app(size: pictureOnly ? 16 : 22, weight: .bold)).foregroundStyle(.white).offset(x: 2)
+                        .frame(width: circle, height: circle).background(.black.opacity(0.28), in: Circle())
+                        .overlay(Circle().strokeBorder(.white, lineWidth: pictureOnly ? 2 : 3)).shadow(color: .black.opacity(0.3), radius: 8)
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Studio.corner(pictureOnly ? 5 : large ? 16 : 8))).contentShape(Rectangle())
+    }
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.app(size: large ? 16 : 15, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, large ? 12 : 10)
+            Text(large ? JellySpace.cardLine(item) : nextUp || (item.UserData?.PlayedPercentage ?? 0) > 0 ? JellySpace.continueLine(item) : JellySpace.detail(item))
+                .font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(1).padding(.top, large ? 3 : 2)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 }
 
@@ -2119,6 +2123,10 @@ struct JellyItemMenu: ViewModifier {
                     favourite = !isFavourite
                     let id = item.Id, now = !isFavourite
                     send({ client, user in try await client.setFavourite(id, user: user, now) }, undo: { favourite = isFavourite })
+                }
+                if let listed = JellyMyList.listed(item) {
+                    let isListed = JellyMyList.shared.has(listed)
+                    Button(isListed ? "Remove from My List" : "Add to My List", systemImage: isListed ? "minus" : "plus") { JellyMyList.shared.change(listed, store: store) }
                 }
                 if item.kind == "Episode", let series = item.SeriesId {
                     Button("Go to show", systemImage: "tv") {
@@ -2331,6 +2339,14 @@ enum JellyGridLayout: String, CaseIterable {
         html.replacingOccurrences(of: "<br>", with: "\n").replacingOccurrences(of: "<br/>", with: "\n")
             .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    /// The page of a film, or of an episode's show. (A video of your own has none.)
+    static func page(_ item: JellyfinClient.Item) -> JellyDetailRoute? {
+        switch item.kind {
+        case "Movie": JellyDetailRoute(id: item.Id, name: item.Name ?? "")
+        case "Episode": item.SeriesId.map { JellyDetailRoute(id: $0, name: item.SeriesName ?? "") }
+        default: nil
+        }
     }
     /// Continue Watching's big card: an episode's "S1 · E2 - Name", a film's "2023 · 1h 2m left".
     static func cardLine(_ item: JellyfinClient.Item) -> String {

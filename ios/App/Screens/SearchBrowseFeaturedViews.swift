@@ -162,7 +162,7 @@ private struct SearchTagLink: View {
     let tag: SearchBrowseTag
 
     var body: some View {
-        NavigationLink(value: SearchBrowseRoute.tag(tag)) {
+        SearchLink(value: SearchBrowseRoute.tag(tag)) {
             HStack(spacing: 6) {
                 Text(tag.emoji).accessibilityHidden(true)
                 Text(tag.name.prefix(1).uppercased() + tag.name.dropFirst()).lineLimit(1)
@@ -248,17 +248,14 @@ struct SearchAnimeTagTitlesPage: View {
                                               count: typeSize.isAccessibilitySize ? 2 : posterSize.columns), spacing: Gap.gridRow) {
                         ForEach(items) { item in
                             AnimeAppearanceButton(appearance: item) {
-                                VStack(alignment: .leading, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 0) {
                                     Color.clear.aspectRatio(2 / 3, contentMode: .fit)
                                         .overlay { Artwork(path: item.cover, title: item.title) }
-                                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                                         .overlay(alignment: Studio.badgeCorner(.topLeading)) {
                                             if let rating = item.rating, rating > 0 { PosterScoreBadge(score: rating) }
                                         }
-                                    ProfileCardCaption(title: item.title)
-                                    if let year = item.year {
-                                        Text(String(year)).font(.app(size: 12)).foregroundStyle(.secondary)
-                                    }
+                                    PosterCaption(name: item.title, detail: item.year.map(String.init) ?? " ")
                                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }.buttonStyle(.springPress)
                         }
@@ -353,7 +350,7 @@ struct SearchThemesShelf: View {
                 LazyHStack(spacing: Gap.item) {
                     ForEach(SearchBrowseTheme.allCases) { theme in
                         SearchThemeCard(theme: theme)
-                            .containerRelativeFrame(.horizontal) { width, _ in
+                            .containerRelativeFrame(.horizontal) { @Sendable [largeType] width, _ in
                                 largeType ? min(280, width * 0.8) : min(194, width * 0.39)
                             }
                     }
@@ -385,46 +382,65 @@ private struct SearchThemeCard: View {
     }
 }
 
+/// Popular actors and directors in one row: its heading is the switch between them (owner, 25 Dec 2026; they were two).
 struct SearchPeopleShelf: View {
-    let shelf: SearchBrowseShelf
     @Environment(DiaryStore.self) private var store
-    @State private var popular: [SearchBrowsePerson] = []
-    @State private var loadedRevision: UUID?
+    @State private var shelf: SearchBrowseShelf
+    @State private var popular: [SearchBrowseShelf: [SearchBrowsePerson]]
+    @State private var loaded: [SearchBrowseShelf: UUID]
+    /// The one looked at last and what was read, while the app is open.
+    private static var chosen = SearchBrowseShelf.actors
     private static var kept: [SearchBrowseShelf: (revision: UUID, people: [SearchBrowsePerson])] = [:]
-    init(shelf: SearchBrowseShelf) {
-        self.shelf = shelf
-        if let saved = Self.kept[shelf] { _popular = State(initialValue: saved.people); _loadedRevision = State(initialValue: saved.revision) }
+    init() {
+        _shelf = State(initialValue: Self.chosen)
+        _popular = State(initialValue: Self.kept.mapValues(\.people))
+        _loaded = State(initialValue: Self.kept.mapValues(\.revision))
     }
 
     private var people: [SearchBrowsePerson] {
-        let ids = Set(popular.map(\.id))
-        let selections = SearchBrowsePerson.selections(for: shelf)
-        return popular + selections.filter { !ids.contains($0.id) }.prefix(max(0, 12 - popular.count))
+        let found = popular[shelf] ?? [], ids = Set(found.map(\.id))
+        return found + SearchBrowsePerson.selections(for: shelf).filter { !ids.contains($0.id) }.prefix(max(0, 12 - found.count))
     }
+    private struct Read: Equatable { let shelf: SearchBrowseShelf; let revision: UUID }
 
     var body: some View {
+        let people = people
         VStack(alignment: .leading, spacing: 8) {
-            SearchBrowseHeading(shelf: shelf, destination: .people(shelf, people))
+            HStack(spacing: 16) {
+                name(.actors, "Actors")
+                name(.directors, "Directors")
+                Spacer(minLength: 0)
+                SectionMoreLink(label: "See all " + shelf.title, value: SearchBrowseRoute.people(shelf, people), identifier: "search-browse-more-" + shelf.rawValue)
+            }
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Gap.item) {
                     ForEach(people.prefix(12)) { person in
-                        SearchBrowsePersonLink(person: person)
-                            .containerRelativeFrame(.horizontal) { width, _ in min(130, width * 0.27) }
+                        SearchBrowsePersonLink(person: person, nameOnly: true)
+                            .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(130, width * 0.27) }
                     }
                 }.padding(.horizontal, 14)
             }.padding(.horizontal, -14).scrollIndicators(.hidden)
-        }.task(id: store.discoveryRevision) {
-            let revision = store.discoveryRevision
-            guard revision != loadedRevision else { return }
-            popular = []
+                // Each from its own first person.
+                .id(shelf).transition(.opacity)
+        }.task(id: Read(shelf: shelf, revision: store.discoveryRevision)) {
+            let revision = store.discoveryRevision, shelf = shelf
+            guard revision != loaded[shelf] else { return }
+            popular[shelf] = []
             if let result = try? await SearchBrowsePerson.popular(for: shelf, store: store),
                !Task.isCancelled, revision == store.discoveryRevision {
                 var seen = Set<Int>()
-                popular = result.people.filter { seen.insert($0.id).inserted }
-                loadedRevision = revision
-                Self.kept[shelf] = (revision, popular)
+                let found = result.people.filter { seen.insert($0.id).inserted }
+                popular[shelf] = found
+                loaded[shelf] = revision
+                Self.kept[shelf] = (revision, found)
             }
         }
+    }
+    private func name(_ choice: SearchBrowseShelf, _ title: String) -> some View {
+        Button { withAnimation(.smooth(duration: 0.25)) { shelf = choice; Self.chosen = choice } } label: {
+            Text(title).font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(shelf == choice ? HomeStyle.primary : HomeStyle.secondary.opacity(0.65))
+                .lineLimit(1).minimumScaleFactor(0.7).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(shelf == choice ? [.isHeader, .isSelected] : .isHeader).accessibilityIdentifier("search-people-" + choice.rawValue)
     }
 }
 
@@ -513,17 +529,20 @@ struct SearchPeopleGrid: View {
 
 private struct SearchBrowsePersonLink: View {
     let person: SearchBrowsePerson
+    /// Search's own row: the whole name, on two lines when it needs them. (The full page has Known for too.)
+    var nameOnly = false
     @Environment(DiaryStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var image: String?
     private static var photos: [Int: String] = [:]
-    init(person: SearchBrowsePerson) {
+    init(person: SearchBrowsePerson, nameOnly: Bool = false) {
         self.person = person
+        self.nameOnly = nameOnly
         _image = State(initialValue: Self.photos[person.id])
     }
 
     var body: some View {
-        NavigationLink(value: PersonRoute(id: person.id)) {
+        SearchLink(value: PersonRoute(id: person.id)) {
             VStack(spacing: 6) {
                 Color.clear.aspectRatio(1, contentMode: .fit)
                     .overlay { Artwork(path: person.image ?? image, title: person.name, alignment: .top) }
@@ -533,10 +552,13 @@ private struct SearchBrowsePersonLink: View {
                 // changed as taller cards scrolled into view.
                 if typeSize.isAccessibilitySize {
                     ProfileCardCaption(title: person.name).multilineTextAlignment(.center)
+                } else if nameOnly {
+                    Text(person.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(Color.primary)
+                        .lineLimit(2, reservesSpace: true).multilineTextAlignment(.center)
                 } else {
                     Text(person.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(Color.primary)
                         .lineLimit(1).multilineTextAlignment(.center)
-                    Text(person.knownFor ?? " ").font(.app(size: 12)).foregroundStyle(.secondary)
+                    Text(person.knownFor ?? " ").font(.app(size: 13)).foregroundStyle(.secondary)
                         .lineLimit(1).multilineTextAlignment(.center)
                         .accessibilityLabel(person.knownFor.map { "Known for " + $0 } ?? "")
                         .accessibilityHidden(person.knownFor == nil)

@@ -22,8 +22,7 @@ struct SearchBrowseShelves: View {
     var body: some View {
         LazyVStack(alignment: .leading, spacing: Gap.section) {
             if kind == .people {
-                SearchPeopleShelf(shelf: .actors)
-                SearchPeopleShelf(shelf: .directors)
+                SearchPeopleShelf()
             }
             if kind == .anime { SearchTopicShelf(topic: .anime) }
             SearchTagsShelf(shows: shows, animeFirst: kind == .anime)
@@ -33,10 +32,7 @@ struct SearchBrowseShelves: View {
             SearchAwardsShelf()
             SearchTVDBListShelf(shelf: .officialLists)
             shelf(.studios, categories: SearchBrowseCatalog.studios)
-            if kind != .people {
-                SearchPeopleShelf(shelf: .directors)
-                SearchPeopleShelf(shelf: .actors)
-            }
+            if kind != .people { SearchPeopleShelf() }
             shelf(.decades, categories: SearchBrowseCatalog.decades)
             SearchTVDBListShelf(shelf: .franchises)
             shelf(.worldCinema, categories: SearchBrowseCatalog.worldCinema)
@@ -52,8 +48,8 @@ struct SearchBrowseShelves: View {
                 LazyHStack(spacing: Gap.item) {
                     ForEach(categories.prefix(8)) { category in
                         SearchCategoryLink(category: category)
-                            .containerRelativeFrame(.horizontal) { width, _ in
-                                min(shelf == .genres ? 210 : 164, width * (shelf == .genres ? 0.44 : 0.36))
+                            .containerRelativeFrame(.horizontal) { @Sendable [genres = shelf == .genres] width, _ in
+                                min(genres ? 210 : 164, width * (genres ? 0.44 : 0.36))
                             }
                     }
                 }.padding(.horizontal, 14)

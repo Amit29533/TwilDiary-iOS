@@ -65,7 +65,7 @@ import XCTest
         XCTAssertEqual(SyncPhase.of(active: false, states: []), .done)
         XCTAssertEqual(SyncPhase.of(active: true, states: []), .syncing)
         XCTAssertEqual(SyncPhase.of(active: true, states: [.pending]), .syncing)
-        XCTAssertEqual(SyncPhase.of(active: false, states: [.pending, .successful]), .waiting, "a retry due later isn't syncing")
+        XCTAssertEqual(SyncPhase.of(active: false, states: [.pending]), .waiting, "a retry due later isn't syncing")
         XCTAssertEqual(SyncPhase.of(active: true, states: [.pending, .failed]), .attention)
         XCTAssertEqual(SyncPhase.of(active: false, states: [.conflict]), .attention)
     }

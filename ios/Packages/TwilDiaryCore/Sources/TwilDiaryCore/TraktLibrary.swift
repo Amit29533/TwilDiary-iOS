@@ -267,6 +267,7 @@ public struct TraktComparison: Equatable, Sendable {
         onlyOnTrakt.isEmpty && onlyInDiary.isEmpty && ratingDifferences.isEmpty && plannedDifferences.isEmpty
             && favoriteDifferences.isEmpty && droppedDifferences.isEmpty
     }
+    public init() {}
 
     /// `tracker` names the service in the details and skips what it can't hold: with no rewatches,
     /// "watched at least once" is compared; without favourites or dropped, those stay in Cloudflare.

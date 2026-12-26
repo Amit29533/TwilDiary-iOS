@@ -11,7 +11,7 @@ struct SearchAwardsShelf: View {
                 LazyHStack(alignment: .top, spacing: Gap.item) {
                     ForEach(SearchAwardCeremony.featured.filter { !SearchAwardCeremony.withoutRecords.contains($0.id) }) { ceremony in
                         // The genre tiles' size, so the rows on Search line up.
-                        AwardCeremonyLink(ceremony: ceremony).containerRelativeFrame(.horizontal) { width, _ in min(210, width * 0.44) }
+                        AwardCeremonyLink(ceremony: ceremony).containerRelativeFrame(.horizontal) { @Sendable width, _ in min(210, width * 0.44) }
                     }
                 }
             }.scrollIndicators(.hidden).scrollClipDisabled()
@@ -271,12 +271,12 @@ private struct AwardEditionPage: View {
         filterBar(edition: edition, editions: editions, types: availableTypes, type: type,
                   categories: categories.map(\.category), selectedCategory: selectedCategory)
         if mixed {
-            Picker("Movies or shows", selection: mediumSelection) {
-                Text("All").tag(nil as MediaKind?)
-                Text("Movies").tag(Optional(MediaKind.movie))
-                Text("Shows").tag(Optional(MediaKind.tv))
-            }.pickerStyle(.segmented)
-                .accessibilityIdentifier("search-award-medium-filter")
+            UnderlinedTabs(tabs: [
+                NativeSegment(value: nil as MediaKind?, title: "All", id: "search-award-all"),
+                NativeSegment(value: MediaKind.movie, title: "Movies", id: "search-award-movies"),
+                NativeSegment(value: MediaKind.tv, title: "Shows", id: "search-award-shows")
+            ], selection: mediumSelection)
+                .accessibilityElement(children: .contain).accessibilityLabel("Movies or shows").accessibilityIdentifier("search-award-medium-filter")
         }
 
         let results = sections.compactMap { section -> SearchAwardEditionIndex.Section? in

@@ -29,11 +29,11 @@ struct CatalogGrid: View {
         if useGrid { CatalogPoster(item: item, profileTypography: forceGrid && typeSize.isAccessibilitySize) }
         else {
             HStack(spacing: 12) {
-                Artwork(path: item.artwork, title: item.name, initialsOnly: false).frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: 10))
+                Artwork(path: item.artwork, title: item.name, initialsOnly: false).frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(item.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                    Text((item.year.map(String.init) ?? "Year unknown") + (item.inLibraryId == nil ? "" : " · In library")).font(.app(size: 12)).foregroundStyle(.secondary)
-                    if let score = item.rating, score > 0 { Label(score.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill").font(.app(size: 12)).foregroundStyle(.yellow) }
+                    Text((item.year.map(String.init) ?? "Year unknown") + (item.inLibraryId == nil ? "" : " · In library")).font(.app(size: 13)).foregroundStyle(.secondary)
+                    if let score = item.rating, score > 0 { Label(score.formatted(.number.precision(.fractionLength(1))), systemImage: "star.fill").font(.app(size: 13)).foregroundStyle(.yellow) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 DiaryIcon(name: "chevron-right", size: 16).foregroundStyle(.secondary)
             }.contentShape(Rectangle())
@@ -158,7 +158,7 @@ struct CatalogSearchView: View {
                 }
                 if let onClose { Button(action: onClose) { RoundTool(icon: "x") }.buttonStyle(.plain).accessibilityLabel("Close search") }
             }
-            if universal { kindChips(counts: counts, total: ranked.count) }
+            if universal { kindTabs(counts: counts, total: ranked.count) }
             if !ready {
                 if universal { SearchLandingView(kind: kind, recent: recent, choose: { query = $0 }, clear: { recentJSON = "[]" }, remove: { forget($0) }).id(kind) }
                 else { Text("Find a title, or paste an IMDb ID.").font(.app(size: 14)).foregroundStyle(.secondary) }
@@ -216,7 +216,7 @@ struct CatalogSearchView: View {
             if universal && ready && kind != .people { SearchJellyfinView(query: normalized, kind: kind) }
             // Watch history: when a library title matches (its watches are the ones to find).
             if universal && ready && kind != .people && localMatches.contains(where: { includesCategory($0.category) }) {
-                NavigationLink(value: HistoryRoute(query: normalized)) {
+                SearchLink(value: HistoryRoute(query: normalized)) {
                     HStack { Label("Watch history matches", systemImage: "clock.arrow.circlepath"); Spacer(); Image(systemName: "chevron.right").foregroundStyle(.secondary) }.frame(minHeight: 44)
                 }.simultaneousGesture(TapGesture().onEnded { rememberQuery() }).foregroundStyle(.primary).accessibilityIdentifier("search-history-matches")
             }
@@ -226,41 +226,14 @@ struct CatalogSearchView: View {
             .onChange(of: normalized) { _, value in if value != aiQuery { aiQuery = "" } }
             .onDisappear { pageTask?.cancel(); generation = UUID(); loading = false }
     }
-    // MARK: Universal results (owner's design): kind chips, SHOWS & MOVIES as cards, PEOPLE
+    // MARK: Universal results (owner's design): the kinds, SHOWS & MOVIES as cards, PEOPLE
 
-    @ViewBuilder private func kindChips(counts: [Kind: Int], total: Int) -> some View {
-        if ThemeStore.current.native && !typeSize.isAccessibilitySize {
-            NativeSegmentedControl(segments: Kind.allCases.map { item in
-                NativeSegment(value: item, title: item.rawValue + (ready ? count(item, counts: counts, total: total).map { " \($0)" } ?? "" : ""), id: "search-kind-" + item.rawValue.lowercased(),
-                              dimmed: ready && count(item, counts: counts, total: total) == 0)
-            }, selection: $kind)
-        } else {
-            classicKindChips(counts: counts, total: total)
-        }
-    }
-    private func classicKindChips(counts: [Kind: Int], total: Int) -> some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(Kind.allCases, id: \.self) { item in
-                    let on = kind == item
-                    // A kind with no results reads dimmer (it still opens).
-                    let empty = !on && ready && count(item, counts: counts, total: total) == 0
-                    Button { kind = item } label: {
-                        HStack(spacing: 6) {
-                            Text(item.rawValue)
-                            if ready, let count = count(item, counts: counts, total: total) {
-                                Text(count.formatted()).foregroundStyle(on ? ThemeStore.current.chipInk.opacity(0.7) : HomeStyle.secondary).monospacedDigit()
-                            }
-                        }.font(.app(size: 15, weight: .semibold))
-                            .foregroundStyle(on ? ThemeStore.current.chipInk : empty ? HomeStyle.muted : HomeStyle.primary)
-                            .padding(.horizontal, 15).padding(.vertical, typeSize.isAccessibilitySize ? 8 : 0).frame(minHeight: 40)
-                            .background(on ? HomeStyle.chipText : HomeStyle.round, in: Capsule())
-                            .overlay(Capsule().strokeBorder(on ? .clear : HomeStyle.dateChipBorder, lineWidth: HomeStyle.hairline))
-                            .contentShape(Capsule())
-                    }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("search-kind-" + item.rawValue.lowercased())
-                }
-            }
-        }.scrollIndicators(.hidden)
+    /// (A kind with no results reads dimmer; it still opens.)
+    private func kindTabs(counts: [Kind: Int], total: Int) -> some View {
+        UnderlinedTabs(tabs: Kind.allCases.map { item in
+            let found = ready ? count(item, counts: counts, total: total) : nil
+            return NativeSegment(value: item, title: item.rawValue, id: "search-kind-" + item.rawValue.lowercased(), count: found, dimmed: found == 0)
+        }, selection: $kind)
     }
     /// One result: a library match or an online title, with its kind.
     private struct Result: Identifiable {
@@ -367,14 +340,14 @@ struct CatalogSearchView: View {
             } label: {
                 HStack(spacing: 12) {
                     Artwork(path: result.poster, title: result.name, initialsOnly: false)
-                        .frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: 12))
+                        .frame(width: posterSize.row, height: posterSize.rowHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(10)))
                     VStack(alignment: .leading, spacing: 3) {
                         Text.shelfTitle(result.name).font(.app(size: 15, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                             .lineLimit(1).fixedSize(horizontal: false, vertical: true)
                         Text(failure ?? result.detail).font(.app(size: 13)).foregroundStyle(failure == nil ? HomeStyle.secondary : Color.orange)
                             .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         if plannedID == nil, let id = result.libraryID { stateLabel(store.title(id)?.status) }
-                        if let alias = result.alias { Text("Also known as " + alias).font(.app(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
+                        if let alias = result.alias { Text("Also known as " + alias).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1) }
                     }
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
@@ -432,7 +405,7 @@ struct CatalogSearchView: View {
         default: "In library"
         }
         let green = Color(themed: "#7fe0b5")
-        return Text(name).font(.app(size: 12, weight: .semibold)).foregroundStyle(watched ? green : HomeStyle.secondary)
+        return Text(name).font(.app(size: 13, weight: .semibold)).foregroundStyle(watched ? green : HomeStyle.secondary)
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(watched ? green.opacity(0.16) : Color(uiColor: .tertiarySystemFill), in: Capsule())
             .fixedSize()
@@ -477,7 +450,7 @@ struct CatalogSearchView: View {
     private func resultCaption(_ name: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: grid ? 2 : 4) {
             Text.shelfTitle(name).font(.app(size: grid ? 14 : 15, weight: .semibold))
-            Text(detail).font(.app(size: grid ? 12 : 13)).foregroundStyle(.secondary).lineLimit(1)
+            Text(detail).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(1)
         }
     }
     private var normalized: String { DiarySearchTools.normalize(query) }
@@ -520,8 +493,8 @@ struct CatalogSearchView: View {
     }
     private func chooseLibrary(_ id: String, source: Namespace.ID) {
         // Not kept as a recent search: the title shows in Recently viewed (once, not twice).
+        KeyboardAway.shared.hide()
         dismissKeyboard += 1
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         Task {
             if store.title(id) == nil { await store.refresh() }
             guard store.title(id) != nil else { failure = "This title is no longer available. Refresh your library and try again."; return }
@@ -531,8 +504,8 @@ struct CatalogSearchView: View {
     }
     private func chooseCatalog(_ route: CatalogRoute, source: Namespace.ID) {
         // Not kept as a recent search: the title shows in Recently viewed (once, not twice).
+        KeyboardAway.shared.hide()
         dismissKeyboard += 1
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         if let onCatalogChoose { onCatalogChoose(route) }
         else { router.openFromPoster(route, source: source) }
     }
@@ -863,10 +836,10 @@ private struct CatalogSeasonPreview: View {
                 let airedCount = items.filter(aired).count
                 // As on its Episodes page: only a season still running has something to choose between.
                 if airedCount < items.count {
-                    SlimSwitch(segments: [
-                        NativeSegment(value: false, title: "All \(items.count)", id: "catalog-filter-all"),
-                        NativeSegment(value: true, title: "Aired \(airedCount)", id: "catalog-filter-aired", dimmed: airedCount == 0)
-                    ], selection: $airedOnly).padding(.bottom, episodesGrid ? 12 : 4)
+                    UnderlinedTabs(tabs: [
+                        NativeSegment(value: false, title: "All", id: "catalog-filter-all", count: items.count),
+                        NativeSegment(value: true, title: "Aired", id: "catalog-filter-aired", count: airedCount, dimmed: airedCount == 0)
+                    ], selection: $airedOnly, small: true).padding(.bottom, episodesGrid ? 12 : 4)
                 }
                 Group {
                     if let error = controller.error(for: selected) { RetryNotice(message: error, retry: retry) }
@@ -985,7 +958,7 @@ struct TilesPlaceholder: View {
                 VStack(alignment: .leading, spacing: 0) {
                     RoundedRectangle(cornerRadius: 18).fill(Color(uiColor: .tertiarySystemFill)).frame(width: width, height: height)
                     Text("A name here").font(.app(size: 14, weight: .semibold)).padding(.top, 11)
-                    Text("A line").font(.app(size: 12)).padding(.top, 3)
+                    Text("A line").font(.app(size: 13)).padding(.top, 3)
                 }.frame(width: width, alignment: .leading)
             }
         }
@@ -1045,7 +1018,7 @@ struct CastAndRelated: View {
                                         .font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary)
                                         .lineLimit(1).allowsTightening(true).minimumScaleFactor(0.85)
                                         .accessibilityLabel(person.name).padding(.top, 11)
-                                    Text(person.character).font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).lineLimit(2).padding(.top, 3)
+                                    Text(person.character).font(.app(size: 13)).foregroundStyle(HomeStyle.secondary).lineLimit(2).padding(.top, 3)
                                 }.frame(width: 111, alignment: .leading).multilineTextAlignment(.leading)
                             }.buttonStyle(.plain).accessibilityIdentifier("cast-person-" + String(person.id))
                         }
@@ -1120,9 +1093,8 @@ struct CastAndRelated: View {
             Artwork(path: item.artwork, title: item.name, initialsOnly: false, posterScore: score).frame(width: posterSize.shelf, height: posterSize.shelfHeight)
                 .clipShape(RoundedRectangle(cornerRadius: Studio.corner(Gap.posterCorner)))
                 .wantsPosterScore(item, known: score, store: store)
-            Text(item.name).font(.app(size: 14, weight: .semibold)).foregroundStyle(HomeStyle.primary).shelfNameLines().padding(.top, 10)
-            Text(item.year.map(String.init) ?? "").font(.app(size: 12)).foregroundStyle(HomeStyle.secondary).padding(.top, 3)
-        }.frame(width: posterSize.shelf, alignment: .leading).accessibilityElement(children: .combine)
+            PosterCaption(name: item.name, detail: item.year.map(String.init) ?? " ")
+        }.frame(width: posterSize.shelf, alignment: .leading).accessibilityElement(children: .ignore).accessibilityLabel([item.name, item.year.map(String.init)].compactMap { $0 }.joined(separator: ", "))
     }
     private func load() async {
         failure = nil

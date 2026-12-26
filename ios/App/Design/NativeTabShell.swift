@@ -13,8 +13,6 @@ import UIKit
     let pageKey: String
     let canPage: @MainActor (AppTab) -> Bool
     let onReselect: @MainActor (AppTab) -> Void
-    /// Native's now-watching bar above the tab bar (iOS's tab accessory); nil for none.
-    var accessory: AnyView? = nil
     /// The tabs, in your order (Settings → Customise; Glance can be left out).
     var tabs: [AppTab] = AppTab.allCases
     /// Where JellySpace opens from (the star on Home), when that's on screen.
@@ -22,35 +20,32 @@ import UIKit
     let page: @MainActor (AppTab) -> AnyView
 
     func makeCoordinator() -> Coordinator { Coordinator(selection: $selection, canPage: canPage, onReselect: onReselect) }
-    func makeUIViewController(context: Context) -> UITabBarController {
-        let controller = UITabBarController()
+    func makeUIViewController(context: Context) -> DiaryTabController {
+        let controller = DiaryTabController()
         controller.view.backgroundColor = ThemeStore.current.followsSystemAppearance ? .systemBackground : .black
-        // Scrolling down shrinks the tab bar into a small pill; scrolling up (or a tap) brings it back.
-        // UI tests keep it open so they can reach every tab, unless they ask for the real behaviour.
+        // UI tests keep the bar whole so they can reach every tab by its place, unless they ask for the real behaviour.
         let arguments = ProcessInfo.processInfo.arguments
-        controller.tabBarMinimizeBehavior = arguments.contains("--ui-testing") && !arguments.contains("--ui-tabbar-minimize") ? .never : .onScrollDown
+        controller.bar.follows = !arguments.contains("--ui-testing") || arguments.contains("--ui-tabbar-minimize")
         let coordinator = context.coordinator
         coordinator.tabs = tabs
         controller.viewControllers = tabs.map { coordinator.host(for: $0, key: pageKey, page: page) }
         coordinator.controller = controller
-        // iOS shrinks the bar on scroll down but only brings it back at the end of a page;
-        // this brings it back as soon as you scroll up.
-        if controller.tabBarMinimizeBehavior == .onScrollDown { coordinator.scrollUp.attach(to: controller) }
         controller.delegate = coordinator
         // No content swipe between tabs: a sideways swipe belongs to the page (All, Movies, Shows, Anime).
         controller.selectedIndex = tabs.firstIndex(of: selection) ?? 0
-        controller.tabBar.tintColor = accent
-        coordinator.showAccessory(accessory, in: controller, animated: false)
+        controller.bar.tintColor = accent
+        controller.bar.show(tabs, selected: controller.selectedIndex)
+        controller.bar.onChoose = { [weak coordinator] in coordinator?.choose($0) }
+        controller.makeRoom()
         return controller
     }
-    func updateUIViewController(_ controller: UITabBarController, context: Context) {
+    func updateUIViewController(_ controller: DiaryTabController, context: Context) {
         let coordinator = context.coordinator
         coordinator.selection = $selection; coordinator.canPage = canPage
         coordinator.onReselect = onReselect
-        controller.tabBar.tintColor = accent
+        controller.bar.tintColor = accent
         controller.view.backgroundColor = ThemeStore.current.followsSystemAppearance ? .systemBackground : .black
-        coordinator.showSync(syncing, in: controller, accent: accent)
-        coordinator.showAccessory(accessory, in: controller, animated: true)
+        coordinator.showSync(syncing, on: controller.bar)
         // Your tab order changed (Settings → Customise), or JellySpace opened or closed (its own tabs):
         // the same pages, kept alive, in the new order.
         if coordinator.tabs != tabs {
@@ -60,10 +55,11 @@ import UIKit
                 // (Its names change with its icons: "Glance" was still fading out under My List's icon.)
                 UIView.performWithoutAnimation {
                     controller.setViewControllers(tabs.map { coordinator.host(for: $0, key: pageKey, page: page) }, animated: false)
-                    controller.tabBar.layoutIfNeeded()
                 }
                 if !tabs.contains(selection), let first = tabs.first { Task { @MainActor in coordinator.selection.wrappedValue = first } }
                 controller.selectedIndex = tabs.firstIndex(of: selection) ?? 0
+                controller.bar.show(tabs, selected: controller.selectedIndex)
+                controller.makeRoom()
             }
             if entering != leaving {
                 // Out of the star, and back into it when Home is where you return.
@@ -74,6 +70,7 @@ import UIKit
         // (opening Surprise me, any state the root body read) rebuilt every screen. The tabs off the
         // bar (the diary's, while JellySpace is open) are drawn again as they come back.
         for tab in tabs { coordinator.refresh(tab, key: pageKey, page: page) }
+        if let index = tabs.firstIndex(of: selection) { controller.bar.select(index) }
         guard coordinator.interaction == nil, let index = tabs.firstIndex(of: selection), controller.selectedIndex != index else { return }
         // Asked for while the last change is still fading: it follows as soon as that ends (it was
         // dropped, and the app then believed it was on a tab it wasn't showing).
@@ -91,10 +88,8 @@ import UIKit
             controller.selectedIndex = index
         }
     }
-    static func dismantleUIViewController(_ controller: UITabBarController, coordinator: Coordinator) {
+    static func dismantleUIViewController(_ controller: DiaryTabController, coordinator: Coordinator) {
         controller.view.removeGestureRecognizer(coordinator.pan)
-        coordinator.scrollUp.detach(from: controller)
-        coordinator.stopSpinner()
         controller.delegate = nil
     }
 
@@ -108,8 +103,6 @@ import UIKit
             if let host = hosts[tab] { refresh(tab, key: key, page: page); return host }
             let host = UIHostingController(rootView: page(tab))
             host.view.backgroundColor = .clear
-            host.tabBarItem = UITabBarItem(title: tab.label, image: tab.icon, selectedImage: tab.icon)
-            host.tabBarItem.accessibilityIdentifier = "tab-" + tab.rawValue
             hosts[tab] = host; rendered[tab] = key
             return host
         }
@@ -135,6 +128,7 @@ import UIKit
             old.isUserInteractionEnabled = false
             view.addSubview(old)
             leftBehind = old
+            (controller as? DiaryTabController)?.cover = old
             let point = star.map { view.convert($0, from: nil) }
             guard !UIAccessibility.isReduceMotionEnabled, let point, view.bounds.contains(point) else {
                 UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { old.alpha = 0 } completion: { _ in old.removeFromSuperview() }
@@ -172,111 +166,51 @@ import UIKit
             guard let controller, let index = tabs.firstIndex(of: selection.wrappedValue), controller.selectedIndex != index else { return }
             controller.selectedIndex = index
         }
-        // MARK: Now watching (Native)
+        // MARK: Tapped
 
-        private var accessoryHost: UIHostingController<AnyView>?
-        /// Shows, updates or removes the bar above the tab bar.
-        func showAccessory(_ content: AnyView?, in controller: UITabBarController, animated: Bool) {
-            guard let content else {
-                if controller.bottomAccessory != nil { controller.setBottomAccessory(nil, animated: animated) }
-                accessoryHost = nil
+        /// A tab tapped on the bar, or slid to along it.
+        func choose(_ index: Int) {
+            guard let controller, interaction == nil, tabs.indices.contains(index) else { return }
+            let tab = tabs[index]
+            // JellySpace's Diary isn't a page: tapping it goes back to the diary. A tab tapped while it's
+            // open goes to its first page, then to its top.
+            guard tab != .jellyDiary, selection.wrappedValue != tab else {
+                controller.bar.select(tabs.firstIndex(of: selection.wrappedValue) ?? 0)
+                onReselect(tab)
                 return
             }
-            if let host = accessoryHost, controller.bottomAccessory != nil { host.rootView = content; return }
-            let host = UIHostingController(rootView: content)
-            host.view.backgroundColor = .clear
-            host.sizingOptions = []
-            accessoryHost = host
-            controller.setBottomAccessory(UITabAccessory(contentView: host.view), animated: animated)
+            controller.bar.select(index)
+            // At once: only a jump asked for from inside a page fades. (While another change runs, iOS
+            // drops this: it follows when that ends.)
+            if controller.transitionCoordinator == nil { controller.selectedIndex = index }
+            selection.wrappedValue = tab
         }
 
         // MARK: Syncing ring on the Profile tab
 
-        private var spinLink: CADisplayLink?
-        private var spinFrames: (normal: [UIImage], selected: [UIImage]) = ([], [])
-        private var spinIndex = 0
         private var spinStarted = Date.distantPast
-        private var spinAccent: UIColor?
         private var spinStop: Task<Void, Never>?
-        private weak var spinItem: UITabBarItem?
-        private static let spinSteps = 24
-
-        /// On: the ring turns (once a second). Off: it stays a moment at least, so a quick sync
-        /// doesn't flicker, then the plain icon comes back.
-        func showSync(_ on: Bool, in controller: UITabBarController, accent: UIColor) {
-            // Profile's own page, also while JellySpace's tabs are on the bar.
-            guard let host = hosts[.more] else { return }
+        /// On: the ring turns. Off: it stays a moment at least, so a quick sync doesn't flicker, then the
+        /// plain icon comes back.
+        func showSync(_ on: Bool, on bar: SlimTabBar) {
             if on {
                 spinStop?.cancel(); spinStop = nil
-                guard spinLink == nil || spinAccent != accent else { return }
-                startSpinner(host.tabBarItem, bar: controller.tabBar, accent: accent)
-            } else if spinLink != nil, spinStop == nil {
+                if !bar.syncing { spinStarted = .now; bar.syncing = true }
+            } else if bar.syncing, spinStop == nil {
                 let wait = max(0, 0.9 - Date.now.timeIntervalSince(spinStarted))
-                spinStop = Task { @MainActor [weak self] in
+                spinStop = Task { @MainActor [weak self, weak bar] in
                     try? await Task.sleep(for: .seconds(wait))
                     guard !Task.isCancelled else { return }
-                    self?.stopSpinner()
+                    bar?.syncing = false
+                    self?.spinStop = nil
                 }
-            }
-        }
-        private func startSpinner(_ item: UITabBarItem, bar: UITabBar, accent: UIColor) {
-            spinLink?.invalidate()
-            let icon = UIColor.label.resolvedColor(with: bar.traitCollection)
-            spinFrames = (Self.ringFrames(icon: icon, ring: accent), Self.ringFrames(icon: accent, ring: accent))
-            spinItem = item; spinAccent = accent; spinIndex = 0; spinStarted = .now
-            item.accessibilityValue = "Syncing"
-            let link = CADisplayLink(target: self, selector: #selector(spinTick))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
-            link.add(to: .main, forMode: .common)
-            spinLink = link
-            spinTick()
-        }
-        @objc private func spinTick() {
-            guard let item = spinItem, !spinFrames.normal.isEmpty else { stopSpinner(); return }
-            // A turn a second, whatever the frame rate.
-            let step = Int(Date.now.timeIntervalSince(spinStarted) * Double(Self.spinSteps)) % Self.spinSteps
-            guard step != spinIndex || item.image !== spinFrames.normal[step] else { return }
-            spinIndex = step
-            item.image = spinFrames.normal[step]
-            item.selectedImage = spinFrames.selected[step]
-        }
-        func stopSpinner() {
-            spinStop?.cancel(); spinStop = nil
-            spinLink?.invalidate(); spinLink = nil
-            if let item = spinItem {
-                item.image = UIImage(systemName: AppTab.more.systemIcon)
-                item.selectedImage = UIImage(systemName: AppTab.more.systemIcon)
-                item.accessibilityValue = nil
-            }
-            spinItem = nil; spinAccent = nil; spinFrames = ([], [])
-        }
-        /// The Profile icon inside a faint ring, with an arc in the accent at each step of a turn.
-        private static func ringFrames(icon: UIColor, ring: UIColor) -> [UIImage] {
-            let side: CGFloat = 30, radius: CGFloat = 13.6
-            let glyph = UIImage(systemName: AppTab.more.systemIcon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))?
-                .withTintColor(icon, renderingMode: .alwaysOriginal)
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
-            let center = CGPoint(x: side / 2, y: side / 2)
-            return (0..<spinSteps).map { step in
-                renderer.image { _ in
-                    let track = UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: true)
-                    track.lineWidth = 2; icon.withAlphaComponent(0.22).setStroke(); track.stroke()
-                    let start = CGFloat(step) / CGFloat(spinSteps) * .pi * 2 - .pi / 2
-                    let arc = UIBezierPath(arcCenter: center, radius: radius, startAngle: start, endAngle: start + .pi * 0.6, clockwise: true)
-                    arc.lineWidth = 2.4; arc.lineCapStyle = .round; ring.setStroke(); arc.stroke()
-                    if let glyph {
-                        let size = glyph.size
-                        glyph.draw(in: CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height))
-                    }
-                }.withRenderingMode(.alwaysOriginal)
             }
         }
 
         var selection: Binding<AppTab>
         var canPage: @MainActor (AppTab) -> Bool
         var onReselect: @MainActor (AppTab) -> Void
-        weak var controller: UITabBarController?
-        let scrollUp = TabBarScrollUpRestorer()
+        weak var controller: DiaryTabController?
         var interaction: UIPercentDrivenInteractiveTransition?
         private var origin = 0
         private var target = 0
@@ -309,7 +243,7 @@ import UIKit
             while let view = ancestor {
                 // Child carousels, text editing, sliders and the native tab bar
                 // keep their own recognizers. Vertical lists may page sideways.
-                if view is UITabBar || view is UISlider || view is UISwitch || view is UITextField || view is UITextView { return false }
+                if view is SlimTabBar || view is UISlider || view is UISwitch || view is UITextField || view is UITextView { return false }
                 // Only a real horizontal scroller owns the touch. A vertical list whose
                 // content is a few points wider than the screen (glass button padding,
                 // rounding) must still page between tabs.
@@ -381,19 +315,47 @@ import UIKit
             }
         }
         func tabBarController(_ tabBarController: UITabBarController, interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning) -> (any UIViewControllerInteractiveTransitioning)? { interaction }
-        /// JellySpace's Diary isn't a page: tapping it goes back to the diary.
-        func tabBarController(_ tabBarController: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
-            guard let index = tabBarController.viewControllers?.firstIndex(of: viewController), tabs.indices.contains(index),
-                  tabs[index] == .jellyDiary else { return true }
-            onReselect(.jellyDiary)
-            return false
+    }
+}
+
+/// The tabs' pages, with the app's own bar (`SlimTabBar`) in place of iOS's, which stays away.
+@MainActor final class DiaryTabController: UITabBarController {
+    let bar = SlimTabBar()
+    /// The picture of the old tabs while JellySpace opens or closes: over everything.
+    weak var cover: UIView?
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        super.setTabBarHidden(true, animated: false)
+        view.addSubview(bar)
+        view.addGestureRecognizer(bar.watcher)
+    }
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        ClockInk.answer(for: self)
+    }
+    /// The clock's colour is the page's on screen (`ClockInk`), not a navigation bar's.
+    override var childForStatusBarStyle: UIViewController? { nil }
+    override var preferredStatusBarStyle: UIStatusBarStyle { ClockInk.white ? .lightContent : .default }
+    /// Whatever a page or iOS asks for, there's one bar.
+    override func setTabBarHidden(_ hidden: Bool, animated: Bool) { super.setTabBarHidden(true, animated: false) }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        bar.place(in: view.bounds, safeBottom: view.safeAreaInsets.bottom)
+        makeRoom()
+        let top = cover?.superview === view ? cover : nil
+        if view.subviews.last(where: { $0 !== top }) !== bar {
+            view.bringSubviewToFront(bar)
+            if let top { view.bringSubviewToFront(top) }
         }
-        func tabBarController(_ tabBarController: UITabBarController, didSelect viewController: UIViewController) {
-            guard interaction == nil, tabs.indices.contains(tabBarController.selectedIndex) else { return }
-            let tab = tabs[tabBarController.selectedIndex]
-            if selection.wrappedValue == tab { onReselect(tab) }
-            else { selection.wrappedValue = tab }
-        }
+    }
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
+    }
+    /// Pages keep clear of the whole bar at the bottom, as they did of iOS's.
+    func makeRoom() {
+        let safe = view.safeAreaInsets.bottom, room = SlimBarSize.inset(safeBottom: safe) - safe
+        for page in viewControllers ?? [] where page.additionalSafeAreaInsets.bottom != room { page.additionalSafeAreaInsets.bottom = room }
     }
 }
 
@@ -422,90 +384,4 @@ import UIKit
             self.completion(completed)
         }
     }
-}
-
-/// Whether the tab bar is the small button now, for what's drawn under it. iOS doesn't say: it keeps both bars
-/// and hides one, so that's what is watched.
-@MainActor @Observable final class TabBarSize {
-    static let shared = TabBarSize()
-    private(set) var small = false
-    @ObservationIgnored private weak var bar: UITabBar?
-    @ObservationIgnored private var parts: [ObjectIdentifier] = []
-    @ObservationIgnored private var watching: [NSKeyValueObservation] = []
-
-    func watch(_ bar: UITabBar) { self.bar = bar; look() }
-    func look() {
-        guard let bar else { return }
-        let now = bar.subviews.map(ObjectIdentifier.init)
-        if now != parts {
-            parts = now
-            watching = bar.subviews.map { part in
-                part.layer.observe(\.isHidden, options: [.new]) { _, _ in MainActor.assumeIsolated { TabBarSize.shared.look() } }
-            }
-        }
-        let small = TabBarScrollUpRestorer.isSmall(bar)
-        if self.small != small { self.small = small }
-    }
-}
-
-/// Brings a shrunken tab bar back as soon as a page is dragged upward (content scrolling back
-/// toward the top). It only watches: it never claims, delays or cancels a touch.
-@MainActor final class TabBarScrollUpRestorer: NSObject, UIGestureRecognizerDelegate {
-    private weak var controller: UITabBarController?
-    private var restored = false
-    /// Whether the bar is the small pill now: what shows of it is far narrower than the bar's own strip.
-    /// (It was guessed from the finger having moved up. A page too short to scroll, another tab or a page
-    /// opened in between left the guess wrong, and the full-size bar dipped and popped for nothing.)
-    static func isSmall(_ bar: UITabBar) -> Bool {
-        isSmall(widths: bar.subviews.filter { !$0.isHidden && $0.alpha > 0.01 }.map(\.bounds.width), strip: bar.bounds.width)
-    }
-    static func isSmall(widths: [CGFloat], strip: CGFloat) -> Bool { widths.max().map { $0 > 0 && $0 < strip * 0.5 } ?? false }
-    private lazy var watcher: UIPanGestureRecognizer = {
-        let gesture = UIPanGestureRecognizer(target: self, action: #selector(track(_:)))
-        gesture.cancelsTouchesInView = false
-        gesture.delaysTouchesBegan = false
-        gesture.delaysTouchesEnded = false
-        gesture.delegate = self
-        return gesture
-    }()
-    func attach(to controller: UITabBarController) {
-        self.controller = controller
-        controller.view.addGestureRecognizer(watcher)
-        TabBarSize.shared.watch(controller.tabBar)
-    }
-    func detach(from controller: UITabBarController) { controller.view.removeGestureRecognizer(watcher) }
-    /// The small bar whole again, growing from where it is, as when it's tapped. There's no "expand" call:
-    /// switching shrinking off expands the bar, and it's back on at once for the next scroll down. (It used to
-    /// be moved, made smaller and dimmed first: it jumped aside before it grew.)
-    static func bringBack(in controller: UITabBarController) {
-        let bar = controller.tabBar
-        guard controller.tabBarMinimizeBehavior == .onScrollDown, isSmall(bar) else { return }
-        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.2 : 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
-            controller.tabBarMinimizeBehavior = .never
-            // Only the bar is laid out here: laying out the controller's whole view did every page
-            // under it at once (all of Explore's rows), mid-drag, and froze the scroll for 70-150 ms
-            // at each turn near the bottom of a page.
-            bar.layoutIfNeeded()
-        } completion: { [weak controller] _ in
-            controller?.tabBarMinimizeBehavior = .onScrollDown
-        }
-    }
-    @objc private func track(_ gesture: UIPanGestureRecognizer) {
-        switch gesture.state {
-        case .began: restored = false; TabBarSize.shared.look()
-        case .ended, .cancelled: TabBarSize.shared.look()
-        case .changed:
-            guard !restored, let controller, controller.tabBarMinimizeBehavior == .onScrollDown else { return }
-            let moved = gesture.translation(in: controller.view)
-            // A finger moving down the screen scrolls the page up: a small bar comes back, once.
-            guard moved.y > 24, moved.y > abs(moved.x) * 1.5, Self.isSmall(controller.tabBar) else { return }
-            restored = true
-            Self.bringBack(in: controller)
-        default: break
-        }
-    }
-    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { false }
-    nonisolated func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer) -> Bool { false }
 }

@@ -13,7 +13,7 @@ struct JellyfinCard: View {
                 BrandLogo(service: .jellyfin, size: 34)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Jellyfin").font(.app(size: 16, weight: .semibold))
-                    Text(subtitle).font(.app(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(subtitle).font(.app(size: 13)).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 8)
                 if sync?.configured == true {
@@ -48,7 +48,7 @@ struct JellyfinCard: View {
                     caption("\(summary.mapped.counted("title", "titles")) mapped · \(summary.notInDiary.formatted()) not in your diary · \(summary.personal.counted("personal item", "personal items")) skipped")
                         .accessibilityIdentifier("jellyfin-summary")
                 }
-                if let error = sync?.error { Text(error).font(.app(size: 12)).foregroundStyle(Color(themed: "#ff8a80")) }
+                if let error = sync?.error { Text(error).font(.app(size: 13)).foregroundStyle(Color(themed: "#ff8a80")) }
             } else {
                 Button("Connect Jellyfin") { setup = true }.buttonStyle(.diaryRowPrimary).accessibilityIdentifier("jellyfin-connect")
             }
@@ -62,5 +62,5 @@ struct JellyfinCard: View {
         if let summary = sync?.summary { return "Synced " + summary.at.formatted(.relative(presentation: .named)) }
         return "Ready to sync over your home Wi-Fi"
     }
-    private func caption(_ text: String) -> some View { Text(text).font(.app(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    private func caption(_ text: String) -> some View { Text(text).font(.app(size: 13)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }

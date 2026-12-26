@@ -112,7 +112,7 @@ struct ServiceLimits: Sendable {
         case "lists": "Custom lists"
         case "list_items": "Items per list"
         case "watchlist", "watchlist_items": "Watchlist"
-        case "favorites", "favorite_items": "Favorites"
+        case "favorites", "favorite_items": "Favourites"
         case "collection", "collection_items": "Collection"
         case "notes": "Notes"
         default:
@@ -148,8 +148,7 @@ struct ServiceLimitsView: View {
                     RetryNotice(message: failure) { Task { await load() } }
                 } else { DiaryLoadingPlaceholder(height: 220, label: "Reading \(tracker.name)") }
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 100)
-        }.diaryScreenBackground().navigationTitle("\(tracker.name) limits").navigationBarTitleDisplayMode(.inline)
-            .toolbar(.visible, for: .navigationBar)
+        }.diaryScreenBackground().diaryPageNavigation("\(tracker.name) limits")
             .task { await load() }
             .refreshable { await load() }
     }

@@ -6,6 +6,8 @@ import SwiftUI
 struct InlineFlowLayout: Layout {
     var spacing: CGFloat = 10
     var rowSpacing: CGFloat = 2
+    /// Each row in the middle of the room.
+    var centred = false
     struct Cache {
         var width: CGFloat?
         var frames: [CGRect] = []
@@ -29,7 +31,7 @@ struct InlineFlowLayout: Layout {
     }
     private func frames(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
-        return subviews.map { view in
+        let placed = subviews.map { view in
             let intrinsic = view.sizeThatFits(.unspecified)
             // Only re-measure a control that must wrap; one that fits keeps its intrinsic size.
             let size = intrinsic.width <= width ? intrinsic : view.sizeThatFits(ProposedViewSize(width: width, height: nil))
@@ -38,5 +40,8 @@ struct InlineFlowLayout: Layout {
             x += size.width + spacing; rowHeight = max(rowHeight, size.height)
             return frame
         }
+        guard centred, width.isFinite else { return placed }
+        let ends = Dictionary(grouping: placed, by: \.minY).mapValues { $0.map(\.maxX).max() ?? 0 }
+        return placed.map { $0.offsetBy(dx: max(0, (width - (ends[$0.minY] ?? width)) / 2), dy: 0) }
     }
 }

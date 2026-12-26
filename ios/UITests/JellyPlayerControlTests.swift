@@ -6,14 +6,14 @@ import XCTest
     private var app: XCUIApplication!
     override func setUp() async throws { continueAfterFailure = false }
 
-    private func open(mpv: Bool = false) async throws {
+    private func open(mpv: Bool = false, _ more: [String] = []) async throws {
         let address = ProcessInfo.processInfo.environment["JELLY_SAMPLE"] ?? "http://127.0.0.1:8971/sample.mp4"
         var request = URLRequest(url: try XCTUnwrap(URL(string: address)), timeoutInterval: 4)
         request.httpMethod = "HEAD"
         let answer = try? await URLSession.shared.data(for: request).1 as? HTTPURLResponse
         try XCTSkipUnless(answer?.statusCode == 200, "No sample video at " + address)
         app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "--jellyspace-perf", address] + (mpv ? ["--jellyspace-perf-mpv"] : [])
+        app.launchArguments = ["--ui-testing", "--jellyspace-perf", address] + (mpv ? ["--jellyspace-perf-mpv"] : []) + more
         app.launch()
         XCTAssertTrue(app.buttons["jellyspace-settings"].waitForExistence(timeout: 25))
         XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 25), "The video never played")
@@ -48,15 +48,15 @@ import XCTest
             settle(0.5)
         }
     }
-    private func openMore(times: Int, holding row: String = "Unlock rotation") {
-        let more = app.buttons["jellyspace-settings"], rotation = app.buttons[row].firstMatch
+    private func openMore(times: Int) {
+        let more = app.buttons["jellyspace-settings"], first = app.moreRow("Size")
         let before = place
         for turn in 1...times {
             XCTAssertTrue(more.waitForExistence(timeout: 4), "More is missing, turn \(turn)")
             more.tap()
-            XCTAssertTrue(rotation.waitForExistence(timeout: 4), "More didn’t open, turn \(turn)")
+            XCTAssertTrue(first.waitForExistence(timeout: 4), "More didn’t open, turn \(turn)")
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.3)).tap()
-            XCTAssertTrue(rotation.waitForNonExistence(timeout: 4))
+            XCTAssertTrue(first.waitForNonExistence(timeout: 4))
         }
         XCTAssertEqual(place, before, "Opening More moved the video")
     }
@@ -66,12 +66,35 @@ import XCTest
     func testMoreOpensTenTimes() async throws { try await open(); pause(); openMore(times: 10) }
     func testMoreOpensOnMPV() async throws { try await open(mpv: true); pause(); openMore(times: 5) }
 
+    /// Every setting works one way: what it's set to in its row, and a tap opens its choices, On and Off too.
+    func testEverySettingInMoreOpensItsChoices() async throws {
+        try await open(); pause()
+        let more = app.buttons["jellyspace-settings"]
+        func shot(_ name: String) { let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); picture.name = name; picture.lifetime = .keepAlways; add(picture) }
+        for name in ["Ambient glow", "Night mode", "Playback info"] {
+            for (choice, before) in [("On", "Off"), ("Off", "On")] {
+                more.waitAndTap()
+                let row = app.reachMoreRow(name)
+                XCTAssertEqual(row.label, name + " (" + before + ")")
+                if choice == "On" { shot("More " + name) }
+                row.tap()
+                XCTAssertTrue(app.buttons["On"].firstMatch.waitForExistence(timeout: 3), name); XCTAssertTrue(app.buttons["Off"].firstMatch.exists, name)
+                if choice == "On" { settle(0.5); shot("More " + name + " choices") }
+                app.buttons[choice].firstMatch.tap(); settle(0.8)
+            }
+        }
+        more.waitAndTap()
+        for name in ["Size (Fit)", "Upscaling (", "Dialogue boost (Off)", "Volume boost (Off)", "Decoder (", "Sleep timer (Off)", "Rotation lock (On)"] {
+            XCTAssertTrue(app.reachMoreRow(name.components(separatedBy: " (")[0]).label.hasPrefix(name), name)
+        }
+        XCTAssertFalse(app.buttons["Unlock rotation"].exists)
+    }
+
     /// The phone held upright, once rotation is unlocked: the same controls, laid out again.
     func testControlsWorkUpright() async throws {
         try await open(); pause()
         app.buttons["jellyspace-settings"].tap()
-        let turn = app.buttons["Unlock rotation"].firstMatch
-        XCTAssertTrue(turn.waitForExistence(timeout: 4)); turn.tap()
+        XCTAssertTrue(app.moreRow("Size").waitForExistence(timeout: 4)); app.choose("Off", for: "Rotation lock")
         XCUIDevice.shared.orientation = .landscapeLeft
         XCUIDevice.shared.orientation = .portrait
         let upright = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in MainActor.assumeIsolated { app.frame.height > app.frame.width } }, object: nil)
@@ -79,7 +102,59 @@ import XCTest
         settle(1)
         if !app.buttons["jellyspace-lock-screen"].exists { picture.tap() }
         lockAndUnlock(times: 5)
-        openMore(times: 5, holding: "Lock rotation")
+        openMore(times: 5)
+    }
+
+    /// What's changing the picture, in small signs under the title. (They sat on it, sideways.)
+    func testTheSignsHangUnderTheTitle() async throws {
+        try await open(mpv: true, ["-jellyspace.mpvSmoothRate", "60", "-jellyspace.mpvSuperResolution", "fsr"])
+        pause()
+        let signs = app.descendants(matching: .any)["jellyspace-signs"].firstMatch, title = app.staticTexts["Performance run"].firstMatch
+        XCTAssertTrue(signs.waitForExistence(timeout: 8)); XCTAssertTrue(title.exists)
+        XCTAssertGreaterThanOrEqual(signs.frame.minY, title.frame.maxY, "\(signs.frame) under \(title.frame)"); XCTAssertEqual(signs.frame.minX, title.frame.minX, accuracy: 2)
+        XCTAssertGreaterThan(signs.frame.width, 60); XCTAssertLessThan(signs.frame.maxY, title.frame.maxY + 40)
+    }
+    /// Away and back on mpv: the video still plays and its picture is there (it can go black while the sound goes on).
+    func testComingBackKeepsThePictureOnMPV() async throws {
+        try await open(mpv: true)
+        XCTAssertGreaterThan(colours(), 40, "The sample's picture")
+        for turn in 1...2 {
+            XCUIDevice.shared.press(.home); settle(3)
+            app.activate(); settle(3)
+            XCTAssertGreaterThan(colours(), 40, "Black after coming back, turn \(turn)")
+        }
+    }
+    /// Back from Picture in Picture's window by its own button, the picture is there and moves on. (iPhone simulators
+    /// have no Picture in Picture; an iPad's has, set to full-screen apps.)
+    func testBackFromThePictureInPictureWindowOnMPV() async throws {
+        for turn in 1...3 {
+            try await open(mpv: true); settle(2)
+            let button = app.buttons["jellyspace-pip"]
+            if !button.exists { picture.tap(); settle(0.7) }
+            try XCTSkipUnless(button.exists, "No Picture in Picture here"); button.tap(); settle(2.5)
+            XCUIDevice.shared.press(.home); settle(2.5)
+            let board = XCUIApplication(bundleIdentifier: "com.apple.springboard"), restore = board.buttons["Restore fullscreen"].firstMatch
+            // Its buttons are there once the window (at the top right) is tapped.
+            if !restore.exists { board.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: board.frame.width - 192, dy: 126)).tap() }
+            try XCTSkipUnless(restore.waitForExistence(timeout: 4), "No window: the iPad isn't set to full-screen apps")
+            restore.tap(); settle(3)
+            XCTAssertGreaterThan(colours(), 40, "Black after the window, turn \(turn)"); XCTAssertFalse(app.staticTexts["The video stopped: The stream ended early."].exists)
+        }
+    }
+    /// How different the picture's middle is from one flat colour, 0 to 255.
+    private func colours() -> Int {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return 0 }
+        let side = 40
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+        let area = CGRect(x: image.width / 4, y: image.height / 4, width: image.width / 2, height: image.height / 2)
+        guard let middle = image.cropping(to: area) else { return 0 }
+        context.draw(middle, in: CGRect(x: 0, y: 0, width: side, height: side))
+        let red = stride(from: 0, to: pixels.count, by: 4).map { Int(pixels[$0]) }.sorted(), blue = stride(from: 2, to: pixels.count, by: 4).map { Int(pixels[$0]) }.sorted()
+        // (Without the brightest and darkest, which the controls' own signs could be.)
+        func spread(_ values: [Int]) -> Int { values[values.count * 85 / 100] - values[values.count * 15 / 100] }
+        return max(spread(red), spread(blue))
     }
 
     func testADoubleTapOnLockStaysLocked() async throws {
@@ -107,11 +182,11 @@ import XCTest
     func testMoreStaysWhereItsScrolled() async throws {
         for launch in 1...4 {
             try await open()
-            let more = app.buttons["jellyspace-settings"], rotation = app.buttons["Unlock rotation"].firstMatch
+            let more = app.buttons["jellyspace-settings"], first = app.moreRow("Size")
             let last = app.buttons["Advanced options"].firstMatch
             // The video plays on, so the controls may have faded: the touch that finds none brings them back.
-            for _ in 0..<4 where !rotation.exists { more.tap(); _ = rotation.waitForExistence(timeout: 2.5) }
-            XCTAssertTrue(rotation.exists, "More didn’t open, launch \(launch)")
+            for _ in 0..<4 where !first.exists { more.tap(); _ = first.waitForExistence(timeout: 2.5) }
+            XCTAssertTrue(first.exists, "More didn’t open, launch \(launch)")
             settle(0.4)
             let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.398, dy: 0.77))
             for turn in 1...3 {

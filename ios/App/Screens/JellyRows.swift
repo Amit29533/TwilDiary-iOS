@@ -9,8 +9,8 @@ struct JellyRowHeading<More: View>: View {
     @ViewBuilder var more: () -> More
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(title).font(.app(size: 20, weight: .semibold)).tracking(-0.2).foregroundStyle(HomeStyle.primary).lineLimit(1)
-                .contentTransition(.opacity).accessibilityAddTraits(.isHeader)
+            // As the diary's own headings; a long one ("Recently added · Home Videos") gets a little smaller first.
+            Text(title).lineLimit(1).minimumScaleFactor(0.72).shelfHeading().contentTransition(.opacity)
             Spacer(minLength: 8)
             more()
         }
@@ -27,6 +27,8 @@ struct JellyPosterRow<Route: Hashable>: View {
     let client: JellyfinClient
     @Binding var playing: JellyPlayback?
     var more: Route?
+    /// What the arrow is called, when it isn't "View more" of the row.
+    var moreLabel: String? = nil
     /// By item id: a badge on the poster ("2 left"), your own rating, or the line under the name.
     var badges: [String: String] = [:]
     var ratings: [String: Double] = [:]
@@ -37,7 +39,7 @@ struct JellyPosterRow<Route: Hashable>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             JellyRowHeading(title: title) {
-                if let more { SectionMoreLink(label: "View more " + title, value: more, identifier: "jellyspace-more-" + title) }
+                if let more { SectionMoreLink(label: moreLabel ?? "View more " + title, value: more, identifier: "jellyspace-more-" + title) }
             }
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: captions ? 12 : 6) {
@@ -142,7 +144,7 @@ struct JellyPictureTile: View {
     let client: JellyfinClient
     var height: CGFloat = 104
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Studio.corner(14), style: .continuous)
         let picture = item.flatMap { JellySpace.wideImage($0, base: client.base) }
         VStack(alignment: .leading, spacing: 0) {
             if picture == nil, let symbol {
@@ -161,7 +163,8 @@ struct JellyPictureTile: View {
                 ZStack {
                     HomeStyle.card
                     JellyImage(url: picture)
-                    LinearGradient(stops: [.init(color: .clear, location: 0.2), .init(color: .black.opacity(0.78), location: 1)], startPoint: .top, endPoint: .bottom)
+                    // (Dark enough under the name on a white picture too, and with larger text, which reaches higher.)
+                    LinearGradient(stops: [.init(color: .black.opacity(0.04), location: 0), .init(color: .black.opacity(0.48), location: 0.5), .init(color: .black.opacity(0.8), location: 1)], startPoint: .top, endPoint: .bottom)
                 }
             } else { ThemeStore.current.native ? Color(uiColor: .secondarySystemBackground) : HomeStyle.card }
         }
@@ -170,17 +173,15 @@ struct JellyPictureTile: View {
     }
 }
 
-/// A chip on glass; the chosen one is solid, with the page's colour as its writing.
+/// A chip on glass, for a tag. (What a page shows is chosen with `UnderlinedTabs`.)
 struct JellyChip: View {
     let text: Text
-    var on = false
     var body: some View {
         let ink = HomeStyle.primary
-        text.font(.app(size: 14, weight: .semibold)).foregroundStyle(on ? ThemeStore.current.canvas : ink).lineLimit(1)
+        text.font(.app(size: 14, weight: .semibold)).foregroundStyle(ink).lineLimit(1)
             .padding(.horizontal, 16).frame(height: 36)
-            .background { Capsule().fill(ink).opacity(on ? 1 : 0) }
             .glassEffect(.regular.interactive(), in: Capsule())
-            .overlay { Capsule().strokeBorder(ink.opacity(on ? 0 : 0.18), lineWidth: 0.5) }
+            .overlay { Capsule().strokeBorder(ink.opacity(0.18), lineWidth: 0.5) }
             .contentShape(Capsule())
     }
 }

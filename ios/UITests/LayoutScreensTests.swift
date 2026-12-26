@@ -4,7 +4,7 @@ import XCTest
 @MainActor final class LayoutScreensTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
     private func openStatistics(_ app: XCUIApplication) {
-        app.tabBars.buttons["Profile"].tap()
+        app.appTabBars.buttons["Profile"].tap()
         let row = app.buttons["settings-statistics"]
         for _ in 0..<10 { if row.isHittable { break }; app.swipeDown() }
         XCTAssertTrue(row.isHittable); row.tap()
@@ -15,16 +15,16 @@ import XCTest
         let app = XCUIApplication(); app.launchArguments = ["--ui-testing"]
         if longSynopsis { app.launchArguments.append("--ui-long-synopsis") }
         app.launchEnvironment["TZ"] = "Asia/Kolkata"; app.launch()
-        XCTAssertTrue(app.tabBars.buttons["Home"].waitForExistence(timeout: 15)); return app
+        XCTAssertTrue(app.appTabBars.buttons["Home"].waitForExistence(timeout: 15)); return app
     }
     func testPhoneChromeGridSearchAndEpisodeTrackStayInsideTheViewport() {
         let app = launch()
-        app.tabBars.buttons["Home"].tap(); capture("Home", app: app)
+        app.appTabBars.buttons["Home"].tap(); capture("Home", app: app)
         // Pages scroll under the floating tab bar to the screen's edge, with no black home-indicator band.
         let page = app.scrollViews.firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(page.frame.maxY, app.frame.maxY - 10, "Home ends at \(page.frame.maxY) of \(app.frame.maxY)")
-        app.tabBars.buttons["Library"].tap()
+        app.appTabBars.buttons["Library"].tap()
         let titles = ["after-rain", "again", "frieren"].map { app.buttons["title-" + $0] }
         for title in titles { XCTAssertTrue(title.waitForExistence(timeout: 5)); XCTAssertGreaterThanOrEqual(title.frame.minX, 10); XCTAssertLessThanOrEqual(title.frame.maxX, app.frame.width - 10) }
         XCTAssertLessThan(titles[0].frame.maxX, titles[1].frame.minX); XCTAssertLessThan(titles[1].frame.maxX, titles[2].frame.minX)
@@ -42,14 +42,13 @@ import XCTest
         XCTAssertEqual(filters.frame.width, 44, accuracy: 1); XCTAssertEqual(filters.frame.height, 44, accuracy: 1)
         XCTAssertEqual(layout.frame.width, 44, accuracy: 1); XCTAssertLessThanOrEqual(layout.frame.maxX, app.frame.width - 10)
         XCTAssertLessThan(order.frame.maxX, filters.frame.minX); XCTAssertLessThan(filters.frame.maxX, layout.frame.minX)
-        // Native's shared track has a 16 pt inset and a 3 pt inner margin.
-        XCTAssertEqual(app.buttons["category-all"].frame.minX, 19, accuracy: 1)
-        XCTAssertEqual(app.buttons["category-anime"].frame.maxX, app.frame.width - 19, accuracy: 1)
-        for category in ["all", "movies", "shows", "anime"] {
-            let segment = app.buttons["category-" + category].frame
-            XCTAssertEqual(segment.width, (app.frame.width - 38) / 4, accuracy: 1)
-            XCTAssertGreaterThanOrEqual(segment.height, 44)
-        }
+        // The underlined words start at the page's 14 pt margin (half the 24 pt between them is each one's to tap),
+        // side by side with no gap a tap could fall through, all on the screen.
+        let words = ["all", "movies", "shows", "anime"].map { app.buttons["category-" + $0] }
+        XCTAssertEqual(words[0].frame.minX, 14 - 12, accuracy: 1); XCTAssertLessThan(words[3].frame.maxX, app.frame.width)
+        for (word, next) in zip(words, words.dropFirst()) { XCTAssertEqual(word.frame.maxX, next.frame.minX, accuracy: 1); XCTAssertEqual(word.frame.midY, next.frame.midY, accuracy: 1) }
+        for word in words { XCTAssertGreaterThanOrEqual(word.frame.width, 44); XCTAssertGreaterThanOrEqual(word.frame.height, 44) }
+        XCTAssertTrue(words[0].isSelected); XCTAssertFalse(words[1].isSelected)
         // The status row starts with Watching (there is no All chip: tapping the chosen status again shows everything).
         let chip = app.buttons["library-status-watching"]
         XCTAssertGreaterThanOrEqual(chip.frame.minX, 10); XCTAssertLessThan(chip.frame.maxY, order.frame.minY + 1)
@@ -61,19 +60,19 @@ import XCTest
         XCTAssertGreaterThanOrEqual(track.frame.minX, 14); XCTAssertLessThanOrEqual(track.frame.maxX, app.frame.width - 14)
         capture("Title", app: app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.tabBars.buttons["Search"].tap()
+        app.appTabBars.buttons["Search"].tap()
         let field = app.textFields["Search library and online"]
         XCTAssertTrue(field.waitForExistence(timeout: 5)); field.tap(); field.typeText("Frieren\n")
         XCTAssertTrue(app.buttons["search-library-frieren"].waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["search-library-again"].exists)
         capture("Search", app: app)
         openStatistics(app); XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 5)); capture("Stats", app: app)
         for tab in ["home", "library", "glance", "search", "profile"] {
-            let button = app.tabBars.buttons[tab.capitalized]
+            let button = app.appTabBars.buttons[tab.capitalized]
             XCTAssertTrue(button.isHittable); XCTAssertGreaterThanOrEqual(button.frame.minX, 0); XCTAssertLessThanOrEqual(button.frame.maxX, app.frame.width)
         }
     }
     func testEveryThemeIsSelectableAndGlassSearchKeepsOneContainedField() {
-        let app = launch(); app.tabBars.buttons["Profile"].tap(); openThemes(app)
+        let app = launch(); app.appTabBars.buttons["Profile"].tap(); openThemes(app)
         let first = app.buttons["theme-twilight"], second = app.buttons["theme-ocean"]
         XCTAssertTrue(first.waitForExistence(timeout: 5)); XCTAssertTrue(second.exists)
         XCTAssertLessThan(first.frame.maxX, second.frame.minX)
@@ -86,7 +85,7 @@ import XCTest
             for _ in 0..<4 { if item.isHittable { break }; app.swipeDown() }
             XCTAssertTrue(item.isHittable); item.tap(); XCTAssertTrue(item.isSelected); capture("Theme " + theme, app: app)
         }
-        app.navigationBars.buttons.element(boundBy: 0).tap(); app.tabBars.buttons["Library"].tap(); app.tabBars.buttons["Search"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap(); app.appTabBars.buttons["Library"].tap(); app.appTabBars.buttons["Search"].tap()
         let search = app.textFields["Search library and online"]
         XCTAssertTrue(search.waitForExistence(timeout: 5)); XCTAssertGreaterThanOrEqual(search.frame.minX, 14); XCTAssertLessThanOrEqual(search.frame.maxX, app.frame.width - 14)
         search.tap(); search.typeText("Frieren\n"); capture("Glass search", app: app)
@@ -103,13 +102,13 @@ import XCTest
         XCTAssertLessThanOrEqual(compact.frame.maxX, app.frame.width)
         capture("Glass compact scrolled title header", app: app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.tabBars.buttons["Profile"].tap(); openThemes(app)
+        app.appTabBars.buttons["Profile"].tap(); openThemes(app)
         let twilight = app.buttons["theme-twilight"]
         for _ in 0..<5 { if twilight.isHittable { break }; app.swipeDown() }
         XCTAssertTrue(twilight.isHittable); twilight.tap(); XCTAssertTrue(twilight.isSelected)
     }
     func testExpandedSummaryRemainsInsideEveryPhone() {
-        let app = launch(longSynopsis: true); app.tabBars.buttons["Library"].tap(); app.buttons["title-frieren"].tap()
+        let app = launch(longSynopsis: true); app.appTabBars.buttons["Library"].tap(); app.buttons["title-frieren"].tap()
         let summary = app.staticTexts["title-synopsis-text"]
         XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 5))
         let leadingFrame = summary.frame

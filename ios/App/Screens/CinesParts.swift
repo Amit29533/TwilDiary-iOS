@@ -206,7 +206,7 @@ struct CinesSkeleton: View {
                 VStack(spacing: 30) { ForEach(0..<3, id: \.self) { _ in Circle().fill(fill).frame(width: 46, height: 46) } }.padding(.trailing, 7).padding(.bottom, 20)
             }.padding(.horizontal, 14).padding(.bottom, insets.bottom + 18)
         }
-        .transaction { $0.animation = nil }
+        .transaction { @Sendable change in change.animation = nil }
         .phaseAnimator([1.0, 0.55]) { view, strength in view.opacity(strength) } animation: { _ in .easeInOut(duration: reduceMotion ? 1.6 : 0.9) }
         .accessibilityElement(children: .ignore).accessibilityLabel("Loading clips").accessibilityIdentifier("cines-loading")
     }
@@ -320,7 +320,7 @@ private struct CinesHiddenTitles: View {
                     }
                     ForEach(titles) { title in
                         HStack(spacing: 12) {
-                            Artwork(path: title.poster, title: title.name).frame(width: 40, height: 60).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            Artwork(path: title.poster, title: title.name).frame(width: 40, height: 60).clipShape(RoundedRectangle(cornerRadius: Studio.corner(6), style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(title.name).font(.app(size: 16, weight: .medium)).lineLimit(1)
                                 Text(title.route.kind == .movie ? "Movie" : "Show").font(.app(size: 13)).foregroundStyle(.secondary)
@@ -444,12 +444,12 @@ struct CinesTurned: View {
             let all = CGSize(width: outer.size.width + insets.leading + insets.trailing, height: outer.size.height + insets.top + insets.bottom)
             ZStack {
                 Color.black
-                if let clip = turn.clip, !player.playing {
+                if let clip = turn.clip, player.pictured != .there {
                     Color.clear.aspectRatio(CGFloat(16) / 9, contentMode: .fit).overlay { Artwork(path: clip.still, title: clip.name, plainPlaceholder: true) }.clipped()
                 }
                 // Upright, it has the size it has in the page, so it only changes places.
-                CinesPlayerHost(player: player, visits: true).frame(width: all.width, height: wide ? all.height : all.width * 9 / 16).opacity(player.playing ? 1 : 0)
-                if player.paused { CinesPlaySign() } else if !player.playing, !player.ended { ProgressView().tint(.white) }
+                CinesPlayerHost(player: player, visits: true).frame(width: all.width, height: wide ? all.height : all.width * 9 / 16).opacity(player.pictured == .none ? 0 : 1)
+                if player.paused { CinesPlaySign() } else if player.pictured == .none, !player.ended { ProgressView().tint(.white) }
             }
             .offset(y: wide || turn.centre == 0 ? 0 : turn.centre - all.height / 2)
             .frame(width: all.width, height: all.height)

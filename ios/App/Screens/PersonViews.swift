@@ -22,7 +22,10 @@ struct PersonView: View {
     @State private var failure: String?
     @State private var missing = false
     @State private var matching = false
-    @State private var expanded = false
+    /// The TMDB title each of their anime is, as they're found.
+    @State private var confirmed: [Int: CatalogRoute] = [:]
+    /// Characters, Shows or Movies, once you've picked one.
+    @State private var credit: Credit?
     /// TMDB, Commons and MyAnimeList pictures beyond the server's list.
     @State private var morePhotos: [PersonPhoto] = []
 
@@ -33,6 +36,8 @@ struct PersonView: View {
     var body: some View {
         Group {
             if person != nil || actor != nil {
+                // Read once for the facts, the sites and About (it's a dozen searches through the text each time).
+                let biography = biography
                 PersonProfilePage(name: voiceFirst ? (actor?.name ?? "") : (person?.name ?? actor?.name ?? ""),
                                   nativeName: actor?.native, role: role,
                                   image: CatalogTools.image(person?.profilePath, size: "w780") ?? actor?.image,
@@ -40,29 +45,24 @@ struct PersonView: View {
                                   favouriteSubtitle: voiceFirst ? actor?.roles.first.map { "Voice of " + $0.character.name } : person?.department,
                                   identifier: prefix,
                                   sameVoice: actor?.id, samePerson: person?.id,
-                                  heroFacts: facts, photos: photos, showsPhotoShelf: false, backdrop: backdrop) {
-                    // Design (Actor Profile, page 1): About under the header, then Photos, then the credits.
+                                  place: place, source: source, facts: facts(biography), links: links(biography), photos: photos, backdrop: backdrop) {
+                    // Only what there is: no heading over nothing.
+                    let about = about(biography)
                     VStack(alignment: .leading, spacing: Gap.section) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            intro
-                            about
-                        }
+                        if !about.isEmpty { ProfileAbout(about: about, biographyID: voiceFirst ? "voice-actor-biography" : "profile-biography") }
                         // Their films and shows on your Jellyfin server, just above what you've watched.
                         if let jellyPerson { JellyPersonCard(found: jellyPerson) }
                         watched
-                        if let person {
-                            let sections = store.personSections(person)
-                            // Lead roles first in Known for; released work before announced work in Shows and Movies.
-                            let year = Calendar.current.component(.year, from: store.now)
+                        // Lead roles first. (With three credits or fewer, the section below is the same posters.)
+                        if let person, person.credits.count > 3 {
                             shelf("Known for", person: person, kind: .knownFor, items: Array(StudioPeople.rankKnownFor(person.credits).prefix(12)))
-                            shelf("Shows", person: person, kind: .shows, items: StudioPeople.releasedFirst(sections.shows, currentYear: year))
-                            shelf("Movies", person: person, kind: .movies, items: StudioPeople.releasedFirst(sections.movies, currentYear: year))
                         }
-                        if let actor, !actor.roles.isEmpty { roles(actor) }
+                        credits
                         if matching { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 8).accessibilityIdentifier("person-matching") }
                     }
                     // The other source's facts and shelves fade in when they join the page.
                     .smoothChange(of: [person?.id ?? 0, actor?.id ?? 0, matching ? 1 : 0])
+                    .confirmsAnime(appearances, in: $confirmed)
                 }
             } else {
                 EdgeToEdgeScroll {
@@ -78,6 +78,9 @@ struct PersonView: View {
             .task(id: "\(person?.id ?? 0):\(actor?.id ?? 0)") { await loadMorePhotos() }
             // On your Jellyfin server? Found by their names, matched by TMDB id.
             .task(id: person?.id) {
+                #if DEBUG
+                if store.isPreview { jellyPerson = person.flatMap { PersonCases.server($0.id) }; return }
+                #endif
                 guard let person, JellySpace.client != nil else { return }
                 let found = await JellyPersonLinks.find(tmdb: person.id, names: [person.name] + (person.aliases ?? []))
                 withAnimation(.smooth) { jellyPerson = found }
@@ -119,80 +122,57 @@ struct PersonView: View {
     /// "15 anime" you've watched with them (from a ranking), when the page was opened from one.
     private var watchedCount: Int? { if case .voice(let route) = start, let count = route.watchedCount, count >= 0 { return count }; return nil }
     private var role: String? {
-        if voiceFirst { return "Voice actor" }
-        guard let person else { return "Voice actor" }
-        return person.department == "Acting" ? "Actor" : person.department
+        PersonRole.text(voice: voiceFirst || person == nil, department: person?.department, tmdbGender: person?.gender, aniListGender: actor?.gender)
     }
     // MARK: Text
 
-    @ViewBuilder private var intro: some View {
-        if case .tmdb(let route) = start, let title = ProfileText.line(route.sourceTitle) {
-            ProfileSourceRow(title: title, role: route.sourceRole) { leaving = true }.accessibilityIdentifier("person-source-role")
-        }
+    /// "Voice of Snatcher in The Boxtrolls", when a title's page opened this one.
+    private var source: PersonSource? {
+        guard case .tmdb(let route) = start, let title = ProfileText.line(route.sourceTitle) else { return nil }
+        let role = ProfileText.line(route.sourceRole)
+        let crew = role.map { role in person?.credits.contains { ProfileText.line($0.job) == role } == true && person?.credits.contains { ProfileText.line($0.character) == role } != true } ?? false
+        return PersonSource(title: title, role: role, crew: crew, identifier: "person-source-role") { leaving = true }
     }
-
-    /// Facts from both sources in one grid (TMDB first where both know it), then one biography:
-    /// AniList's formatted text (links, spoilers, details) when it says more, else TMDB's prose.
-    /// Born, age, birthplace and the rest: the first three sit beside the photo.
-    private var facts: [ProfileFact] {
-        let content = actor.map { ProfileFormattedBiography(description: $0.description, hideSpoilers: hideSpoilers) }
+    private var biography: ProfileFormattedBiography? { actor.map { ProfileFormattedBiography(description: $0.description, hideSpoilers: hideSpoilers) } }
+    private var place: ProfileFact? {
+        let birthplace = ProfileText.line(person?.birthplace)
+        return ProfileFact(id: prefix + (birthplace != nil ? "-birthplace" : "-hometown"), icon: "mappin", label: birthplace != nil ? "Birthplace" : "Hometown", value: birthplace ?? actor?.homeTown, wide: true)
+    }
+    private func links(_ biography: ProfileFormattedBiography?) -> [ProfileWebsiteLink] {
+        guard let actor else { return [] }
+        return ProfileWebsiteLink.once((biography?.links ?? []) + [ProfileWebsiteLink(url: URL(string: "https://anilist.co/staff/\(actor.id)")!, title: "AniList")].compactMap { $0 })
+    }
+    /// Facts from both sources in one card (TMDB first where both know it).
+    private func facts(_ biography: ProfileFormattedBiography?) -> [ProfileFact] {
         let died = ProfileText.line(person?.deathday)
         let ageAt = died == nil ? store.now : died.flatMap { DiaryDate.parse($0 + "T00:00:00Z") }
         let tmdbAge = ageAt.flatMap { ProfileDate.age(birthday: person?.birthday, until: $0) }
         let age = tmdbAge.map(String.init) ?? actor?.age.flatMap { $0 >= 0 ? String($0) : nil }
-        let birthplace = ProfileText.line(person?.birthplace)
         let born = person?.birthday.map(ProfileDate.short) ?? actor?.birthday.map(ProfileDate.short)
-        let place = birthplace ?? actor?.homeTown
         return [
             ProfileFact(id: prefix + "-birthday", icon: "calendar", label: "Born", value: born),
-            ProfileFact(id: prefix + "-age", icon: "person", label: died == nil ? "Age" : "Age at death", value: age),
             ProfileFact(id: prefix + "-deathday", icon: "calendar", label: "Died", value: person?.deathday.map(ProfileDate.short)),
+            ProfileFact(id: prefix + "-age", icon: "person", label: died == nil ? "Age" : "Age at death", value: age),
             ProfileFact(id: prefix + "-career", icon: "briefcase", label: ProfileText.careerLabel(actor?.yearsActive ?? []), value: actor.flatMap { ProfileText.careerValue($0.yearsActive) }),
             ProfileFact(id: prefix + "-favourites", icon: "heart", label: "Favourites", value: actor.flatMap { ProfileText.favouritesValue($0.favourites) }),
-            ProfileFact(id: prefix + "-height", icon: "ruler", label: "Height", value: content?.facts.first { $0.id == "height" }?.markdown),
-            ProfileFact(id: "voice-actor-watched", icon: "eye", label: "Watched", value: watchedCount.map { $0.formatted() + " anime" }),
-            ProfileFact(id: prefix + (birthplace != nil ? "-birthplace" : "-hometown"), icon: "mappin",
-                        label: birthplace != nil ? "Birthplace" : "Hometown", value: place, wide: true)
+            ProfileFact(id: prefix + "-height", icon: "ruler", label: "Height", value: biography?.facts.first { $0.id == "height" }?.markdown),
+            ProfileFact(id: "voice-actor-watched", icon: "eye", label: "Watched", value: watchedCount.map { $0.formatted() + " anime" })
         ].compactMap { $0 }
     }
-    /// About only when there's something to say (a biography, other names or AniList's details).
-    @ViewBuilder private var about: some View {
-        let others = (person?.aliases ?? []).filter { ![person?.name, actor?.name, actor?.native].contains($0) }
-        if actor != nil || !ProfileText.withoutSourceCredit(person?.biography ?? "").text.isEmpty || !others.isEmpty { aboutContent }
-    }
-    private var aboutContent: some View {
-        let content = actor.map { ProfileFormattedBiography(description: $0.description, hideSpoilers: hideSpoilers) }
-        // The facts sit in the header (or the card under it); About keeps the prose.
-        let place = ProfileText.line(person?.birthplace) ?? actor?.homeTown
+    /// One biography: AniList's formatted text (links, spoilers, details) when it says more, else TMDB's prose.
+    private func about(_ content: ProfileFormattedBiography?) -> PersonAboutText {
         let tmdb = ProfileText.withoutSourceCredit(person?.biography ?? "")
-        let tmdbProse = tmdb.text
         let aniProse = content?.markdown.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        // Facts already in the grid above aren't repeated in AniList's extra details below.
+        let useTMDB = content == nil || !tmdb.text.isEmpty && aniProse.count < min(160, tmdb.text.count)
+        // Facts already in the header aren't repeated in AniList's extra details.
         var shownFacts: Set<String> = ["height"]
         if place != nil { shownFacts.formUnion(["birthplace", "nationality"]) }
-        let useTMDB = !tmdbProse.isEmpty && aniProse.count < min(160, tmdbProse.count)
-        let biographyID = voiceFirst ? "voice-actor-biography" : "profile-biography"
-        let aliases = [person?.name, actor?.name, actor?.native].compactMap { $0 }
-        // The biography first, then the other names.
-        return VStack(alignment: .leading, spacing: 14) {
-            Text("About").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
-                .accessibilityAddTraits(.isHeader).padding(.top, 6)
-            if let actor, let content {
-                ProfileAbout(content: content, excludingFacts: shownFacts,
-                             additionalLinks: [ProfileWebsiteLink(url: URL(string: "https://anilist.co/staff/\(actor.id)")!, title: "AniList")].compactMap { $0 },
-                             biographyID: biographyID, biographyOverride: useTMDB ? AttributedString(tmdbProse) : nil,
-                             sourceOverride: useTMDB ? tmdb.source : nil)
-            } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    ProfileBiography(text: AttributedString(tmdbProse), expanded: $expanded, identifier: biographyID, collapsedLines: 3,
-                                     style: .app(size: 17))
-                    if !tmdbProse.isEmpty, let source = tmdb.source { ProfileSourceNote(source: source) }
-                }
-            }
-            ProfileAliases(values: person?.aliases ?? [], excluding: aliases)
-            // Awards the TMDB biography mentions, picked out of the prose.
-            ProfileAwards(awards: ProfileFormattedBiography.awards(in: tmdbProse))
-        }
+        let prose = useTMDB ? AttributedString(tmdb.text) : AniListText.formatted(content?.markdown ?? "", hideSpoilers: false)
+        return PersonAboutText(prose: prose, source: useTMDB ? tmdb.source : content?.source,
+                               names: PersonOtherNames(person?.aliases ?? [], excluding: [person?.name, actor?.name, actor?.native].compactMap { $0 }, prose: String(prose.characters)),
+                               // Awards the TMDB biography mentions, picked out of the prose.
+                               awards: ProfileFormattedBiography.awards(in: tmdb.text),
+                               facts: (content?.facts ?? []).filter { !shownFacts.contains($0.id) }, sections: content?.sections ?? [], references: content?.references ?? [])
     }
 
     // MARK: Shelves
@@ -200,12 +180,10 @@ struct PersonView: View {
     /// One Watched shelf: TMDB credits match the diary exactly; AniList titles are the fallback.
     @ViewBuilder private var watched: some View {
         let tmdb = person.map { store.personSections($0).watched } ?? []
-        if let person, !tmdb.isEmpty || actor == nil {
+        if let person, !tmdb.isEmpty {
             VStack(alignment: .leading, spacing: Gap.heading) {
-                if tmdb.isEmpty { Text("Watched").font(.app(size: 22, weight: .bold)) }
-                else { sectionHeading("Watched", count: tmdb.isEmpty ? nil : tmdb.count, route: PersonFilmographyRoute(person: person.id, section: .credits, watchedOnly: true)) }
-                if tmdb.isEmpty { Text("No watches from these credits yet.").font(.subheadline).foregroundStyle(.secondary) }
-                else if tmdb.count <= 2 {
+                sectionHeading("Watched", count: tmdb.count, route: PersonFilmographyRoute(person: person.id, section: .credits, watchedOnly: true))
+                if tmdb.count <= 2 {
                     // One or two titles as rows (a shelf of one left a wide empty gap).
                     VStack(spacing: 0) {
                         ForEach(Array(tmdb.enumerated()), id: \.element.key) { index, item in
@@ -216,16 +194,19 @@ struct PersonView: View {
                 }
                 else { PersonCreditShelf(items: Array(tmdb.prefix(12))) }
             }
-        } else if let actor {
-            ProfileWatchedShelf(appearances: actor.roles.map { AniAppearance(id: $0.animeID, title: $0.anime, cover: $0.cover, year: $0.year, role: $0.role, voiceActor: nil, format: $0.format, alternateTitles: $0.alternateTitles, rating: $0.rating) })
+        } else {
+            let anime = ProfileWatchMatching.titles(appearances, workspace: store.workspace, confirmed: confirmed)
+            if !anime.isEmpty { ProfileWatchedShelf(titles: anime) }
         }
+    }
+    /// A voice actor's anime, to look for in the diary.
+    private var appearances: [AniAppearance] {
+        (actor?.roles ?? []).map { AniAppearance(id: $0.animeID, title: $0.anime, cover: $0.cover, year: $0.year, role: $0.role, voiceActor: nil, format: $0.format, alternateTitles: $0.alternateTitles, rating: $0.rating) }
     }
     @ViewBuilder private func shelf(_ label: String, person: PersonDetails, kind: PersonSection, items: [CatalogItem]) -> some View {
         if !items.isEmpty {
-            // The count as a grey pill beside the heading ("Shows 45" read as one word).
-            let counted = kind == .shows || kind == .movies
             VStack(alignment: .leading, spacing: Gap.heading) {
-                sectionHeading(label, count: counted ? items.count : nil, route: PersonFilmographyRoute(person: person.id, section: kind))
+                sectionHeading(label, route: PersonFilmographyRoute(person: person.id, section: kind))
                 PersonCreditShelf(items: Array(items.prefix(12)))
             }
         }
@@ -234,14 +215,14 @@ struct PersonView: View {
     private func watchedRow(_ item: CatalogItem) -> some View {
         let role = (item.character?.isEmpty == false ? item.character : item.job) ?? ""
         let row = HStack(spacing: 13) {
-            Artwork(path: item.artwork, title: item.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: 8))
+            Artwork(path: item.artwork, title: item.name, initialsOnly: false).frame(width: posterSize.small, height: posterSize.smallHeight).clipShape(RoundedRectangle(cornerRadius: Studio.corner(8)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(.app(size: 16, weight: .semibold)).foregroundStyle(HomeStyle.primary).lineLimit(1)
                 Text([item.year.map(String.init), ProfileText.line(role)].compactMap { $0 }.joined(separator: " · ")).font(.app(size: 14)).foregroundStyle(HomeStyle.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if let score = item.rating, score > 0 {
                 HStack(spacing: 4) {
-                    Image(systemName: "star.fill").foregroundStyle(Color(uiColor: .systemOrange))
+                    Image(systemName: "star.fill").foregroundStyle(.yellow)
                     Text(score.formatted(.number.precision(.fractionLength(1)))).foregroundStyle(HomeStyle.primary).monospacedDigit()
                 }.font(.app(size: 13)).accessibilityElement(children: .combine)
             }
@@ -261,31 +242,60 @@ struct PersonView: View {
                             identifier: "person-more-" + route.section.rawValue + (route.onServer ? "-server" : ""))
         }.frame(minHeight: Gap.headingRow)
     }
-    /// Characters as a sideways row (the first 20), then the round > to all of them.
-    private func roles(_ actor: AniVoiceActorDetail) -> some View {
+    /// Their characters, shows and films in one section, a word each. (Three shelves under one another made a long page.)
+    private enum Credit: String { case characters = "Characters", shows = "Shows", movies = "Movies" }
+    @ViewBuilder private var credits: some View {
+        let sections = person.map { store.personSections($0) }
+        // Released work before announced work.
+        let year = Calendar.current.component(.year, from: store.now)
+        let shows = StudioPeople.releasedFirst(sections?.shows ?? [], currentYear: year), movies = StudioPeople.releasedFirst(sections?.movies ?? [], currentYear: year)
         // Each character once, however many seasons they're in.
-        let characters = actor.characters
-        return VStack(alignment: .leading, spacing: Gap.heading) {
-            HStack {
-                Text("Characters").font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary)
-                CountPill(count: characters.count)
-                Spacer(minLength: 4)
-                if characters.count > 1 {
-                    SectionMoreLink(label: "All characters", value: VoiceActorCharactersRoute(id: actor.id, name: actor.name),
-                                    identifier: "voice-actor-characters-more")
-                }
-            }.frame(minHeight: Gap.headingRow)
-            ProfileShelf {
-                ForEach(characters.prefix(20)) { role in
-                    if typeSize.isAccessibilitySize {
-                        VoiceActorRoleCard(role: role, grid: false)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+        let characters = actor?.characters ?? []
+        // A voice actor's characters first, everyone else's last; of shows and films, what they've done most.
+        let titles: [(Credit, Int)] = shows.count > movies.count ? [(.shows, shows.count), (.movies, movies.count)] : [(.movies, movies.count), (.shows, shows.count)]
+        let found = (voiceFirst ? [(.characters, characters.count)] + titles : titles + [(.characters, characters.count)]).filter { $0.1 > 0 }
+        let chosen = found.first { $0.0 == credit }?.0 ?? found.first?.0
+        if let chosen {
+            VStack(alignment: .leading, spacing: Gap.heading) {
+                HStack(spacing: 10) {
+                    if found.count == 1 {
+                        Text(chosen.rawValue).font(.app(size: 22, weight: .bold)).tracking(-0.22).foregroundStyle(HomeStyle.primary).lineLimit(1)
+                        CountPill(count: found[0].1)
+                        Spacer(minLength: 4)
                     } else {
-                        VoiceActorRoleCard(role: role, grid: true)
-                            .containerRelativeFrame(.horizontal) { width, _ in min(150, max(104, (width - 24) / 2.85)) }
+                        UnderlinedTabs(tabs: found.map { NativeSegment(value: $0.0, title: $0.0.rawValue, id: "person-tab-" + $0.0.rawValue.lowercased(), count: $0.1) },
+                                       selection: Binding(get: { chosen }, set: { credit = $0 }), small: true)
                     }
+                    if chosen == .characters {
+                        if let actor, characters.count > 1 {
+                            SectionMoreLink(label: "All characters", value: VoiceActorCharactersRoute(id: actor.id, name: actor.name), identifier: "voice-actor-characters-more")
+                        }
+                    } else if let person {
+                        SectionMoreLink(label: "View more " + chosen.rawValue, value: PersonFilmographyRoute(person: person.id, section: chosen == .shows ? .shows : .movies),
+                                        identifier: "person-more-" + chosen.rawValue.lowercased())
+                    }
+                }.frame(minHeight: Gap.headingRow)
+                // (A row each, so another word's starts at its own beginning.)
+                switch chosen {
+                case .characters: roles(characters)
+                case .shows: PersonCreditShelf(items: Array(shows.prefix(12))).id(chosen)
+                case .movies: PersonCreditShelf(items: Array(movies.prefix(12))).id(chosen)
                 }
-            }.scrollClipDisabled()
+            }
+        }
+    }
+    /// The first 20 characters as a sideways row.
+    private func roles(_ characters: [AniRole]) -> some View {
+        ProfileShelf {
+            ForEach(characters.prefix(20)) { role in
+                if typeSize.isAccessibilitySize {
+                    VoiceActorRoleCard(role: role, grid: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    VoiceActorRoleCard(role: role, grid: true)
+                        .containerRelativeFrame(.horizontal) { @Sendable width, _ in min(150, max(104, (width - 24) / 2.85)) }
+                }
+            }
         }
     }
 

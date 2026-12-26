@@ -26,33 +26,27 @@ import XCTest
     }
     private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
-    /// A question from the welcome to its answer: the sharing step, the thinking, the words, the titles
-    /// and what to ask next.
+    /// A question from the welcome to its answer: the thinking, the words, the titles and what to ask next.
     func testAQuestionAndItsAnswer() throws {
         let app = try openChat()
         XCTAssertTrue(any(app, "cinemind-welcome").exists); XCTAssertEqual(app.buttons.matching(identifier: "cinemind-suggestion").count, 3)
         Thread.sleep(forTimeInterval: 1); shot(app, "chat-half")
         app.swipeUp(); Thread.sleep(forTimeInterval: 1); shot(app, "chat-full")
 
-        // The first question asks before anything is sent; Cancel gives it back.
+        // The first question goes straight off, with nothing to choose (owner, 25 Dec 2026).
         app.buttons["Recommend similar titles"].tap()
-        XCTAssertTrue(app.buttons["cinemind-share-send"].waitForExistence(timeout: 3)); XCTAssertTrue(any(app, "cinemind-share-fallback").exists)
-        Thread.sleep(forTimeInterval: 0.6); shot(app, "chat-share")
-        app.buttons["cinemind-share-cancel"].tap()
-        XCTAssertTrue(app.buttons["cinemind-send"].waitForExistence(timeout: 3)); XCTAssertEqual(any(app, "cinemind-field").value as? String, "Recommend similar titles")
-        app.buttons["cinemind-send"].tap()
-        XCTAssertTrue(app.buttons["cinemind-share-send"].waitForExistence(timeout: 3)); app.buttons["cinemind-share-send"].tap()
-
         XCTAssertTrue(app.buttons["cinemind-stop"].waitForExistence(timeout: 2)); XCTAssertTrue(any(app, "cinemind-status").label.hasPrefix("Thinking about"))
-        shot(app, "chat-thinking")
+        XCTAssertFalse(app.switches.firstMatch.exists); XCTAssertFalse(app.buttons["Cancel"].exists); shot(app, "chat-thinking")
         XCTAssertTrue(app.buttons["Copy answer"].waitForExistence(timeout: 8)); XCTAssertTrue(app.buttons["cinemind-next"].firstMatch.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["A Quiet Orbit"].exists || app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'A Quiet Orbit'")).firstMatch.exists)
         Thread.sleep(forTimeInterval: 1.5); shot(app, "chat-answer")
         XCTAssertTrue(app.buttons["cinemind-send"].exists); XCTAssertEqual(app.buttons.matching(identifier: "cinemind-next").count, 3)
 
-        // Asked once: the next question goes straight off.
+        // Copy takes a tap 20 points from its middle, outside its own circle.
+        app.buttons["Copy answer"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(CGVector(dx: 0, dy: 20)).tap()
+        XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 1.2))
         app.buttons.matching(identifier: "cinemind-next").element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["cinemind-stop"].waitForExistence(timeout: 2)); XCTAssertFalse(app.buttons["cinemind-share-send"].exists)
+        XCTAssertTrue(app.buttons["cinemind-stop"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["cinemind-next"].firstMatch.waitForExistence(timeout: 8))
         app.buttons["cinemind-new"].tap()
         XCTAssertTrue(app.buttons["cinemind-suggestion"].firstMatch.waitForExistence(timeout: 4))
@@ -62,7 +56,6 @@ import XCTest
     func testStopKeepsTheQuestion() throws {
         let app = try openChat(["--ui-cinemind-slow"])
         app.buttons["Who is the main cast?"].tap()
-        XCTAssertTrue(app.buttons["cinemind-share-send"].waitForExistence(timeout: 3)); app.buttons["cinemind-share-send"].tap()
         XCTAssertTrue(app.buttons["cinemind-stop"].waitForExistence(timeout: 2)); app.buttons["cinemind-stop"].tap()
         XCTAssertTrue(app.staticTexts["Stopped."].waitForExistence(timeout: 3)); shot(app, "chat-stopped")
         app.buttons["cinemind-try-again"].tap()
@@ -74,7 +67,6 @@ import XCTest
         let app = try openChat()
         let about = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'What is this'")).firstMatch
         XCTAssertTrue(about.waitForExistence(timeout: 4)); about.tap()
-        XCTAssertTrue(app.buttons["cinemind-share-send"].waitForExistence(timeout: 3)); app.buttons["cinemind-share-send"].tap()
         XCTAssertTrue(app.staticTexts["You’re offline."].waitForExistence(timeout: 6)); XCTAssertTrue(app.buttons["cinemind-try-again"].exists)
         shot(app, "chat-problem")
     }
@@ -98,8 +90,7 @@ import XCTest
         let app = try openChat(["-nativeAppearance", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
         Thread.sleep(forTimeInterval: 1); shot(app, "chat-light-large")
         app.buttons.matching(identifier: "cinemind-suggestion").element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["cinemind-share-send"].waitForExistence(timeout: 3)); Thread.sleep(forTimeInterval: 0.6); shot(app, "chat-light-share")
-        XCTAssertTrue(app.buttons["cinemind-share-send"].isHittable)
+        XCTAssertTrue(app.buttons["Copy answer"].waitForExistence(timeout: 8)); Thread.sleep(forTimeInterval: 1.5); shot(app, "chat-light-answer")
     }
 
     /// Each icon in Design Lab, chosen, shows in Explore and is still chosen the next time.
